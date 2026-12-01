@@ -968,7 +968,7 @@ class Processing(ContractTest):
             self.admin.get("/api/library/check")), seconds=90, what="library check")
         self.assertGreaterEqual(status["checked"], 1)
         tiles = {x["key"]: x["count"] for x in status["tiles"]}
-        self.assertEqual(sorted(tiles), ["chapters", "details", "lowrated", "match"])
+        self.assertEqual(sorted(tiles), ["chapters", "details", "duplicates", "lowrated", "match"])
         self.assertGreaterEqual(tiles["match"], 1)                          # a book without an ASIN is not matched to Audible
         # a tidy-up task keeps only the books that have it – and no scores are sent
         only = self.admin.get("/api/library/books?issue=match&limit=500")["books"]

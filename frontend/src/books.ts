@@ -10,6 +10,8 @@ const BOOK_STATUS: Record<BookStatus, string> = {
 type BookFilter = "library" | "all" | "review" | "active" | "done" | "failed" | "unconverted";
 const BOOK_FILTERS: [BookFilter, string][] = [["library", t("Bibliothek")], ["all", t("Aufträge")], ["review", t("Zu prüfen")], ["active", t("Laufend")],
   ["done", t("Fertig")], ["failed", t("Fehler")], ["unconverted", t("Nicht als M4B")]];
+/** Filters shown only while at least one book is in them. */
+const HIDE_WHEN_EMPTY: BookFilter[] = ["review", "active", "failed", "unconverted"];
 const ACTIVE_STATES: BookStatus[] = ["queued", "matching", "converting", "tagging"];
 const REGIONS = ["de", "us", "uk", "fr", "it", "es", "ca", "au", "in", "jp"];
 
@@ -502,6 +504,8 @@ function renderLibraryStats(st: LibraryStats): void {
   const before = JSON.stringify(books.trickle);
   books.trickle = st.trickle || null;
   if (books.filter === "unconverted" && before !== JSON.stringify(books.trickle)) { books.lastJson = ""; renderBooks(); }
+  // books converted or added: the number on "Nicht als M4B" follows (the chip shows only while it is not 0)
+  if (!st.scanning && books.unconverted && books.unconverted.length !== st.other) loadUnconverted();
   if (books.libTotal !== st.books) {
     books.libTotal = st.books;
     if (books.filter === "library" && !$("#viewBooks").hidden && !st.scanning) loadLibraryBooks();
@@ -577,7 +581,9 @@ function renderFilter(jobs: AudiobookJob[]): void {
     unconverted: books.unconverted ? books.unconverted.length : null,
     library: books.libTotal ?? null,
   };
-  $("#bookFilter").replaceChildren(...BOOK_FILTERS.map(([k, label]) => el("button", {
+  // these only show while there is something in them (the one that is open stays, so the view keeps its chip)
+  const shown = BOOK_FILTERS.filter(([k]) => !HIDE_WHEN_EMPTY.includes(k) || !!counts[k] || books.filter === k);
+  $("#bookFilter").replaceChildren(...shown.map(([k, label]) => el("button", {
     class: "chip" + (books.filter === k ? " on" : "") + (k === "review" && counts.review ? " attention" : ""),
     onclick: () => { books.filter = k; store.set("bookFilter", k); if (k === "unconverted") loadUnconverted(); renderBooks(); },
   }, `${label} ${counts[k] ?? ""}`.trim())));
@@ -1000,6 +1006,8 @@ function renderTiles(): void {
   const tiles = TILES.map((tile) => {
     const n = c.tiles.find((x) => x.key === tile.key)?.count ?? 0;
     const on = books.libIssue === tile.key;
+    // "Doppelt" only while there are doubles (or while it is the open filter)
+    if (tile.key === "duplicates" && !n && !on) return null;
     return el("button", { type: "button", class: "tile" + (on ? " on" : "") + (n || on ? "" : " none"), "aria-pressed": String(on), title: tile.hint(),
       onclick: () => {
         books.libIssue = on ? "" : tile.key;
