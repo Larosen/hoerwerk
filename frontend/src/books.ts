@@ -14,6 +14,30 @@ const BOOK_FILTERS: [BookFilter, string][] = [["library", t("Bibliothek")], ["al
 const COPY_WHY: Record<"asin" | "title" | "series", () => string> = {
   asin: () => t("gleiche ASIN"), title: () => t("gleicher Autor und Titel"), series: () => t("gleiche Serie und Folge"),
 };
+/** The findings of each tidy-up tile, and how each is said to a person. */
+const TILE_FINDINGS: Record<string, string[]> = {
+  chapters: ["chapters", "chapters_part", "no_chapters"], details: ["no_cover", "no_year", "no_narrator"], match: ["no_asin", "runtime_off"],
+};
+function findingText(code: string, runtime?: { file: number; audible: number } | null): string {
+  switch (code) {
+    case "runtime_off": return runtime?.audible
+      ? t("Laufzeit {file}, bei Audible {audible} – vermutlich eine andere Fassung", { file: fmtDuration(runtime.file * 60), audible: fmtDuration(runtime.audible * 60) })
+      : t("Laufzeit passt nicht zu Audible – vermutlich eine andere Fassung");
+    case "no_asin": return t("Keine Audible-Verknüpfung");
+    case "chapters": return t("Kapitelnamen wiederholen den Titel oder sagen nichts");
+    case "chapters_part": return t("Einige Kapitelnamen wiederholen den Titel oder sagen nichts");
+    case "no_chapters": return t("Keine Kapitel");
+    case "no_cover": return t("Kein Cover");
+    case "no_year": return t("Kein Jahr");
+    case "no_narrator": return t("Kein Sprecher");
+    default: return "";
+  }
+}
+/** Why a book is in the tidy-up tile that is open (only that tile's findings), in words. */
+function whyInTile(findings: string[] | undefined, runtime?: { file: number; audible: number } | null, tile = books.libIssue): string {
+  const mine = TILE_FINDINGS[tile];
+  return (findings || []).filter((f) => !mine || mine.includes(f)).map((f) => findingText(f, runtime)).filter(Boolean).join(" · ");
+}
 /** Filters shown only while at least one book is in them. */
 const HIDE_WHEN_EMPTY: BookFilter[] = ["review", "active", "failed", "unconverted"];
 const ACTIVE_STATES: BookStatus[] = ["queued", "matching", "converting", "tagging"];
@@ -187,7 +211,9 @@ interface LibraryBook {
   series_position: string | null; asin: string | null; format: string; files: number; mtime?: number; cover?: boolean;
   rating?: number; ratings?: number;
   settled?: boolean;     // an admin said "fine as it is" (or gave it an own cover): Hörwerk leaves it alone
-  copies?: { path: string; why: "asin" | "title" | "series" }[];   // tidy-up "Doppelt": the other copies and why they count as the same book
+  copies?: { path: string; why: "asin" | "title" | "series" }[];
+  findings?: string[];                                    // in a tidy-up list: why the book is on it
+  runtime?: { file: number; audible: number } | null;     // … and both lengths (minutes) when the length is the reason   // tidy-up "Doppelt": the other copies and why they count as the same book
 }
 interface LibraryRatings { running: boolean; done: number; total: number; with_asin: number; rated: number }
 interface LibraryCheck {
@@ -345,6 +371,7 @@ function libraryRow(b: LibraryBook): HTMLLIElement {
         other.length ? el("span", { class: "faint", title: t("Weitere Namen aus Tags und Ordnern – zählen beim Abgleich mit") },
           " · " + other.slice(0, 4).join(" / ")) : null),
       el("code", { class: "lib-path" }, b.path),
+      whyInTile(b.findings, b.runtime) ? el("div", { class: "muted small lib-why" }, whyInTile(b.findings, b.runtime)) : null,
       ...(b.copies || []).map((c) => el("div", { class: "muted small" },
         t("Auch hier ({why}): {path}", { why: COPY_WHY[c.why](), path: c.path })))),
     el("div", { class: "lib-side" },
@@ -1149,7 +1176,7 @@ interface EnrichProposal { id: string; title: string; authors?: string[]; narrat
   runtime_min?: number; release_date?: string | null; cover_url?: string | null; duration_fit?: number | null }
 interface EnrichCurrent { authors?: string[]; narrators?: string[]; year?: string; runtime_min?: number }
 interface EnrichPlan { status: string; match?: { title: string; source: string }; changes: EnrichChange[]; proposal?: EnrichProposal | null;
-  current?: EnrichCurrent }
+  current?: EnrichCurrent; findings?: string[]; runtime?: { file: number; audible: number } | null }
 
 const SOURCE_LABEL: Record<string, string> = { audible: "Audible", audnexus: "Audnexus", apple: "Apple Books", applemusic: "Apple Music",
   dnb: "Deutsche Nationalbibliothek", openlibrary: "Open Library", musicbrainz: "MusicBrainz", bookbeat: "BookBeat", thalia: "Thalia" };
@@ -1186,7 +1213,13 @@ async function previewEnrich(items: { path: string; title: string }[]): Promise<
     apply.disabled = !todo.length && !chosen;
     const rest = left.filter((p) => !picks.get(p)?.box.checked);
     settle.hidden = !rest.length;
+    settle.textContent = t("So belassen ({n})", { n: rest.length });
+    hint.hidden = !rest.length;
   };
+  // the way out for what Hörwerk cannot settle by itself – said once, under the list
+  const hint = el("p", { class: "muted small", hidden: true },
+    t("Was hier nichts zu ergänzen hat, bleibt in der Liste, bis du es „So belassen“ nimmst (Hörwerk schlägt dafür nichts mehr vor) oder über „⋯ → Neu zuordnen“ die richtige Fassung wählst."));
+  body.append(hint);
   const note: Record<string, string> = {
     complete: t("Nichts zu ergänzen"), unsure: t("Nicht sicher genug – Hörwerk ändert nichts. Über „Besser“ oder „Korrigieren“ prüfen oder so belassen"),
     no_m4b: t("Noch keine M4B") };
@@ -1195,6 +1228,7 @@ async function previewEnrich(items: { path: string; title: string }[]): Promise<
     if (items.length > 1) progress.textContent = t("Prüfe {n} von {total} …", { n: i + 1, total: items.length });
     const head = el("h3", {}, it.title);
     let detail: HTMLElement | null = null;
+    let reason: HTMLElement | null = null;
     try {
       const plan = await api<EnrichPlan>("POST", "/api/library/enrich", { path: it.path, apply: false });
       if (cancelled) return;
@@ -1227,8 +1261,11 @@ async function previewEnrich(items: { path: string; title: string }[]): Promise<
         head.append(" ", el("span", { class: "muted small" }, note[plan.status] || ""));
         left.push(it.path);
       }
+      // nothing to add, but still on the list: say why (e.g. the length does not fit the linked edition)
+      const why = plan.changes.length ? "" : whyInTile(plan.findings, plan.runtime);
+      if (why) reason = el("p", { class: "muted small enrich-why" }, t("In der Liste, weil: {why}", { why }));
     } catch (e) { head.append(" ", el("span", { class: "muted small" }, errMsg(e))); }
-    list.append(el("section", { class: "chap-book" }, head, detail));
+    list.append(el("section", { class: "chap-book" }, head, reason, detail));
     refresh();
   }
   progress.textContent = items.length > 1 ? plural(items.length, t("1 Hörbuch geprüft."), t("{n} Hörbücher geprüft.", { n: items.length })) : "";

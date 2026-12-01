@@ -93,19 +93,29 @@ pub async fn books(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply
             json_reply(v)
         }
     };
-    reply(app.library.books(
+    let runtimes = app.ratings.runtimes();
+    let mut v = app.library.books(
         &q,
         offset,
         limit,
         sort,
         &crate::library::Extra {
-            health: &app.health.snapshot(&app.ratings.runtimes()),
+            health: &app.health.snapshot(&runtimes),
             ratings: &app.ratings.snapshot(),
             issue,
             admin: req.is_admin(),
             settled: &app.health.settled_by_hand(),
         },
-    ))
+    );
+    // a tidy-up list says of every book why it is on it (admins only, like the list itself)
+    if req.is_admin() && !issue.is_empty() && !ids_only {
+        for b in v["books"].as_array_mut().into_iter().flatten() {
+            let why = app.health.why(b["path"].as_str().unwrap_or(""), &runtimes);
+            b["findings"] = why["findings"].clone();
+            b["runtime"] = why["runtime"].clone();
+        }
+    }
+    reply(v)
 }
 
 fn image(data: Vec<u8>) -> Option<Reply> {
@@ -518,7 +528,13 @@ pub async fn enrich(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Repl
         } else if apply {
             crate::enrich::apply(&a, &r).map(|n| json!({"added": n}))
         } else {
-            crate::enrich::plan(&a, &r)
+            // with why the book is on the tidy-up lists: "nothing to add" alone does not say why it is there
+            crate::enrich::plan(&a, &r).map(|mut v| {
+                let why = a.health.why(&r, &a.ratings.runtimes());
+                v["findings"] = why["findings"].clone();
+                v["runtime"] = why["runtime"].clone();
+                v
+            })
         }
     })
     .await

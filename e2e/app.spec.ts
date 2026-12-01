@@ -153,6 +153,29 @@ test("Bibliothek: eigenes Cover hochladen, Daten für die Auswahl ergänzen", as
   expect(errors).toEqual([]);
 });
 
+test("Zuordnung: die Liste sagt, warum ein Buch drinsteht, und „So belassen“ nimmt es heraus", async ({ page }) => {
+  const errors = await open(page);
+  const book = { path: "Orwell/1984", title: "1984", authors: ["George Orwell"], series: null, series_position: null, asin: "B0ORWELL01",
+    format: "m4b", files: 1, findings: ["runtime_off"], runtime: { file: 312, audible: 700 } };
+  await page.route("**/api/library/books?*", (r) => r.fulfill({ json: { total: 1, offset: 0, books: [book] } }));
+  await page.route("**/api/library/enrich", (r) => r.fulfill({ json: { status: "complete", match: { title: "1984", source: "audible" }, changes: [],
+    findings: ["runtime_off"], runtime: { file: 312, audible: 700 } } }));
+  const settled: unknown[] = [];
+  await page.route("**/api/library/settle", async (r) => { settled.push(r.request().postDataJSON()); await r.fulfill({ json: { changed: 1 } }); });
+  await page.locator("nav.tabs").getByRole("link", { name: /Hörbücher/ }).click();
+  await page.locator("#bookFilter").getByRole("button", { name: /Bibliothek/ }).click();
+  const row = page.locator(".lib-row", { hasText: "1984" });
+  await expect(row.locator(".lib-why")).toContainText("bei Audible");                    // the reason, with both lengths
+  await row.locator(".lib-check input").check();
+  await page.locator("#libBar").getByRole("button", { name: "Ergänzen", exact: true }).click();
+  const dialog = page.locator("#enrichDialog");
+  await expect(dialog.locator(".enrich-why")).toContainText("In der Liste, weil:");
+  await dialog.getByRole("button", { name: "So belassen (1)" }).click();
+  await expect.poll(() => settled.length).toBe(1);
+  expect(settled[0]).toEqual({ paths: ["Orwell/1984"], undo: false });
+  expect(errors).toEqual([]);
+});
+
 test("Bibliothek: alle auswählen (auch die noch nicht geladenen) – dann ist Löschen gesperrt; viele löschen nur mit einem Wort", async ({ page }) => {
   const errors = await open(page);
   const mk = (n: number) => ({ path: `A/Buch ${n}`, title: `Buch ${n}`, authors: ["A"], series: null, series_position: null, asin: null, format: "m4b", files: 1 });

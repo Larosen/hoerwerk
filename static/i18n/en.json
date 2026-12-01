@@ -868,7 +868,6 @@
  "Zum Bestätigen dieses Wort eintippen:": "To confirm, type this word:",
  "Bestätigungswort": "Confirmation word",
  "Die Bücher ohne Ergänzung sind so richtig: Hörwerk schlägt dafür nichts mehr vor und lässt sie in Ruhe": "The books without an addition are right: Hörwerk suggests nothing for them any more and leaves them alone",
- "Rest so belassen": "Leave the rest as it is",
  "Nicht sicher genug – Hörwerk ändert nichts. Über „Besser“ oder „Korrigieren“ prüfen oder so belassen": "Not sure enough – Hörwerk changes nothing. Check under “Better” or “Correct”, or leave it as it is",
  "Zuordnung korrigiert: {book} war mit {old} verknüpft, die Datei ist aber „{title}“ ({new}) – die Länge passt": "Match corrected: {book} was linked to {old}, but the file is “{title}” ({new}) – the length fits",
  "{n} Hörbücher bleiben, wie sie sind": "{n} audiobooks stay as they are",
@@ -1866,5 +1865,17 @@
  "Doppelt": "Duplicates",
  "Bücher, die mehrfach in der Bibliothek liegen: gleiche ASIN, gleicher Autor und Titel oder gleiche Serie und Folge (eine andere Lesung zählt nicht)": "Books that are in the library more than once: same ASIN, same author and title, or same series and volume (another reading does not count)",
  "Eintrag entfernt: {path}": "Entry removed: {path}",
- "Auch hier ({why}): {path}": "Also here ({why}): {path}"
+ "Auch hier ({why}): {path}": "Also here ({why}): {path}",
+ "Einige Kapitelnamen wiederholen den Titel oder sagen nichts": "Some chapter names repeat the title or say nothing",
+ "In der Liste, weil: {why}": "On the list because: {why}",
+ "Kapitelnamen wiederholen den Titel oder sagen nichts": "Chapter names repeat the title or say nothing",
+ "Kein Jahr": "No year",
+ "Kein Sprecher": "No narrator",
+ "Keine Audible-Verknüpfung": "Not linked to Audible",
+ "Keine Kapitel": "No chapters",
+ "Laufzeit passt nicht zu Audible – vermutlich eine andere Fassung": "Length does not match Audible – probably another edition",
+ "Laufzeit {file}, bei Audible {audible} – vermutlich eine andere Fassung": "Length {file}, Audible says {audible} – probably another edition",
+ "So belassen": "Leave as it is",
+ "So belassen ({n})": "Leave as it is ({n})",
+ "Was hier nichts zu ergänzen hat, bleibt in der Liste, bis du es „So belassen“ nimmst (Hörwerk schlägt dafür nichts mehr vor) oder über „⋯ → Neu zuordnen“ die richtige Fassung wählst.": "What has nothing to add here stays on the list until you leave it as it is (Hörwerk then suggests nothing more for it) or pick the right edition via “⋯ → Match again”."
 }
