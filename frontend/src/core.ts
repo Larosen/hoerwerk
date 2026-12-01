@@ -903,3 +903,35 @@ function attachPasswordRules(input: HTMLInputElement, name: () => string = () =>
   (input.closest(".grid2") || input.closest("label") || input).after(hint, list);
   render();
 }
+
+// -- page under a pop-up stays put ------------------------------------------
+// iPhone Safari hands a swipe on a pop-up (a dialog, the book sheet) to the page behind it – the pop-up stood still
+// while the list underneath moved. While one is open the page is pinned where it is (position: fixed keeps its place
+// on iOS, where overflow: hidden alone does not), and taken back to the same spot when the last one closes.
+const scrollLock = { on: false, y: 0 };
+
+function popupOpen(): boolean {
+  if (document.querySelector("dialog[open]:modal")) return true;
+  // the book details are a sheet with a scrim only on narrow screens; on wide ones a column beside the page
+  const scrim = document.getElementById("detailScrim");
+  return !!scrim && !scrim.hidden && getComputedStyle(scrim).display !== "none";
+}
+
+function syncScrollLock(): void {
+  const want = popupOpen();
+  if (want === scrollLock.on) return;
+  scrollLock.on = want;
+  const b = document.body.style;
+  if (want) {
+    scrollLock.y = window.scrollY;
+    document.documentElement.classList.add("scroll-locked");
+    Object.assign(b, { position: "fixed", top: `-${scrollLock.y}px`, left: "0", right: "0", width: "100%" });
+  } else {
+    document.documentElement.classList.remove("scroll-locked");
+    Object.assign(b, { position: "", top: "", left: "", right: "", width: "" });
+    window.scrollTo(0, scrollLock.y);
+  }
+}
+
+new MutationObserver(syncScrollLock).observe(document.body, { subtree: true, attributes: true, attributeFilter: ["open", "hidden"] });
+window.addEventListener("resize", syncScrollLock);

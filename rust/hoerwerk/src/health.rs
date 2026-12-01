@@ -315,6 +315,22 @@ impl Health {
             .collect()
     }
 
+    /// Why a book is on the tidy-up lists: its open findings and, where the length is the reason, both lengths
+    /// in minutes ({"findings": [...], "runtime": {"file": 312, "audible": 700} or null}).
+    pub fn why(&self, rel: &str, runtimes: &HashMap<String, i64>) -> Value {
+        let items = self.lock();
+        let Some(i) = items.get(rel) else {
+            return json!({"findings": [], "runtime": null});
+        };
+        let (_, findings) = i.effective(runtimes, &self.settled_codes(rel));
+        let runtime = if findings.iter().any(|f| f == "runtime_off") {
+            json!({"file": (i.duration / 60.0).round() as i64, "audible": runtimes.get(&i.asin).copied().unwrap_or(0)})
+        } else {
+            Value::Null
+        };
+        json!({"findings": findings, "runtime": runtime})
+    }
+
     pub fn is_empty(&self) -> bool {
         self.lock().is_empty()
     }
