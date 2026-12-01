@@ -10,6 +10,10 @@ const BOOK_STATUS: Record<BookStatus, string> = {
 type BookFilter = "library" | "all" | "review" | "active" | "done" | "failed" | "unconverted";
 const BOOK_FILTERS: [BookFilter, string][] = [["library", t("Bibliothek")], ["all", t("Aufträge")], ["review", t("Zu prüfen")], ["active", t("Laufend")],
   ["done", t("Fertig")], ["failed", t("Fehler")], ["unconverted", t("Nicht als M4B")]];
+/** Why another folder counts as the same book (tidy-up "Doppelt"). */
+const COPY_WHY: Record<"asin" | "title" | "series", () => string> = {
+  asin: () => t("gleiche ASIN"), title: () => t("gleicher Autor und Titel"), series: () => t("gleiche Serie und Folge"),
+};
 /** Filters shown only while at least one book is in them. */
 const HIDE_WHEN_EMPTY: BookFilter[] = ["review", "active", "failed", "unconverted"];
 const ACTIVE_STATES: BookStatus[] = ["queued", "matching", "converting", "tagging"];
@@ -183,7 +187,7 @@ interface LibraryBook {
   series_position: string | null; asin: string | null; format: string; files: number; mtime?: number; cover?: boolean;
   rating?: number; ratings?: number;
   settled?: boolean;     // an admin said "fine as it is" (or gave it an own cover): Hörwerk leaves it alone
-  copies?: string[];     // tidy-up "Doppelt": the folders of the other copies of this book
+  copies?: { path: string; why: "asin" | "title" | "series" }[];   // tidy-up "Doppelt": the other copies and why they count as the same book
 }
 interface LibraryRatings { running: boolean; done: number; total: number; with_asin: number; rated: number }
 interface LibraryCheck {
@@ -341,7 +345,8 @@ function libraryRow(b: LibraryBook): HTMLLIElement {
         other.length ? el("span", { class: "faint", title: t("Weitere Namen aus Tags und Ordnern – zählen beim Abgleich mit") },
           " · " + other.slice(0, 4).join(" / ")) : null),
       el("code", { class: "lib-path" }, b.path),
-      b.copies?.length ? el("div", { class: "muted small" }, t("Auch hier: {paths}", { paths: b.copies.join(" · ") })) : null),
+      ...(b.copies || []).map((c) => el("div", { class: "muted small" },
+        t("Auch hier ({why}): {path}", { why: COPY_WHY[c.why](), path: c.path })))),
     el("div", { class: "lib-side" },
       b.format === "m4b" ? el("span", { class: "tag" }, "M4B") : el("span", { class: "tag soft" }, plural(b.files, t("1 Datei"), t("{n} Dateien", { n: b.files }))),
       b.asin ? el("span", { class: "muted small" }, b.asin) : null),
