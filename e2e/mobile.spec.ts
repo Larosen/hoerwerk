@@ -10,6 +10,7 @@ const OWN = { "X-Requested-With": "Hoerwerk" };
 
 declare function openReleases(r: unknown): Promise<void>;
 declare const requests: { data: { items: unknown[] } };
+declare function showDetail(b: unknown): void;
 
 test("iPhone: anmelden und mit der unteren Leiste zwischen den Seiten wechseln", async ({ page }) => {
   const errors: string[] = [];
@@ -51,6 +52,33 @@ test("iPhone: das Ende einer langen Liste liegt über der Werkbank-Leiste und de
   });
   expect(edge.bottom, "last entry above the work bar").toBeLessThanOrEqual(edge.bench);
   expect(edge.bottom).toBeLessThanOrEqual(edge.tabs);
+});
+
+test("iPhone: unter einem Pop-up bleibt die Seite stehen und ist danach wieder an derselben Stelle", async ({ page }) => {
+  const items = [];
+  for (let i = 1; i < 40; i++) items.push({ id: i, book: { title: `Buch ${i}`, authors: ["A"] }, status: "searching", created: 1, updated: 1, mine: true, live: null });
+  await page.route("**/api/requests", (r) => r.fulfill({ json: { items, may_search: true, quota: { limit: null } } }));
+  await page.request.post("/api/auth/login", { headers: OWN, data: { ...ADMIN, remember: false } });
+  await page.goto("/requests");
+  await expect(page.locator("#requestList > li")).toHaveCount(39);
+  await page.evaluate(() => window.scrollTo(0, 600));
+  const where = () => page.evaluate(() => document.querySelector("#requestList > li")!.getBoundingClientRect().top);
+  const before = await where();
+  // the book sheet: the page under it is pinned (iOS hands a swipe on the sheet to the page otherwise)
+  await page.evaluate(() => showDetail({ title: "Ein Buch", authors: ["A"], asin: null, source: "library" }));
+  await expect(page.locator("html")).toHaveClass(/scroll-locked/);
+  expect(await where()).toBe(before);                                    // pinned where it was, no jump
+  await page.evaluate(() => window.scrollBy(0, 400));
+  expect(await where()).toBe(before);                                    // and it does not move
+  await page.locator("#detailScrim").click({ position: { x: 10, y: 10 } });
+  await expect(page.locator("html")).not.toHaveClass(/scroll-locked/);
+  expect(await page.evaluate(() => window.scrollY)).toBe(600);           // back at the same place
+  // a dialog does the same
+  await page.evaluate(() => (document.getElementById("confirmDialog") as HTMLDialogElement).showModal());
+  await expect(page.locator("html")).toHaveClass(/scroll-locked/);
+  await page.evaluate(() => (document.getElementById("confirmDialog") as HTMLDialogElement).close());
+  await expect(page.locator("html")).not.toHaveClass(/scroll-locked/);
+  expect(await page.evaluate(() => window.scrollY)).toBe(600);
 });
 
 test("iPhone: die NZB-Auswahl lässt jede Datei zu (iOS kennt .nzb nicht und graut sie sonst aus)", async ({ page }) => {

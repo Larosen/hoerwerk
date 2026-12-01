@@ -1222,7 +1222,7 @@ a.person-card:hover { border-color: var(--accent); background: var(--panel-2); }
   .detail-scrim { display: none !important; }
 }
 @media (max-width: 1239px) {
-  .book-detail.open { position: fixed; left: 0; right: 0; bottom: 0; max-height: 88dvh; z-index: 60; overflow-y: auto; border-radius: 22px 22px 0 0; background: var(--panel); box-shadow: var(--shadow-pop); padding-bottom: var(--safe-b); }
+  .book-detail.open { position: fixed; left: 0; right: 0; bottom: 0; max-height: 88dvh; z-index: 60; overflow-y: auto; overscroll-behavior: contain; border-radius: 22px 22px 0 0; background: var(--panel); box-shadow: var(--shadow-pop); padding-bottom: var(--safe-b); }
   .detail-scrim { position: fixed; inset: 0; background: var(--backdrop); z-index: 55; }
   .detail-inner { max-width: 640px; margin: 0 auto; width: 100%; }
 }
