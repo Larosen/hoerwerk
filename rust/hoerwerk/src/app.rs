@@ -302,6 +302,14 @@ impl App {
                 a.publish("library");
             }
         }));
+        // a book Hörwerk took out of the library: its Audiobookshelf entry goes too (with the next scan)
+        let weak = Arc::downgrade(app);
+        app.library.on_gone(Box::new(move |rel| {
+            if let Some(a) = weak.upgrade() {
+                a.abs.forget_later(rel);
+                crate::mediaservers::request_scans(&a);
+            }
+        }));
         let weak = Arc::downgrade(app);
         app.engine.on_change(Box::new(move || {
             if let Some(a) = weak.upgrade() {

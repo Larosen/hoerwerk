@@ -412,7 +412,10 @@ impl Health {
         let tiles: Vec<Value> = ["chapters", "details", "match"]
             .iter()
             .map(|g| json!({"key": g, "count": counts.get(g).copied().unwrap_or(0)}))
-            .chain([json!({"key": "lowrated", "count": low})])
+            .chain([
+                json!({"key": "lowrated", "count": low}),
+                json!({"key": "duplicates", "count": app.library.duplicates().len()}),
+            ])
             .collect();
         json!({"running": self.running.load(Ordering::SeqCst), "done": done, "total": total, "checked": n,
                "books": known.len(), "tiles": tiles, "autofix": app.autofix.status()})

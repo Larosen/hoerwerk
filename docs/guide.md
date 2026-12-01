@@ -67,10 +67,12 @@ the picture inside the audio file; books without one get a generated tile.
 Plex never reads them, Audiobookshelf only when `metadata.json` is missing. Audiobooks, `cover.jpg` and folders without
 `metadata.json` stay untouched, symlinks are not followed. New books no longer get the two files.
 
-**To tidy up** (admins): Hörwerk looks at every book once, locally and without changing anything, and shows four tiles
+**To tidy up** (admins): Hörwerk looks at every book once, locally and without changing anything, and shows five tiles
 with a number each – *Chapters* (names repeat the title, say nothing or are missing), *Details* (cover, year or narrator
 missing), *Match* (not linked to Audible, or another edition: the length differs) and *Badly rated* (Audible rating
-below 3.4 with at least 20 votes). A tap shows only those books, a second tap all again. What Hörwerk can settle by itself it settles first: books without an Audible link are looked up in the background, and where
+below 3.4 with at least 20 votes) and *Duplicates* (books that are in the library more than once: same ASIN, same author
+and title, or same series and volume – another reading, such as a radio play next to the reading, does not count; each
+copy names the folders of the others and can be ticked and deleted, M4B or not). A tap shows only those books, a second tap all again. What Hörwerk can settle by itself it settles first: books without an Audible link are looked up in the background, and where
 the edition is sure (runtime within about 4 % and a fitting title) the ASIN and the missing details including the cover
 are written into the M4B. The tiles show only what stayed open. Switch off with `LIBRARY_AUTOFIX=false`. The check and
 Audible's data run by themselves in the background (after every library scan, only what is missing); the ↻ looks at everything again.
@@ -153,7 +155,11 @@ you to pick. Switch off with `METADATA_FALLBACK=false`.
 * Next to every book there is a `metadata.json` in Audiobookshelf's format (title, authors, narrators, series,
   genres, description, ASIN, chapters) – `WRITE_ABS_METADATA=false` turns it off.
 * Optional, under **Search → Set up**: address and API token of Audiobookshelf. After new books are filed, the
-  library is rescanned there – useful on network shares where its folder watcher misses changes.
+  library is rescanned there – useful on network shares where its folder watcher misses changes. When Hörwerk itself
+  takes a book out of the library (a library book converted to M4B or replaced by a better copy, a book deleted or
+  taken back for correction), its Audiobookshelf entry is removed with that scan instead of staying behind as
+  "missing" – only the entry, never files; a folder that is back by then keeps its entry. Folders deleted by hand are
+  left alone (Audiobookshelf's own *Remove items with issues* clears those). The API token needs the right to delete.
 
 ### Plex
 

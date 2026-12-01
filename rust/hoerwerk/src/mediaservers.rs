@@ -141,6 +141,9 @@ pub struct Abs {
     debounce: Debounce,
     pub last: Arc<Mutex<Option<String>>>,
     items: Mutex<Option<ItemCache>>,
+    /// book folders (relative to the library) Hörwerk took out since the last scan: their Audiobookshelf entries
+    /// go too, instead of staying behind as "missing"
+    gone: Mutex<std::collections::BTreeSet<String>>,
 }
 
 impl Abs {
@@ -150,7 +153,71 @@ impl Abs {
             debounce: Debounce::new(),
             last: Arc::new(Mutex::new(None)),
             items: Mutex::new(None),
+            gone: Mutex::new(std::collections::BTreeSet::new()),
         }
+    }
+
+    /// Hörwerk took this book folder out of the library (replaced by a new copy, deleted, taken back).
+    pub fn forget_later(&self, rel: &str) {
+        let rel = rel.trim_matches('/');
+        if self.configured() && !rel.is_empty() && rel != "." {
+            self.gone
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(rel.to_string());
+        }
+    }
+
+    /// The entries of the folders Hörwerk took out are removed from Audiobookshelf (only the entry – no file is
+    /// touched: `hard` is not set). A folder that is back on disk (the new copy was filed under the same name,
+    /// or filing failed and the old one was put back) keeps its entry. Returns how many were removed. Blocking.
+    pub fn drop_gone(&self, root: &std::path::Path) -> Res<usize> {
+        let gone: Vec<String> = std::mem::take(&mut *self.gone.lock().unwrap_or_else(|p| p.into_inner()))
+            .into_iter()
+            .filter(|rel| !root.as_os_str().is_empty() && !root.join(rel).exists())
+            .collect();
+        if gone.is_empty() || !self.configured() {
+            return Ok(0);
+        }
+        let c = self.load();
+        let lib = text_of(&c["library"]);
+        let mut doomed: Vec<(String, String)> = Vec::new();
+        for page in 0..200 {
+            let data = self.api(&format!(
+                "/api/libraries/{}/items?minified=1&limit=500&page={page}",
+                quote(&lib)
+            ))?;
+            let results = data["results"].as_array().cloned().unwrap_or_default();
+            for item in &results {
+                let (id, path) = (text_of(&item["id"]), text_of(&item["path"]).replace('\\', "/"));
+                let rel = text_of(&item["relPath"]).replace('\\', "/");
+                if !id.is_empty()
+                    && gone
+                        .iter()
+                        .any(|g| rel.trim_matches('/') == g || path.ends_with(&format!("/{g}")))
+                {
+                    doomed.push((id, if rel.is_empty() { path } else { rel }));
+                }
+            }
+            if results.len() < 500 {
+                break;
+            }
+        }
+        let mut n = 0;
+        for (id, rel) in &doomed {
+            let url = format!("{}/api/items/{}", base(&text_of(&c["url"])), quote(id));
+            match abs_call("DELETE", &url, &text_of(&c["token"]), 15) {
+                Ok(_) => {
+                    n += 1;
+                    text::info("Audiobookshelf", &t("Eintrag entfernt: {path}", &[("path", rel)]));
+                }
+                Err(e) => text::warn("Audiobookshelf", &e.message),
+            }
+        }
+        if n > 0 {
+            *self.items.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        }
+        Ok(n)
     }
 
     fn load(&self) -> Map<String, Value> {
@@ -724,6 +791,10 @@ pub fn request_scans(app: &Arc<crate::app::App>) {
                     &e,
                     None,
                 );
+            }
+            // what Hörwerk took out of the library does not stay behind as a "missing" entry
+            if let Err(e) = a.abs.drop_gone(&a.library.root) {
+                text::warn("Audiobookshelf", &e.message);
             }
         });
     }

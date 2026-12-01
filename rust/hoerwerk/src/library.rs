@@ -68,7 +68,7 @@ pub struct Extra<'a> {
     pub health: &'a HashMap<String, (i64, Vec<String>)>,
     /// asin -> (average rating, number of ratings)
     pub ratings: &'a HashMap<String, (f64, i64)>,
-    /// only the books of this tidy-up task ("" = all): chapters, details, match, lowrated
+    /// only the books of this tidy-up task ("" = all): chapters, details, match, lowrated, duplicates
     pub issue: &'a str,
     /// admins only: the order by condition, the tidy-up filter (the rest of the users get the plain library)
     pub admin: bool,
@@ -81,6 +81,8 @@ pub struct LibraryIndex {
     db: Db,
     state: Mutex<State>,
     notify: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    /// Hörwerk itself took a book folder out of the library (replaced, deleted, taken back): told with its path
+    gone: OnceLock<GoneHook>,
     /// when a book was first seen in the library (path -> time): the order of "Neueste" – rewriting its tags or
     /// chapters does not make it new again
     added: Mutex<HashMap<String, f64>>,
@@ -88,6 +90,9 @@ pub struct LibraryIndex {
     /// surnames are regex work – redone for every entry on every lookup, a big library made searches slow)
     keys: Mutex<HashMap<String, (u64, std::sync::Arc<Key>)>>,
 }
+
+/// Told the folder of a book Hörwerk took out of the library.
+pub type GoneHook = Box<dyn Fn(&str) + Send + Sync>;
 
 /// The parts of an entry the lookups compare.
 struct Key {
@@ -156,6 +161,7 @@ impl LibraryIndex {
             db,
             state: Mutex::new(State::default()),
             notify: OnceLock::new(),
+            gone: OnceLock::new(),
             added: Mutex::new(HashMap::new()),
         };
         idx.load();
@@ -216,6 +222,18 @@ impl LibraryIndex {
 
     pub fn on_change(&self, f: Box<dyn Fn() + Send + Sync>) {
         let _ = self.notify.set(f);
+    }
+
+    /// Called with the folder (relative to the library) whenever Hörwerk itself takes a book out – not when a
+    /// scan misses one (a library that is not mounted for a moment must not look like books deleted).
+    pub fn on_gone(&self, f: GoneHook) {
+        let _ = self.gone.set(f);
+    }
+
+    fn went(&self, rel: &str) {
+        if let Some(f) = self.gone.get() {
+            f(rel);
+        }
     }
 
     fn changed(&self) {
@@ -484,9 +502,10 @@ impl LibraryIndex {
                 d.insert(rel.clone(), None);
             }
             if st.entries.remove(&rel).is_some() {
-                let _ = self.store(&[], &[rel], None);
+                let _ = self.store(&[], std::slice::from_ref(&rel), None);
             }
         }
+        self.went(&rel);
         self.changed();
     }
 
@@ -513,6 +532,7 @@ impl LibraryIndex {
                 let _ = self.store(&[], &gone, None);
             }
         }
+        self.went(rel);
         self.changed();
     }
 
@@ -551,6 +571,55 @@ impl LibraryIndex {
             .into_iter()
             .filter(|e| s(e, "why") == "edition")
             .collect()
+    }
+
+    /// Books that are in the library more than once (same ASIN, same author and title, or same series and
+    /// volume – another edition read by someone else does not count): path -> the paths of the other copies.
+    /// Grouped by key instead of comparing every book with every other: cheap enough for every listing.
+    pub fn duplicates(&self) -> HashMap<String, Vec<String>> {
+        let st = self.lock();
+        let mut keys = self.keys.lock().unwrap_or_else(|p| p.into_inner());
+        let mut buckets: HashMap<String, Vec<&str>> = HashMap::new();
+        for (rel, e) in st.entries.iter() {
+            let k = Self::key_of(&mut keys, rel, e);
+            if !k.asin.is_empty() {
+                buckets.entry(format!("a\u{1}{}", k.asin)).or_default().push(rel);
+            }
+            for n in &k.names {
+                if !k.words.is_empty() {
+                    buckets
+                        .entry(format!("t\u{1}{n}\u{1}{}", k.words.join(" ")))
+                        .or_default()
+                        .push(rel);
+                }
+                if !k.series.is_empty() && !k.pos.is_empty() {
+                    buckets
+                        .entry(format!("s\u{1}{n}\u{1}{}\u{1}{}", k.series, k.pos))
+                        .or_default()
+                        .push(rel);
+                }
+            }
+        }
+        let mut out: HashMap<String, BTreeSet<String>> = HashMap::new();
+        for (key, paths) in buckets.iter().filter(|(_, p)| p.len() > 1) {
+            let by_asin = key.starts_with('a');
+            for (i, a) in paths.iter().enumerate() {
+                for b in &paths[i + 1..] {
+                    if a == b {
+                        continue;
+                    }
+                    let (ea, eb) = (&st.entries[*a], &st.entries[*b]);
+                    // the same ASIN is the same book; otherwise another reading is another edition, not a copy
+                    // (asked both ways: only the entry side looks at the folder name, "… – Das Hörspiel")
+                    if !by_asin && (other_edition(ea, eb) || other_edition(eb, ea)) {
+                        continue;
+                    }
+                    out.entry(a.to_string()).or_default().insert(b.to_string());
+                    out.entry(b.to_string()).or_default().insert(a.to_string());
+                }
+            }
+        }
+        out.into_iter().map(|(k, v)| (k, v.into_iter().collect())).collect()
     }
 
     /// The comparison key of an entry – computed once per version of the entry.
@@ -698,8 +767,17 @@ impl LibraryIndex {
                 want.iter().all(|w| have.iter().any(|t| t.starts_with(w.as_str())))
             });
         }
+        // books that are there more than once: worked out only for the tidy-up list that shows them
+        let copies = if issue == "duplicates" {
+            self.duplicates()
+        } else {
+            HashMap::new()
+        };
         if !issue.is_empty() {
             entries.retain(|e| {
+                if issue == "duplicates" {
+                    return copies.contains_key(s(e, "path"));
+                }
                 if issue == "lowrated" {
                     return ratings
                         .get(s(e, "asin"))
@@ -788,6 +866,9 @@ impl LibraryIndex {
                 }
                 if extra.admin && extra.settled.contains(s(&e, "path")) {
                     b["settled"] = json!(true);
+                }
+                if let Some(other) = copies.get(s(&e, "path")) {
+                    b["copies"] = json!(other);
                 }
                 b
             })
@@ -1106,6 +1187,53 @@ mod tests {
         // and it is remembered across a restart
         let again = LibraryIndex::new(Path::new(""), db);
         assert_eq!(again.added.lock().unwrap()["Alt"], 1000.0);
+    }
+
+    #[test]
+    fn books_in_the_library_twice_are_found() {
+        let idx = LibraryIndex::new(Path::new(""), Db::memory());
+        let e = |path: &str, title: &str, asin: Value, narrators: Value| {
+            json!({"v": ENTRY_VERSION, "path": path, "title": title, "authors": ["Sebastian Fitzek"],
+                   "names": ["fitzek"], "narrators": narrators, "asin": asin, "files": 1, "format": "m4b"})
+        };
+        let entries = [
+            e("Fitzek/Der Nachbar", "Der Nachbar", Value::Null, json!([])),
+            e(
+                "Fitzek/Der Nachbar (2025)",
+                "Der Nachbar",
+                json!("B0X1"),
+                json!(["Simon Jäger"]),
+            ),
+            e(
+                "Fitzek/Elternabend",
+                "Elternabend",
+                json!("B0X2"),
+                json!(["Anna Muster"]),
+            ),
+            e(
+                "Fitzek/Elternabend (2023)",
+                "Elternabend – Kein Horror",
+                json!("B0X2"),
+                json!(["Anna Muster"]),
+            ),
+            // the radio play next to the reading: another edition, not a copy
+            e("Fitzek/Der Heimweg", "Der Heimweg", Value::Null, json!(["Simon Jäger"])),
+            e(
+                "Fitzek/Der Heimweg - Das Hörspiel",
+                "Der Heimweg",
+                Value::Null,
+                json!([]),
+            ),
+            e("Fitzek/Das Kind", "Das Kind", Value::Null, json!([])),
+        ];
+        idx.lock().entries = entries.iter().map(|e| (s(e, "path").to_string(), e.clone())).collect();
+        let d = idx.duplicates();
+        assert_eq!(d["Fitzek/Der Nachbar"], vec!["Fitzek/Der Nachbar (2025)".to_string()]);
+        assert_eq!(d["Fitzek/Der Nachbar (2025)"], vec!["Fitzek/Der Nachbar".to_string()]);
+        assert_eq!(d["Fitzek/Elternabend"], vec!["Fitzek/Elternabend (2023)".to_string()]);
+        assert!(!d.contains_key("Fitzek/Der Heimweg"));
+        assert!(!d.contains_key("Fitzek/Das Kind"));
+        assert_eq!(d.len(), 4);
     }
 
     #[test]
