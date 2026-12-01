@@ -576,7 +576,7 @@ impl LibraryIndex {
     /// Books that are in the library more than once (same ASIN, same author and title, or same series and
     /// volume – another edition read by someone else does not count): path -> the paths of the other copies.
     /// Grouped by key instead of comparing every book with every other: cheap enough for every listing.
-    pub fn duplicates(&self) -> HashMap<String, Vec<String>> {
+    pub fn duplicates(&self) -> HashMap<String, Vec<(String, &'static str)>> {
         let st = self.lock();
         let mut keys = self.keys.lock().unwrap_or_else(|p| p.into_inner());
         let mut buckets: HashMap<String, Vec<&str>> = HashMap::new();
@@ -600,22 +600,52 @@ impl LibraryIndex {
                 }
             }
         }
-        let mut out: HashMap<String, BTreeSet<String>> = HashMap::new();
+        // the numbers of a title ("Neuseeland 2") – another number is another volume
+        let numbers = |k: &Key| -> BTreeSet<String> {
+            k.words
+                .iter()
+                .filter(|w| w.chars().all(|c| c.is_ascii_digit()))
+                .cloned()
+                .collect()
+        };
+        let mut out: HashMap<String, BTreeMap<String, &'static str>> = HashMap::new();
         for (key, paths) in buckets.iter().filter(|(_, p)| p.len() > 1) {
-            let by_asin = key.starts_with('a');
+            let why = match key.as_bytes()[0] {
+                b'a' => "asin",
+                b't' => "title",
+                _ => "series",
+            };
             for (i, a) in paths.iter().enumerate() {
                 for b in &paths[i + 1..] {
                     if a == b {
                         continue;
                     }
                     let (ea, eb) = (&st.entries[*a], &st.entries[*b]);
-                    // the same ASIN is the same book; otherwise another reading is another edition, not a copy
-                    // (asked both ways: only the entry side looks at the folder name, "… – Das Hörspiel")
-                    if !by_asin && (other_edition(ea, eb) || other_edition(eb, ea)) {
+                    let (ka, kb) = (Self::key_of(&mut keys, a, ea), Self::key_of(&mut keys, b, eb));
+                    // another volume is no copy, whatever else is the same (an ASIN copied to the wrong book, a
+                    // series without positions): other numbers in the title, or other positions in the same series
+                    if numbers(&ka) != numbers(&kb)
+                        || (ka.series == kb.series && !ka.pos.is_empty() && !kb.pos.is_empty() && ka.pos != kb.pos)
+                    {
                         continue;
                     }
-                    out.entry(a.to_string()).or_default().insert(b.to_string());
-                    out.entry(b.to_string()).or_default().insert(a.to_string());
+                    // the same ASIN is the same book; otherwise another reading is another edition, not a copy
+                    // (asked both ways: only the entry side looks at the folder name, "… – Das Hörspiel")
+                    if why != "asin" && (other_edition(ea, eb) || other_edition(eb, ea)) {
+                        continue;
+                    }
+                    // the strongest reason wins: ASIN before title before series
+                    let rank = |w: &str| ["asin", "title", "series"].iter().position(|x| *x == w);
+                    for (x, y) in [(a, b), (b, a)] {
+                        let slot = out
+                            .entry(x.to_string())
+                            .or_default()
+                            .entry(y.to_string())
+                            .or_insert(why);
+                        if rank(why) < rank(slot) {
+                            *slot = why;
+                        }
+                    }
                 }
             }
         }
@@ -868,7 +898,7 @@ impl LibraryIndex {
                     b["settled"] = json!(true);
                 }
                 if let Some(other) = copies.get(s(&e, "path")) {
-                    b["copies"] = json!(other);
+                    b["copies"] = other.iter().map(|(p, why)| json!({"path": p, "why": why})).collect();
                 }
                 b
             })
@@ -1225,12 +1255,42 @@ mod tests {
                 json!([]),
             ),
             e("Fitzek/Das Kind", "Das Kind", Value::Null, json!([])),
+            // two volumes of one series: the same ASIN by mistake does not make them one book …
+            e(
+                "Fitzek/Neuseeland",
+                "True Crime Neuseeland: Wahre Verbrechen",
+                json!("B0X3"),
+                json!(["N"]),
+            ),
+            e(
+                "Fitzek/Neuseeland 2",
+                "True Crime Neuseeland 2 - Wahre Verbrechen",
+                json!("B0X3"),
+                json!(["N"]),
+            ),
         ];
+        let mut entries = entries.to_vec();
+        // … and neither do other positions in the same series
+        for (path, pos) in [("Fitzek/Teil 1", "1"), ("Fitzek/Teil 2", "2")] {
+            let mut x = e(path, "Die Reihe", json!("B0X4"), json!(["N"]));
+            x["series"] = json!("Die Reihe");
+            x["series_position"] = json!(pos);
+            entries.push(x);
+        }
         idx.lock().entries = entries.iter().map(|e| (s(e, "path").to_string(), e.clone())).collect();
         let d = idx.duplicates();
-        assert_eq!(d["Fitzek/Der Nachbar"], vec!["Fitzek/Der Nachbar (2025)".to_string()]);
-        assert_eq!(d["Fitzek/Der Nachbar (2025)"], vec!["Fitzek/Der Nachbar".to_string()]);
-        assert_eq!(d["Fitzek/Elternabend"], vec!["Fitzek/Elternabend (2023)".to_string()]);
+        assert_eq!(
+            d["Fitzek/Der Nachbar"],
+            vec![("Fitzek/Der Nachbar (2025)".to_string(), "title")]
+        );
+        assert_eq!(
+            d["Fitzek/Der Nachbar (2025)"],
+            vec![("Fitzek/Der Nachbar".to_string(), "title")]
+        );
+        assert_eq!(
+            d["Fitzek/Elternabend"],
+            vec![("Fitzek/Elternabend (2023)".to_string(), "asin")]
+        );
         assert!(!d.contains_key("Fitzek/Der Heimweg"));
         assert!(!d.contains_key("Fitzek/Das Kind"));
         assert_eq!(d.len(), 4);
