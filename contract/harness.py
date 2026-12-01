@@ -281,6 +281,7 @@ class FakeMediaServers:
         import http.server
         import threading
         self.calls = []
+        self.extra_items = []                  # further library items a test puts in (id, relPath, path)
         fake = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -310,7 +311,8 @@ class FakeMediaServers:
                     out = {"days": {time.strftime("%Y-%m-%d"): 5400}}
                 elif path.startswith("/api/libraries/lib-books/items"):
                     out = {"results": [{"id": "li1", "media": {"duration": 3600, "metadata": {"title": "Gehört", "authorName": "A", "asin": "b0heard001"}}},
-                                       {"id": "li2", "media": {"duration": 7200, "metadata": {"title": "Halb", "authorName": "B"}}}]}
+                                       {"id": "li2", "media": {"duration": 7200, "metadata": {"title": "Halb", "authorName": "B"}}},
+                                       *fake.extra_items]}
                 elif path == "/api/libraries":
                     out = {"libraries": [{"id": "lib-books", "name": "Hörbücher", "mediaType": "book"},
                                          {"id": "lib-pods", "name": "Podcasts", "mediaType": "podcast"}]}
@@ -325,7 +327,7 @@ class FakeMediaServers:
                 self.end_headers()
                 self.wfile.write(body)
 
-            do_GET = do_POST = do_PUT = answer
+            do_GET = do_POST = do_PUT = do_DELETE = answer
 
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"

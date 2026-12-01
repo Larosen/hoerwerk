@@ -968,7 +968,7 @@ class Processing(ContractTest):
             self.admin.get("/api/library/check")), seconds=90, what="library check")
         self.assertGreaterEqual(status["checked"], 1)
         tiles = {x["key"]: x["count"] for x in status["tiles"]}
-        self.assertEqual(sorted(tiles), ["chapters", "details", "lowrated", "match"])
+        self.assertEqual(sorted(tiles), ["chapters", "details", "duplicates", "lowrated", "match"])
         self.assertGreaterEqual(tiles["match"], 1)                          # a book without an ASIN is not matched to Audible
         # a tidy-up task keeps only the books that have it – and no scores are sent
         only = self.admin.get("/api/library/books?issue=match&limit=500")["books"]
@@ -1195,6 +1195,17 @@ class Processing(ContractTest):
             self.assertEqual((scan[0], scan[2]), ("POST", "Bearer abs-geheim-123"))
             refresh = next(c for c in fake.calls if c[1] == "/library/sections/7/refresh")
             self.assertEqual(refresh[3], "plex-geheim-456")
+            # the book is deleted from the library: its Audiobookshelf entry goes too (only the entry, not "hard"),
+            # instead of staying behind as "missing" – and no other entry is touched
+            rel = os.path.relpath(os.path.dirname(self.job("Anna Autorin - Gescannt")["dest"]), self.server.library)
+            fake.extra_items.append({"id": "li-gescannt", "relPath": rel, "path": "/audiobooks/" + rel,
+                                     "media": {"duration": 60, "metadata": {"title": "Gescannt", "authorName": "Anna Autorin"}}})
+            res = self.admin.call("POST", "/api/library/delete", {"paths": [rel]})
+            self.assertEqual(res["deleted"], 1, res)
+            self.admin.wait(lambda: any(c[:2] == ("DELETE", "/api/items/li-gescannt") for c in fake.calls) or None, 75,
+                            what="Audiobookshelf entry removed")
+            gone = [c for c in fake.calls if c[0] == "DELETE"]
+            self.assertEqual([(c[1], c[2]) for c in gone], [("/api/items/li-gescannt", "Bearer abs-geheim-123")])
             # another server: the stored token does not go there
             moved = self.admin.call("PUT", "/api/sources", {"abs": {"url": "http://127.0.0.2:9", "library": "x"}})
             self.assertFalse(moved["abs"]["token_set"])

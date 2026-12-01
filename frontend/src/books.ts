@@ -10,6 +10,8 @@ const BOOK_STATUS: Record<BookStatus, string> = {
 type BookFilter = "library" | "all" | "review" | "active" | "done" | "failed" | "unconverted";
 const BOOK_FILTERS: [BookFilter, string][] = [["library", t("Bibliothek")], ["all", t("Aufträge")], ["review", t("Zu prüfen")], ["active", t("Laufend")],
   ["done", t("Fertig")], ["failed", t("Fehler")], ["unconverted", t("Nicht als M4B")]];
+/** Filters shown only while at least one book is in them. */
+const HIDE_WHEN_EMPTY: BookFilter[] = ["review", "active", "failed", "unconverted"];
 const ACTIVE_STATES: BookStatus[] = ["queued", "matching", "converting", "tagging"];
 const REGIONS = ["de", "us", "uk", "fr", "it", "es", "ca", "au", "in", "jp"];
 
@@ -181,6 +183,7 @@ interface LibraryBook {
   series_position: string | null; asin: string | null; format: string; files: number; mtime?: number; cover?: boolean;
   rating?: number; ratings?: number;
   settled?: boolean;     // an admin said "fine as it is" (or gave it an own cover): Hörwerk leaves it alone
+  copies?: string[];     // tidy-up "Doppelt": the folders of the other copies of this book
 }
 interface LibraryRatings { running: boolean; done: number; total: number; with_asin: number; rated: number }
 interface LibraryCheck {
@@ -322,7 +325,8 @@ function libraryRow(b: LibraryBook): HTMLLIElement {
   const all = [...(b.authors || []), ...(b.names || [])];
   const other = (b.names || []).filter((n, i, arr) => arr.indexOf(n) === i && !(b.authors || []).includes(n)
     && !all.some((m) => m !== n && m.includes(n)));
-  const tick = IS_ADMIN && b.format === "m4b" ? el("input", { type: "checkbox", checked: books.libPicked.has(b.path),
+  // in "Doppelt" every copy can be ticked (to delete the one that is too much, M4B or not)
+  const tick = IS_ADMIN && (b.format === "m4b" || books.libIssue === "duplicates") ? el("input", { type: "checkbox", checked: books.libPicked.has(b.path),
     "aria-label": t("Auswählen: {title}", { title: b.title || b.path }) }) : null;
   tick?.addEventListener("change", () => { if (tick.checked) books.libPicked.add(b.path); else books.libPicked.delete(b.path); updateLibBar(); });
   const row = el("li", { class: "lib-row", "data-asin": b.asin || "" },
@@ -336,7 +340,8 @@ function libraryRow(b: LibraryBook): HTMLLIElement {
           `★ ${b.rating.toFixed(1).replace(".", ",")} (${b.ratings})`) : null,
         other.length ? el("span", { class: "faint", title: t("Weitere Namen aus Tags und Ordnern – zählen beim Abgleich mit") },
           " · " + other.slice(0, 4).join(" / ")) : null),
-      el("code", { class: "lib-path" }, b.path)),
+      el("code", { class: "lib-path" }, b.path),
+      b.copies?.length ? el("div", { class: "muted small" }, t("Auch hier: {paths}", { paths: b.copies.join(" · ") })) : null),
     el("div", { class: "lib-side" },
       b.format === "m4b" ? el("span", { class: "tag" }, "M4B") : el("span", { class: "tag soft" }, plural(b.files, t("1 Datei"), t("{n} Dateien", { n: b.files }))),
       b.asin ? el("span", { class: "muted small" }, b.asin) : null),
@@ -499,6 +504,8 @@ function renderLibraryStats(st: LibraryStats): void {
   const before = JSON.stringify(books.trickle);
   books.trickle = st.trickle || null;
   if (books.filter === "unconverted" && before !== JSON.stringify(books.trickle)) { books.lastJson = ""; renderBooks(); }
+  // books converted or added: the number on "Nicht als M4B" follows (the chip shows only while it is not 0)
+  if (!st.scanning && books.unconverted && books.unconverted.length !== st.other) loadUnconverted();
   if (books.libTotal !== st.books) {
     books.libTotal = st.books;
     if (books.filter === "library" && !$("#viewBooks").hidden && !st.scanning) loadLibraryBooks();
@@ -574,7 +581,9 @@ function renderFilter(jobs: AudiobookJob[]): void {
     unconverted: books.unconverted ? books.unconverted.length : null,
     library: books.libTotal ?? null,
   };
-  $("#bookFilter").replaceChildren(...BOOK_FILTERS.map(([k, label]) => el("button", {
+  // these only show while there is something in them (the one that is open stays, so the view keeps its chip)
+  const shown = BOOK_FILTERS.filter(([k]) => !HIDE_WHEN_EMPTY.includes(k) || !!counts[k] || books.filter === k);
+  $("#bookFilter").replaceChildren(...shown.map(([k, label]) => el("button", {
     class: "chip" + (books.filter === k ? " on" : "") + (k === "review" && counts.review ? " attention" : ""),
     onclick: () => { books.filter = k; store.set("bookFilter", k); if (k === "unconverted") loadUnconverted(); renderBooks(); },
   }, `${label} ${counts[k] ?? ""}`.trim())));
@@ -955,6 +964,7 @@ const TILES: { key: string; label: () => string; hint: () => string }[] = [
   { key: "details", label: () => t("Angaben"), hint: () => t("Was Hörwerk nicht selbst ergänzen konnte: Cover, Jahr oder Sprecher fehlen") },
   { key: "match", label: () => t("Zuordnung"), hint: () => t("Was Hörwerk nicht sicher zuordnen konnte (keine Audible-Verknüpfung) oder eine andere Fassung (Laufzeit weicht ab)") },
   { key: "lowrated", label: () => t("Schlecht bewertet"), hint: () => t("Audible-Bewertung unter 3,4 bei mindestens 20 Stimmen") },
+  { key: "duplicates", label: () => t("Doppelt"), hint: () => t("Bücher, die mehrfach in der Bibliothek liegen: gleiche ASIN, gleicher Autor und Titel oder gleiche Serie und Folge (eine andere Lesung zählt nicht)") },
 ];
 
 /** The check and Audible's data run by themselves in the background; this only shows how far they are. */
@@ -996,6 +1006,8 @@ function renderTiles(): void {
   const tiles = TILES.map((tile) => {
     const n = c.tiles.find((x) => x.key === tile.key)?.count ?? 0;
     const on = books.libIssue === tile.key;
+    // "Doppelt" only while there are doubles (or while it is the open filter)
+    if (tile.key === "duplicates" && !n && !on) return null;
     return el("button", { type: "button", class: "tile" + (on ? " on" : "") + (n || on ? "" : " none"), "aria-pressed": String(on), title: tile.hint(),
       onclick: () => {
         books.libIssue = on ? "" : tile.key;

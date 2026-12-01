@@ -1862,5 +1862,9 @@
  "{n} fertige Anfragen aus der Liste löschen? Die Hörbücher bleiben.": "Remove {n} finished requests from the list? The audiobooks stay.",
  "{n} Anfragen nicht gelöscht": "{n} requests not removed",
  "Liste geleert": "List cleared",
- "Meist gefunden nach {span}": "Usually found after {span}"
+ "Meist gefunden nach {span}": "Usually found after {span}",
+ "Auch hier: {paths}": "Also here: {paths}",
+ "Doppelt": "Duplicates",
+ "Bücher, die mehrfach in der Bibliothek liegen: gleiche ASIN, gleicher Autor und Titel oder gleiche Serie und Folge (eine andere Lesung zählt nicht)": "Books that are in the library more than once: same ASIN, same author and title, or same series and volume (another reading does not count)",
+ "Eintrag entfernt: {path}": "Entry removed: {path}"
 }
