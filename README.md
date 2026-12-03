@@ -8,7 +8,7 @@
 
 **English** · [Deutsch](README.de.md)
 
-![The tour: a CD rip becomes one M4B, the library, a request arrives, suggestions with details](docs/screenshots/en/demo.gif)
+![The tour: a CD rip becomes one M4B, the library, a request arrives, suggestions with details](docs/screenshots/en/tour.gif)
 
 ## Why Hörwerk?
 
