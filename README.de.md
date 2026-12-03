@@ -8,51 +8,37 @@
 
 [English](README.md) · **Deutsch**
 
-![Der Rundgang: eine volle Bibliothek, eine Anfrage kommt an, Vorschläge mit Details](docs/screenshots/de/demo.gif)
+![Der Rundgang: ein CD-Rip wird zu einer M4B, die Bibliothek, eine Anfrage kommt an, Vorschläge mit Details](docs/screenshots/de/demo.webp)
 
 ## Warum Hörwerk?
 
-Meine Hörbuchsammlung war unübersichtlich. CD-Rips lagen in `CD1`/`CD2`/`CD3`-Unterordnern, MP3s hießen `Track 01`,
-`Track 02`, und die Metadaten fehlten oder waren unvollständig. Cover, Titel, Autor und Beschreibung waren in Plex und
-Audiobookshelf falsch oder gar nicht vorhanden.
-
-Über die Jahre habe ich aus mehreren Werkzeugen einen Workflow zusammengestellt, der für einheitliche Metadaten, eine
-saubere Ordnerstruktur und korrekte Kapitelnamen sorgen sollte. Da meine Familie viele Hörbücher hört, wurde das
-aufwendig: Mit einem Werkzeug zusammenfügen, mit einem anderen taggen und Metadaten manuell recherchieren kostete pro
-Hörbuch einen ganzen Abend. Hinzu kommt, dass viele Werkzeuge deutsche Hörbücher unzureichend verarbeiten, weil Umlaute und
-Autorennamen mit Sonderzeichen zu Fehlern führen.
-
-Hörwerk richtet sich an alle, die ihre eigene Hörbuchsammlung auf einem NAS oder Server betreiben und diesen Ablauf
-automatisieren möchten.
+CD-Rips in `CD1`/`CD2`-Ordnern, MP3s namens `Track 01`, falsche Cover und fehlende Sprecher: Mit mehreren Werkzeugen
+kostete ein Hörbuch einen Abend, und an Umlauten scheiterte oft etwas. Hörwerk erledigt das alles automatisch – für
+alle, die ihre Hörbücher auf einem NAS oder Server haben.
 
 ## Was es kann
 
-- **Eingang → Bibliothek, vollautomatisch.** Ordner ablegen (MP3, M4A, FLAC, `CD1`/`CD2` …) und **eine M4B mit
-  Kapiteln** bekommen, abgelegt als `Autor/Serie/03 - Titel`, mit Cover, Sprecher, Serie und Beschreibung von Audible.
-- **Deutsche Titel und Namen, richtig behandelt.** Umlaute und Sonderzeichen in Titeln und Autorennamen werden in jeder
-  Schreibweise erkannt (`ä`, `ae`, `a` …), damit deutsche Hörbücher zuverlässig zugeordnet werden.
-- **Anfragen für die ganze Familie.** Familienkonten entdecken Hörbücher und fragen sie an; du gibst frei, Hörwerk besorgt
-  sie und zeigt den Fortschritt von Download und Umwandlung. Einem Autor oder Sprecher **folgen**, und jedes neue Hörbuch
-  wird von selbst angefragt – oder aus allen seinen Büchern auf einmal auswählen.
-- **Eine Suche, die Hörbücher versteht.** Jedes Release wird vor dem Laden beurteilt: richtiges Hörbuch, richtige
-  Sprache, ungekürzt und die *richtige Aufnahme* – nicht die Lesung, wenn das Hörspiel gefragt war.
-- **Freie Hörbücher eingebaut.** LibriVox (gemeinfrei) auf Deutsch und Englisch, mit einem Klick in den Eingang.
-- **Eine aufgeräumte Bibliothek.** Erkennt Doppelte, wandelt alte MP3-Hörbücher um, räumt Kapitelnamen auf, sucht für
-  ein vorhandenes Hörbuch ein besseres Release – und löscht die alte Fassung nie ohne geprüfte neue.
-- **Empfehlungen.** *Entdecken* lernt aus dem Hörverlauf jedes Nutzers in Audiobookshelf oder Plex und schlägt dazu
-  passende Hörbücher vor; dazu kommen Tipps von Kritikern (Perlentaucher, Deutschlandfunk Kultur). Ein Tipp auf ein Hörbuch zeigt
-  die Beschreibung und *Ähnlich wie …* – was Hörer dieses Hörbuchs auch gehört haben –, und jede Karte trägt die Farbe ihres Covers.
-- **Drei Farbwelten und eine App auf dem Home-Bildschirm.** Hell (Papier), Dunkel (Abend) und OLED (echtes Schwarz); auf iPhone und iPad
-  läuft Hörwerk im Vollbild wie eine App ([Anleitung](docs/iphone-app.md)).
+- **Eingang → Bibliothek.** Ordner ablegen (MP3, M4A, FLAC, `CD1`/`CD2` …) und **eine M4B mit Kapiteln** bekommen,
+  abgelegt als `Autor/Serie/03 - Titel`, mit Cover, Sprecher, Serie und Beschreibung.
+- **Deutsche Titel, zuverlässig gefunden.** Umlaute und Sonderzeichen in jeder Schreibweise (`ä`, `ae`, `a`); auch ISBNs.
+- **Anfragen für die Familie.** Familienkonten suchen und fragen an, du gibst frei, Hörwerk besorgt das Hörbuch und
+  zeigt den Fortschritt. Einem Autor oder Sprecher **folgen**, und jedes neue Hörbuch kommt von selbst.
+- **Eine Suche, die Hörbücher versteht.** Jedes Release wird vor dem Laden geprüft: richtiges Hörbuch, Sprache,
+  ungekürzt und die *richtige Aufnahme*. LibriVox (gemeinfrei) ist eingebaut.
+- **Eine Bibliothek, die sich selbst aufräumt.** Nicht verknüpfte Hörbücher werden im Hintergrund zugeordnet, Doppelte und
+  schlechte Kapitelnamen gefunden, bessere Releases ersetzen alte Fassungen erst nach einer Prüfung. In Audiobookshelf
+  bleiben keine verwaisten Einträge.
+- **Empfehlungen.** *Entdecken* lernt aus dem Hörverlauf jedes Nutzers in Audiobookshelf oder Plex, dazu Kritikertipps.
+- **Hell, Dunkel und OLED, auch als App** auf dem Home-Bildschirm von iPhone und iPad ([Anleitung](docs/iphone-app.md)).
 - **Klein und abgesichert.** Ein Rust-Programm, eigenes schlankes ffmpeg in einer Sandbox, Zweitfaktor, signierte Images.
 
 | Anfragen mit Fortschritt | Entdecken |
 |---|---|
-| ![Anfragen](docs/screenshots/de/requests.png) | ![Entdecken](docs/screenshots/de/discover.png) |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/de/requests-dark.png"><img src="docs/screenshots/de/requests.png" alt="Anfragen"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/de/discover-dark.png"><img src="docs/screenshots/de/discover.png" alt="Entdecken"></picture> |
 
-![Bibliothek](docs/screenshots/de/library.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/de/library-dark.png"><img src="docs/screenshots/de/library.png" alt="Die Bibliothek mit den Aufräum-Kacheln"></picture>
 
-<p align="center"><img src="docs/screenshots/de/phone-requests.png" width="300" alt="Anfragen auf dem Handy"></p>
+<p align="center"><img src="docs/screenshots/de/phone-requests.png" width="260" alt="Anfragen auf dem Handy"> &nbsp; <img src="docs/screenshots/de/phone-discover.png" width="260" alt="Entdecken auf dem Handy im OLED-Schema"></p>
 
 ## Schnellstart
 
@@ -68,7 +54,7 @@ curl -O https://raw.githubusercontent.com/Larosen/hoerwerk/main/docker-compose.y
 docker compose up -d
 ```
 
-Image: `ghcr.io/larosen/hoerwerk:latest` (oder eine feste Version wie `:1.0.0`) – amd64 und arm64, jede Woche für
+Image: `ghcr.io/larosen/hoerwerk:latest` (oder eine feste Version wie `:1.0.19`) – amd64 und arm64, jede Woche für
 Sicherheitsupdates neu gebaut, mit cosign signiert.
 
 ## Was es nicht ist
@@ -76,7 +62,7 @@ Sicherheitsupdates neu gebaut, mit cosign signiert.
 - **Kein Player.** Hörwerk füllt die Bibliothek; gehört wird mit Audiobookshelf, Plex oder jeder App, die M4B spielt.
 - **Keine Quelle für Hörbücher.** Es arbeitet mit *deinen* Dateien, *deinem* SABnzbd und *deinen* Indexern. Die einzige
   eingebaute Quelle ist LibriVox. Es entfernt keinen Kopierschutz.
-- **amd64 und arm64** (Raspberry Pi, NAS mit Apple-Chip): ein Tag, Docker wählt den passenden. Auf echter Hardware wurde bisher nur amd64 ausprobiert; arm64 wird in der CI bei jeder Änderung geprüft.
+- **Auf amd64-Hardware erprobt.** arm64 (Raspberry Pi, NAS mit Apple-Chip) nutzt dasselbe Tag und wird in der CI geprüft.
 
 ## Dokumentation
 
@@ -95,26 +81,20 @@ Sicherheitsupdates neu gebaut, mit cosign signiert.
 
 ## Entstehung
 
-Hörwerk wurde mit Claude Opus 5.5 und Claude Fable 5.2 entwickelt. Das Ziel war ein Werkzeug, das den gesamten Prozess
-automatisiert, deutsche Hörbücher zuverlässig verarbeitet und möglichst viel manuelle Arbeit erspart.
+Entwickelt mit Unterstützung von Claude Opus 5.5 und Claude Fable 5.2.
 
 ## Mitmachen
 
-Du hast einen Fehler gefunden, vermisst eine Funktion oder kennst weitere gute Quellen für Hörbuch-Empfehlungen?
-Bitte eröffne ein [Issue](https://github.com/Larosen/hoerwerk/issues). Hinweise sind willkommen, passende Quellen
-werden nach Möglichkeit eingebunden.
+Fehler, Ideen und gute Quellen für Empfehlungen: bitte ein [Issue](https://github.com/Larosen/hoerwerk/issues) eröffnen.
 
 ## Lizenz
 
-Hörwerk steht unter der [PolyForm Noncommercial License 1.0.0](LICENSE): kostenlos für private und andere
-nichtkommerzielle Nutzung – für die eigene Bibliothek, die Familie, ein Hobbyprojekt, Forschung oder gemeinnützige
-Zwecke. Du darfst es unter denselben Bedingungen weitergeben und ändern. Kommerzielle Nutzung ist nicht abgedeckt;
-wenn du sie planst, melde dich bitte über ein Issue. Hörwerk ist damit *source-available*, aber kein Open Source im
-Sinne der OSI.
+[PolyForm Noncommercial License 1.0.0](LICENSE): kostenlos für nichtkommerzielle Nutzung – eigene Bibliothek, Familie,
+Hobbyprojekt, Forschung oder Gemeinnütziges; Weitergeben und Ändern zu denselben Bedingungen. Für kommerzielle Nutzung
+bitte ein Issue eröffnen. Hörwerk ist *source-available*, kein Open Source im Sinne der OSI.
 
-Das Docker-Image enthält außerdem FFmpeg, aus dem offiziellen Quelltext ohne GPL-Teile gebaut und damit unter der
-[LGPL 2.1](https://www.ffmpeg.org/legal.html); das Bauskript ist [docker/build-ffmpeg.sh](docker/build-ffmpeg.sh).
-Die Lizenzen aller Rust-Bibliotheken stehen in [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md).
+Das Image enthält FFmpeg ohne GPL-Teile ([LGPL 2.1](https://www.ffmpeg.org/legal.html), [Bauskript](docker/build-ffmpeg.sh));
+die Lizenzen aller Rust-Bibliotheken stehen in [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md).
 
 Inspiriert von [auto-m4b](https://github.com/seanap/auto-m4b) und [beets-audible](https://github.com/Neurrone/beets-audible);
 Kapiteldaten über [Audnexus](https://github.com/laxamentumtech/audnexus).

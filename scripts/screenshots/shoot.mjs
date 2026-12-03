@@ -1,9 +1,11 @@
-// README screenshots and demo GIF, English and German, against the real server with a demo library.
+// README screenshots (light and dark) and the demo animation (WebP), English and German, against the real server
+// with a demo library.
 //
 //   npm run build && (cd rust && cargo build --release) && node scripts/screenshots/shoot.mjs
 //
 // The library, requests and suggestions are mocked in the browser: public-domain books, their covers made of
-// public-domain artwork from Wikimedia Commons (art.mjs, credits in docs/screenshots/CREDITS.md) and own typography. Needs ffmpeg for the GIF. PW_CHROMIUM: another Chromium binary.
+// public-domain artwork from Wikimedia Commons (art.mjs, credits in docs/screenshots/CREDITS.md) and own typography. Needs ffmpeg
+// with libwebp for the animation. PW_CHROMIUM: another Chromium binary.
 import { spawn, execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -100,27 +102,57 @@ function requests(progress = 0.62, arrived = false) {
   return { items, quota: { limit: null, used: 0, left: null }, sees_all: true, may_search: true, pending: 1, interval: 30 };
 }
 
+// a CD rip in the inbox becomes one M4B: found → converting → tagging → filed
+const RIP = byTitle("Reise um die Erde in 80 Tagen");
+const RIP_FILES = ["CD1", "CD2", "CD3", "CD4"].flatMap((cd) => [1, 2, 3, 4, 5, 6].map((t) => `${cd}/Track ${String(t).padStart(2, "0")}.mp3`));
+const JOB_TEXT = {
+  en: { converting: "Converting to M4B", tagging: "Writing tags and chapters", done: "Filed in the library" },
+  de: { converting: "Konvertiere zu M4B", tagging: "Schreibt Tags und Kapitel", done: "In der Bibliothek abgelegt" },
+};
+function audiobooks(lang, job) {
+  const jobs = job ? [{
+    id: "rip1", source: "/inbox/Jules Verne - Reise um die Erde (CD1-CD4)", rel: "Jules Verne - Reise um die Erde (CD1-CD4)",
+    name: "Jules Verne - Reise um die Erde (CD1-CD4)", origin: "inbox", status: job.status, stage: job.status === "done" ? "done" : "convert",
+    message: JOB_TEXT[lang][job.status], progress: job.progress, files: RIP_FILES, duration: 7 * H + 41 * 60, hints: {}, candidates: [],
+    match: { id: "m1", asin: "B0DEMO0099", title: RIP.title, authors: [RIP.author], narrators: ["Walter Dreyer"], region: "de", source: "audible",
+      cover_url: coverUrl(RIP), runtime_min: 461, release_date: "1873-01-01", match: { score: 0.97 } },
+    region: "de", dest: job.status === "done" ? `/library/${RIP.author}/${RIP.title}/${RIP.title}.m4b` : null, error: null,
+    converted_info: job.status === "done" ? { bitrate: "64 kbit/s", chapters: 37 } : {}, duplicate: null,
+  }] : [];
+  return { enabled: true, inbox: "/inbox", library: "/library", inbox_ok: true, library_ok: true, last_scan: NOW - 20, scan_note: "",
+    waiting: [], jobs, review: 0, queues: { encode: { workers: 2, running: job && job.status !== "done" ? 1 : 0, waiting: 0 }, io: { workers: 2, running: 0, waiting: 0 } } };
+}
+// the tidy-up tiles of the library: what the check found (the demo library is in good shape)
+const CHECK = { running: false, done: library.length, total: library.length, checked: library.length, books: library.length,
+  tiles: [{ key: "chapters", count: 3 }, { key: "details", count: 1 }, { key: "match", count: 2 }, { key: "lowrated", count: 0 }, { key: "duplicates", count: 0 }],
+  autofix: { running: false, done: 0, total: 0, settled: 0 } };
+
 // -- one browser page with all mocks -----------------------------------------
-let state = { progress: 0.62, arrived: false };
-async function openPage(lang, viewport, scale) {
+let state = { progress: 0.62, arrived: false, job: null };
+async function openPage(lang, viewport, scale, theme = "light") {
   const ctx = await browser.newContext({ viewport, deviceScaleFactor: scale, locale: lang === "de" ? "de-DE" : "en-GB" });
-  await ctx.addInitScript((seen) => {
+  await ctx.addInitScript(([seen, theme]) => {
+    localStorage.setItem("br:theme", JSON.stringify(theme));
     localStorage.setItem("br:requestsSeen", String(seen));
     localStorage.setItem("br:requestFilter", JSON.stringify("all"));
     localStorage.setItem("br:bookFilter", JSON.stringify("library"));
     localStorage.setItem("br:libraryView", JSON.stringify("regal"));
-  }, NOW - 2 * H);
+  }, [NOW - 2 * H, theme]);
   const page = await ctx.newPage();
   const res = await page.request.post(`${BASE}/api/auth/login`, { headers: OWN, data: { name: "admin", password: "E2E-Admin-Kaffee-1", remember: false } });
   if (!res.ok()) throw new Error("login");
   await page.request.put(`${BASE}/api/settings`, { headers: OWN, data: { language: lang } });
   await page.request.post(`${BASE}/api/audiobooks/scan`, { headers: OWN });          // status texts in the new language
-  // the demo shows the shelf itself: no tidy-up tiles, no selection boxes (the admin tools of the real library)
+  // the shelf with its tidy-up tiles, but without the selection boxes on every cover
   await page.addInitScript(() => addEventListener("DOMContentLoaded", () => {
     const s = document.createElement("style");
-    s.textContent = "#libTiles, #libBar, .lib-check { display: none !important }";
+    s.textContent = "#libBar, .lib-check { display: none !important }";
     document.head.append(s);
   }));
+  await page.route("**/api/events*", (r) => r.abort());                  // no live updates over the mocked lists
+  await page.route(/\/api\/audiobooks(\?.*)?$/, (r) => r.fulfill({ json: audiobooks(lang, state.job) }));
+  await page.route("**/api/library/check", (r) => r.fulfill({ json: CHECK }));
+  await page.route("**/api/library/ratings", (r) => r.fulfill({ json: { running: false, done: 0, total: 0, with_asin: 0, rated: 0 } }));
   const png = (r, id) => r.fulfill({ contentType: "image/png", body: covers.get(id) });
   await page.route("**/api/cover?*", (r) => png(r, new URL(r.request().url()).searchParams.get("u").match(/(b\d\d)\.png/)[1]));
   await page.route("**/api/library/cover?*", (r) => {
@@ -146,74 +178,114 @@ async function covered(page) {        // every cover in view has loaded (lazy on
   await settle(page, 400);
 }
 
-for (const lang of ["en", "de"]) {
-  const dir = `docs/screenshots/${lang}`;
-  mkdirSync(dir, { recursive: true });
-  state = { progress: 0.62, arrived: false };
-
-  // stills: 1440×900 at 1.4× (about 2000 px wide)
-  let page = await openPage(lang, { width: 1440, height: 900 }, 1.4);
+// stills: 1440×900 at 1.4× (about 2000 px wide), each in the light and the dark scheme
+async function stills(lang, dir, theme) {
+  const tag = theme === "light" ? "" : `-${theme}`;
+  const page = await openPage(lang, { width: 1440, height: 900 }, 1.4, theme);
   await page.goto(`${BASE}/books`);
-  await page.waitForSelector(".lib-shelf, .shelf, .lib-row, .lib-book", { timeout: 15000 }).catch(() => {});
+  await page.waitForSelector("#libTiles .tile", { timeout: 15000 });
   await covered(page);
-  await page.screenshot({ path: `${dir}/library.png` });
+  await page.screenshot({ path: `${dir}/library${tag}.png` });
   await page.goto(`${BASE}/requests`);
   await page.waitForSelector("#requestList li.request");
   await covered(page);
-  await page.screenshot({ path: `${dir}/requests.png` });
+  await page.screenshot({ path: `${dir}/requests${tag}.png` });
   await page.goto(`${BASE}/discover`);
   await page.waitForSelector(".suggestion, li.suggestion");
   await covered(page);
-  await page.screenshot({ path: `${dir}/discover.png` });
+  await page.screenshot({ path: `${dir}/discover${tag}.png` });
   await page.context().close();
+}
 
-  // the phone: requests
-  page = await openPage(lang, { width: 390, height: 844 }, 3);
-  await page.goto(`${BASE}/requests`);
-  await page.waitForSelector("#requestList li.request");
+async function phone(lang, dir, route, name, theme, ready) {
+  const page = await openPage(lang, { width: 390, height: 844 }, 3, theme);
+  await page.goto(`${BASE}/${route}`);
+  await page.waitForSelector(ready);
   await covered(page);
-  await page.screenshot({ path: `${dir}/phone-requests.png` });
+  await page.screenshot({ path: `${dir}/${name}.png` });
   await page.context().close();
+}
 
-  // the GIF: library → a request arrives → discover with details
-  const frames = join(tmpdir(), `hw-gif-${lang}`);
+// the animation: a CD rip becomes one M4B → the library with its tidy-up tiles → a request arrives → discover
+const FPS = 8;
+async function animation(lang, dir) {
+  const frames = join(tmpdir(), `hw-anim-${lang}`);
   rmSync(frames, { recursive: true, force: true });
   mkdirSync(frames);
   let n = 0;
-  const shot = async (p, hold = 1) => { const f = await p.screenshot(); for (let i = 0; i < hold; i++) writeFileSync(join(frames, `${String(n++).padStart(4, "0")}.png`), f); };
-  state = { progress: 0.62, arrived: false };
-  page = await openPage(lang, { width: 1280, height: 800 }, 0.8);
+  const shot = async (p, seconds = 0) => {
+    const f = await p.screenshot();
+    for (let i = 0; i < Math.max(1, Math.round(seconds * FPS)); i++) writeFileSync(join(frames, `${String(n++).padStart(4, "0")}.png`), f);
+  };
+  const refresh = (p) => p.evaluate(() => Promise.all([pollBooks(true), pollBench()]));
+  state = { progress: 0.62, arrived: false, job: { status: "converting", progress: 0.08 } };
+  const page = await openPage(lang, { width: 1280, height: 800 }, 1);
   await page.goto(`${BASE}/books`);
+  await page.locator("#bookFilter button").filter({ hasText: /Running|Laufend/ }).click();
+  await page.waitForSelector("#bookList .book");
   await covered(page);
-  await shot(page, 6);
-  for (let y = 1; y <= 4; y++) { await page.mouse.wheel(0, 160); await settle(page, 350); await covered(page); await shot(page); }
-  await shot(page, 3);
+  await shot(page, 1.6);
+  for (const p of [0.2, 0.34, 0.48, 0.62, 0.76, 0.9, 1]) {
+    state.job = { status: "converting", progress: p };
+    await refresh(page);
+    await settle(page, 150);
+    await shot(page, 0.25);
+  }
+  state.job = { status: "tagging", progress: 0.5 };
+  await refresh(page);
+  await settle(page, 200);
+  await shot(page, 1);
+  state.job = { status: "done", progress: 1 };
+  await page.locator("#bookFilter button").filter({ hasText: /Done|Fertig/ }).click();
+  await refresh(page);
+  await covered(page);
+  await shot(page, 2.2);
+  state.job = null;
+  await page.locator("#bookFilter button").filter({ hasText: /Library|Bibliothek/ }).click();
+  await page.waitForSelector("#libTiles .tile");
+  await covered(page);
+  await shot(page, 2);
+  for (let y = 0; y < 12; y++) { await page.mouse.wheel(0, 45); await settle(page, 60); await shot(page); }
+  await covered(page);
+  await shot(page, 1);
   await page.goto(`${BASE}/requests`);
   await page.waitForSelector("#requestList li.request");
   await covered(page);
-  await shot(page, 4);
-  for (const p of [0.7, 0.78, 0.86, 0.93, 0.99]) {
+  await shot(page, 1.4);
+  for (const p of [0.66, 0.7, 0.74, 0.78, 0.82, 0.86, 0.9, 0.94, 0.97, 0.99]) {
     state.progress = p;
     await page.evaluate(() => Promise.all([loadRequests(), pollBench()]));   // the workbench in the sidebar too
-    await settle(page, 300);
-    await shot(page, 2);
+    await settle(page, 120);
+    await shot(page, 0.2);
   }
   state.arrived = true;
-  await page.evaluate(() => Promise.all([loadRequests(), pollBench()]));   // the workbench in the sidebar too
+  await page.evaluate(() => Promise.all([loadRequests(), pollBench()]));
   await covered(page);
-  await shot(page, 7);
+  await shot(page, 2.4);
   await page.goto(`${BASE}/discover`);
   await page.waitForSelector("li.suggestion");
   await covered(page);
-  await shot(page, 5);
+  await shot(page, 1.6);
   await page.locator("li.suggestion").nth(1).click();
   await settle(page, 700);
   await covered(page);
-  await shot(page, 8);
+  await shot(page, 3);
   await page.context().close();
-  execFileSync("ffmpeg", ["-y", "-loglevel", "error", "-framerate", "3", "-i", join(frames, "%04d.png"),
-    "-vf", "split[a][b];[a]palettegen=max_colors=128:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle",
-    `${dir}/demo.gif`]);
+  execFileSync("ffmpeg", ["-y", "-loglevel", "error", "-framerate", String(FPS), "-i", join(frames, "%04d.png"),
+    "-c:v", "libwebp_anim", "-lossless", "0", "-quality", "72", "-compression_level", "6", "-loop", "0", `${dir}/demo.webp`]);
+  rmSync(frames, { recursive: true, force: true });
+}
+
+for (const lang of ["en", "de"]) {
+  const dir = `docs/screenshots/${lang}`;
+  mkdirSync(dir, { recursive: true });
+  state = { progress: 0.62, arrived: false, job: null };
+  await stills(lang, dir, "light");
+  await stills(lang, dir, "dark");
+  await phone(lang, dir, "requests", "phone-requests", "light", "#requestList li.request");
+  await phone(lang, dir, "discover", "phone-discover", "oled", "li.suggestion");
+  await animation(lang, dir);
+  rmSync(`${dir}/demo.gif`, { force: true });           // replaced by demo.webp
 }
 
 await browser.close();

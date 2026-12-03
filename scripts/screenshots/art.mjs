@@ -9,20 +9,23 @@ const UA = { "User-Agent": "hoerwerk-readme-screenshots/1.0 (demo covers)" };
 
 const strip = (html = "") => html.replace(/<[^>]+>/g, "").replace(/\s+/g, " ").trim();
 
-async function search(query) {
+/** Ask Commons, patiently: it answers "too many requests" when asked too often. */
+async function commons(params) {
   const u = new URL(API);
-  Object.entries({
-    action: "query", format: "json", generator: "search", gsrsearch: `${query} filetype:bitmap`, gsrnamespace: "6", gsrlimit: "8",
-    prop: "imageinfo", iiprop: "url|extmetadata|size", iiurlwidth: "900",
-  }).forEach(([k, v]) => u.searchParams.set(k, v));
-  let res;
-  for (let wait = 5000; ; wait *= 2) {                    // Commons asks for patience when asked too often
-    res = await fetch(u, { headers: UA });
-    if (res.ok && (res.headers.get("content-type") || "").includes("json")) break;
+  Object.entries({ action: "query", format: "json", prop: "imageinfo", iiprop: "url|extmetadata|size", iiurlwidth: "900", ...params })
+    .forEach(([k, v]) => u.searchParams.set(k, v));
+  for (let wait = 5000; ; wait *= 2) {
+    const res = await fetch(u, { headers: UA });
+    if (res.ok && (res.headers.get("content-type") || "").includes("json")) {
+      return Object.values((await res.json()).query?.pages || {}).sort((a, b) => (a.index ?? 0) - (b.index ?? 0));
+    }
     if (wait > 80000) throw new Error(`Commons: ${res.status}`);
     await new Promise((r) => setTimeout(r, wait));
   }
-  const pages = Object.values((await res.json()).query?.pages || {}).sort((a, b) => a.index - b.index);
+}
+
+/** The first public-domain picture of these pages (at least 400 px wide). */
+function firstPublicDomain(pages) {
   for (const p of pages) {
     const ii = p.imageinfo?.[0];
     const m = ii?.extmetadata || {};
@@ -33,18 +36,49 @@ async function search(query) {
   return null;
 }
 
-/** id → { path, credit } for every book with a query; downloads only what is not cached. */
+/** The picture of a book: the file CREDITS.md already names for it (so the screenshots stay the same), else the
+ *  first public-domain hit of its search words. */
+async function find(query, pinned) {
+  if (pinned) {
+    const hit = firstPublicDomain(await commons({ titles: `File:${pinned}` }));
+    if (hit) return hit;
+  }
+  return firstPublicDomain(await commons({ generator: "search", gsrsearch: `${query} filetype:bitmap`, gsrnamespace: "6", gsrlimit: "8" }));
+}
+
+/** The picture itself – only when an image comes back (not an error page), with patience. */
+async function download(url) {
+  for (let wait = 5000; ; wait *= 2) {
+    const res = await fetch(url, { headers: UA });
+    if (res.ok && (res.headers.get("content-type") || "").startsWith("image/")) return Buffer.from(await res.arrayBuffer());
+    if (wait > 80000) throw new Error(`Commons: ${res.status} for ${url}`);
+    await new Promise((r) => setTimeout(r, wait));
+  }
+}
+
+/** Book title → file name, from the CREDITS.md the screenshots were made with. */
+function pins() {
+  const credits = new URL("../../docs/screenshots/CREDITS.md", import.meta.url).pathname;
+  if (!existsSync(credits)) return {};
+  return Object.fromEntries(readFileSync(credits, "utf8").split("\n")
+    .map((l) => l.match(/^\| (.+?) \|.*\| \[(.+?)\]\(https:\/\/commons/))
+    .filter(Boolean).map((m) => [m[1], m[2]]));
+}
+
+/** id → { path, credit } for every book with a query; downloads only what is not cached (or not a picture). */
 export async function fetchArt(books) {
   mkdirSync(DIR, { recursive: true });
   const index = join(DIR, "index.json");
   const known = existsSync(index) ? JSON.parse(readFileSync(index, "utf8")) : {};
+  const pinned = pins();
+  const isPicture = (path) => existsSync(path) && !/^\s*</.test(readFileSync(path).subarray(0, 64).toString("latin1"));
   for (const b of books) {
-    if (!b.art || (known[b.id]?.query === b.art && existsSync(join(DIR, `${b.id}.jpg`)))) continue;
-    const hit = await search(b.art);
+    const path = join(DIR, `${b.id}.jpg`);
+    if (!b.art || (known[b.id]?.query === b.art && isPicture(path))) continue;
+    const hit = await find(b.art, pinned[b.title]);
     await new Promise((r) => setTimeout(r, 1500));
     if (!hit) { console.warn(`no public-domain picture for ${b.title}: ${b.art}`); delete known[b.id]; continue; }
-    const img = await fetch(hit.thumb, { headers: UA });
-    writeFileSync(join(DIR, `${b.id}.jpg`), Buffer.from(await img.arrayBuffer()));
+    writeFileSync(path, await download(hit.thumb));
     known[b.id] = { ...hit, query: b.art };
     await new Promise((r) => setTimeout(r, 1500));         // polite to Commons
   }
