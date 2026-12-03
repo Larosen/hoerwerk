@@ -8,44 +8,36 @@
 
 **English** · [Deutsch](README.de.md)
 
-![The tour: a full library, a request that arrives, suggestions with details](docs/screenshots/en/demo.gif)
+![The tour: a CD rip becomes one M4B, the library, a request arrives, suggestions with details](docs/screenshots/en/demo.webp)
 
 ## Why Hörwerk?
 
-My audiobook collection was not in order. CD rips were in `CD1`/`CD2`/`CD3` subfolders. MP3 files had names like
-`Track 01` and `Track 02`. Plex and Audiobookshelf showed wrong or missing covers, titles, authors and descriptions.
-
-I used many tools to get correct metadata, folders and chapter names. My family listens to many audiobooks, so this
-took much time: one book took one evening. Many tools also make errors with German umlauts and special characters.
-
-Hörwerk is for self-hosters who keep audiobooks on a NAS or server. It does all these steps automatically.
+CD rips in `CD1`/`CD2` folders, MP3s called `Track 01`, wrong covers and missing narrators: with many tools, one book
+took one evening, and German umlauts often broke something. Hörwerk does all these steps automatically – for
+self-hosters with audiobooks on a NAS or server.
 
 ## What it does
 
-- **Inbox to library, automatically.** Put a folder in the inbox (MP3, M4A, FLAC, `CD1`/`CD2` …). You get **one M4B
-  with chapters** in `Author/Series/03 - Title`. Cover, narrator, series and description come from Audible.
-- **Correct German titles and names.** Hörwerk finds umlauts and special characters in all spellings (`ä`, `ae`,
-  `a` …). Thus it finds German audiobooks reliably.
-- **Requests for the family.** Family accounts find and request books. You approve. Hörwerk gets the book and shows
-  the progress. **Follow** an author or narrator, and Hörwerk requests each new book automatically.
-- **A search for audiobooks.** Hörwerk checks each release before the download: correct book, correct language,
-  unabridged and the *correct recording* (for example, the full cast and not one narrator).
-- **Free audiobooks.** LibriVox (public domain) in English and German. One click puts a book in the inbox.
-- **A clean library.** Hörwerk finds duplicates, converts old MP3 books and corrects chapter names. It finds better
-  releases of your books. It deletes an old copy only after it has checked the new copy.
-- **Recommendations.** *Discover* uses the listening history of each user in Audiobookshelf or Plex. It also shows tips
-  from critics (Perlentaucher, Deutschlandfunk Kultur). Tap a book to see its description and *Similar to …*.
-- **Three colour schemes and a home-screen app.** Light, dark and OLED (black). On iPhone and iPad, Hörwerk runs full
-  screen like an app ([how to](docs/iphone-app.md)).
-- **Small and safe.** One Rust program, its own small ffmpeg in a sandbox, two-factor login and signed images.
+- **Inbox to library.** Put a folder in the inbox (MP3, M4A, FLAC, `CD1`/`CD2` …). You get **one M4B with chapters** in
+  `Author/Series/03 - Title`, with cover, narrator, series and description.
+- **German titles, found reliably.** Umlauts and special characters in every spelling (`ä`, `ae`, `a`); ISBNs work too.
+- **Requests for the family.** Family accounts find and request books, you approve, Hörwerk gets them and shows the
+  progress. **Follow** an author or narrator to get each new book.
+- **A search for audiobooks.** Each release is checked before the download: correct book, language, unabridged and the
+  *correct recording*. LibriVox (public domain) is built in.
+- **A library that tidies itself.** Unlinked books are matched in the background, duplicates and poor chapter names are
+  found, better releases replace old copies only after a check. Audiobookshelf keeps no orphaned entries.
+- **Recommendations.** *Discover* learns from each listener's history in Audiobookshelf or Plex and adds tips from critics.
+- **Light, dark and OLED, also as a home-screen app** on iPhone and iPad ([how to](docs/iphone-app.md)).
+- **Small and safe.** One Rust program, its own small ffmpeg in a sandbox, two-factor login, signed images.
 
 | Requests with live progress | Discover |
 |---|---|
-| ![Requests](docs/screenshots/en/requests.png) | ![Discover](docs/screenshots/en/discover.png) |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/en/requests-dark.png"><img src="docs/screenshots/en/requests.png" alt="Requests"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/en/discover-dark.png"><img src="docs/screenshots/en/discover.png" alt="Discover"></picture> |
 
-![Library](docs/screenshots/en/library.png)
+<picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/en/library-dark.png"><img src="docs/screenshots/en/library.png" alt="The library with its tidy-up tiles"></picture>
 
-<p align="center"><img src="docs/screenshots/en/phone-requests.png" width="300" alt="Requests on the phone"></p>
+<p align="center"><img src="docs/screenshots/en/phone-requests.png" width="260" alt="Requests on the phone"> &nbsp; <img src="docs/screenshots/en/phone-discover.png" width="260" alt="Discover on the phone in the OLED scheme"></p>
 
 ## Quick start
 
@@ -64,16 +56,15 @@ curl -O https://raw.githubusercontent.com/Larosen/hoerwerk/main/docker-compose.y
 docker compose up -d
 ```
 
-Image: `ghcr.io/larosen/hoerwerk:latest` or a fixed version, for example `:1.0.0`. It is for amd64 and arm64.
-We build it again each week for security updates. Cosign signs it.
+Image: `ghcr.io/larosen/hoerwerk:latest` or a fixed version such as `:1.0.19` – amd64 and arm64, rebuilt each week for
+security updates, signed with cosign.
 
 ## What it is not
 
 - **No player.** Hörwerk fills the library. Listen with Audiobookshelf, Plex or an app that plays M4B.
 - **No source of books.** It uses *your* files, *your* SABnzbd and *your* indexers. The only built-in source is
   LibriVox. It does not remove copy protection.
-- **amd64 and arm64** (Raspberry Pi, Apple-silicon NAS) use one tag. Docker selects the correct image. We tested only
-  amd64 on real hardware. The CI tests arm64 for each change.
+- **Tested on amd64 hardware.** arm64 (Raspberry Pi, Apple-silicon NAS) uses the same tag and is tested in CI.
 
 ## Documentation
 
@@ -92,24 +83,20 @@ We build it again each week for security updates. Cosign signs it.
 
 ## How it came about
 
-Claude Opus 5.5 and Claude Fable 5.2 helped to build Hörwerk. The goal: one tool that does all steps automatically,
-works well with German audiobooks and saves manual work.
+Built with the help of Claude Opus 5.5 and Claude Fable 5.2.
 
 ## Contributing
 
-Did you find a bug? Do you need a feature? Do you know a good source of audiobook recommendations? Open an
-[issue](https://github.com/Larosen/hoerwerk/issues). We add good sources when possible.
+Bugs, ideas and good sources of recommendations: open an [issue](https://github.com/Larosen/hoerwerk/issues).
 
 ## License
 
-Hörwerk uses the [PolyForm Noncommercial License 1.0.0](LICENSE). It is free for noncommercial use: your library,
-your family, a hobby project, research or a charity. You can share and change it with the same terms. The license
-does not permit commercial use. For commercial use, open an issue. Hörwerk is *source-available*, not open source
-in the OSI sense.
+[PolyForm Noncommercial License 1.0.0](LICENSE): free for noncommercial use – your library, your family, a hobby
+project, research or a charity; share and change it on the same terms. For commercial use, open an issue. Hörwerk is
+*source-available*, not open source in the OSI sense.
 
-The Docker image also contains FFmpeg. We build it from the official source without GPL parts, so it uses the
-[LGPL 2.1](https://www.ffmpeg.org/legal.html). The build script is [docker/build-ffmpeg.sh](docker/build-ffmpeg.sh).
-[THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md) shows the licenses of all Rust libraries.
+The image contains FFmpeg built without GPL parts ([LGPL 2.1](https://www.ffmpeg.org/legal.html),
+[build script](docker/build-ffmpeg.sh)); the licenses of all Rust libraries are in [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md).
 
 Ideas from [auto-m4b](https://github.com/seanap/auto-m4b) and [beets-audible](https://github.com/Neurrone/beets-audible).
 Chapter data from [Audnexus](https://github.com/laxamentumtech/audnexus).
