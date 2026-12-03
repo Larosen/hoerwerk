@@ -314,10 +314,24 @@ fn apply_inner(app: &Arc<App>, rel: &str, auto: bool) -> Result<Outcome, String>
         return Ok(Outcome::Skipped);
     }
     let book = media::read_book(&file);
-    let Some(m) = candidate(app, &entry, &file, &book, auto)? else {
-        return Ok(Outcome::Unsure);
+    let (m, take_asin) = match candidate(app, &entry, &file, &book, auto)? {
+        Some(m) => (m, false),
+        None => {
+            // not beyond doubt – but the admin may let the background take over a proposal from a set score on
+            // (its length has to fit all the same); it then counts like a proposal taken over by hand
+            let min = proposal_min(app);
+            let top = if auto && min > 0.0 {
+                ranked_for(app, &entry, &book, &file).into_iter().next()
+            } else {
+                None
+            };
+            match top.filter(|m| takes_proposal(m, min)) {
+                Some(m) => (m, true),
+                None => return Ok(Outcome::Unsure),
+            }
+        }
     };
-    let (added, book) = fill_from(app, rel, &entry, &folder, &file, book, &m, false)?;
+    let (added, book) = fill_from(app, rel, &entry, &folder, &file, book, &m, take_asin)?;
     if added == 0 {
         return Ok(Outcome::Complete {
             source: s(&m, "source").to_string(),
@@ -416,6 +430,30 @@ fn proposal_of(ranked: &[Value]) -> Option<Value> {
     })
 }
 
+/// From which score (0–1) the background takes over a proposal by itself; 0: never (only what is beyond doubt).
+fn proposal_min(app: &App) -> f64 {
+    let pct = app
+        .settings()
+        .get("library_autofix_min")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.0);
+    if pct <= 0.0 {
+        0.0
+    } else {
+        (pct / 100.0).clamp(PROPOSAL_MIN, 1.0)
+    }
+}
+
+/// A proposal the background may take over: its score reaches `min` (> 0), its length fits the file (within about
+/// 4 %, not unknown) and it can be picked.
+fn takes_proposal(m: &Value, min: f64) -> bool {
+    let x = &m["match"];
+    min > 0.0
+        && x["score"].as_f64().is_some_and(|s| s >= min)
+        && x["duration"].as_f64().is_some_and(|d| d >= 0.9)
+        && !pick_id(m).is_empty()
+}
+
 /// Below this a candidate is not worth showing at all.
 const PROPOSAL_MIN: f64 = 0.5;
 
@@ -469,6 +507,18 @@ mod tests {
         // no runtime to compare: only a near identical title and author
         assert!(sure(&m(0.97, 0.95, Value::Null)));
         assert!(!sure(&m(0.9, 0.95, Value::Null)));
+    }
+
+    #[test]
+    fn a_proposal_is_taken_over_only_from_the_set_score_and_with_a_fitting_length() {
+        let m = |score: f64, duration: Value, asin: &str| json!({"asin": asin, "match": {"score": score, "duration": duration}});
+        assert!(takes_proposal(&m(0.96, json!(0.95), "B01"), 0.95));
+        // switched off, below the score, the length off or unknown, nothing to pick: left alone
+        assert!(!takes_proposal(&m(0.99, json!(1.0), "B01"), 0.0));
+        assert!(!takes_proposal(&m(0.94, json!(1.0), "B01"), 0.95));
+        assert!(!takes_proposal(&m(0.99, json!(0.6), "B01"), 0.95));
+        assert!(!takes_proposal(&m(0.99, Value::Null, "B01"), 0.95));
+        assert!(!takes_proposal(&m(0.99, json!(1.0), ""), 0.95));
     }
 
     #[test]

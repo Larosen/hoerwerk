@@ -1247,8 +1247,9 @@ async function previewEnrich(items: { path: string; title: string }[]): Promise<
         // not sure: the best candidate, to take over or not
         const p = plan.proposal;
         const cur = plan.current || {};
-        // practically certain (title, author and length all fit): ticked already
-        const box = el("input", { type: "checkbox", onchange: refresh, checked: p.score >= 95 && (p.duration_fit ?? 0) >= 0.9 });
+        // practically certain (the score the background would take over from, else 95 %, and the length fits): ticked already
+        const min = Number(state.settings.library_autofix_min) || 95;
+        const box = el("input", { type: "checkbox", onchange: refresh, checked: p.score >= min && (p.duration_fit ?? 0) >= 0.9 });
         picks.set(it.path, { id: p.id, box });
         left.push(it.path);
         head.append(" ", el("span", { class: "muted small" }, t("Nicht sicher – Vorschlag:")));
