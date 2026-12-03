@@ -3,6 +3,45 @@
 What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`), a GitHub release and an image
 (`ghcr.io/larosen/hoerwerk:1.0.0`); `latest` is always the newest one.
 
+## 1.0.19 – 2026-12-03
+
+- **Library tidy-up, guided:** *Zuordnung* and *Angaben* check all their books in one round – sure matches are
+  completed together, unsure ones are offered as a suggestion (with the book's own author, year and length next to
+  it), the rest can be left as it is (*So belassen*). Every book on a tidy-up list says why it is there. Books can be
+  settled by hand, an own cover settles a book, and a chosen edition settles it too. The tile numbers follow every
+  change in the library.
+- **Background matching with a settable score:** besides editions that are beyond doubt, the background round can take
+  over suggestions from a match rate set in the settings (`LIBRARY_AUTOFIX_MIN`, `0` = never); the length always has to
+  fit. A link is corrected only when the new edition is sure; books it could not settle are left alone for a while.
+- **Duplicates tile:** books that are in the library more than once (same ASIN, same author and title, or same series
+  and volume – another reading or another volume does not count); each copy names the others.
+- **Audiobookshelf stays clean:** entries of books Hörwerk removed or replaced are removed from Audiobookshelf after its
+  next scan – also after a restart in between. A missing entry goes when the same book lies without a fault in another
+  folder, in Audiobookshelf itself or in the library. *Check orphaned entries* lists all of them; only entries are
+  removed, never files, and nothing is removed while the library cannot be read.
+- **Deleting an account** can take its requests along – all of them or only those of the last days – optionally with
+  the audiobooks downloaded for them (a book somebody else asked for, or an upgrade of an existing book, stays). The
+  dialog says beforehand how many requests and books it would take.
+- **ISBN support:** ISBNs in tags, in the ASIN field or typed are recognised and looked up by number at the German
+  National Library, Apple Books, Apple Music (CD barcode), MusicBrainz and Open Library; Amazon links with an ISBN work.
+- **Requests:** who asked, when, and when the book was found; compact finished cards, a person filter, a *Neu* badge,
+  the typical wait. Withdrawing a request deletes only files that were filed for it, unless an admin does it.
+- **Indexers with a daily limit** can run in feed mode: one read of the newest releases a day, and open requests are
+  searched on that copy; searches that had to wait are spread out.
+- **Discover and search:** author lists reach newer books, a not-interested list per account, radio-play and abridged
+  tags on cards, cleaner genre chips, no children's books as suggestions for a narrator; long result lists stay inside
+  their frame.
+- **Library safety:** a double that looks like another edition is never removed; selecting nearly the whole library
+  cannot delete it, and more than ten books need a typed word.
+- **Interface:** book details show folder, format, bitrate, size and file count for admins; statistics with a scale line
+  and a sentence for the highlighted month; on the iPhone the page under a pop-up stays where it was; many smaller
+  layout and wording fixes.
+- **Setup and security:** the first setup always asks for the setup code from the container log, also from the home
+  network. UI files are served from memory, compressed and revalidated.
+- **Tags:** UTF-8 tags that were read as Latin-1 are repaired; shop titles and series names are tidied.
+- **Documentation:** README in English and German with new screenshots and a demo; the other docs in English.
+- Dependency updates (Rust 1.100.1, crates, GitHub Actions, cosign, Trivy, Playwright).
+
 ## 1.0.18 – 2026-11-20
 
 - The contrast check runs against the real stylesheet (`tests/test_contrast.py`).

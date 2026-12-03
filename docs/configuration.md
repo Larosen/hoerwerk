@@ -42,6 +42,11 @@ setup code from `docker logs hoerwerk`; it is created anew on every start until 
 
 * **Accounts** (*Settings → Accounts*, `/settings/users`, admins only): create family accounts (generate an initial password and pass it on), role,
   rights (*see all requests*, *no approval*, *interactive search*), monthly quota, lock, reset password, delete.
+  Deleting asks what happens to the account's requests: *keep* them (without a name), delete *all*, or only those of
+  the *last N days* – for an account that suddenly floods Hörwerk with rubbish. Running downloads stop; optionally the
+  audiobooks downloaded for those requests leave the library too (and Audiobookshelf drops their entries with its next
+  scan). A book somebody else asked for as well, or an upgrade of a book that was there before, stays. Before
+  anything goes, the dialog says how many requests and books it would take.
   Everyone starts on *Discover*; family accounts only see *Discover*, *Search* and *Requests* (the first time with a
   short three-step guide) – inbox, library, settings and log stay with admins. Below: the
   **admin log** (who changed what, when, with IP).
@@ -89,6 +94,12 @@ SABnzbd, Audiobookshelf & Plex, discover & requests, notifications, accounts and
   one at once – no terminal needed. Blocks by CrowdSec or a firewall are managed there.
 * **Storage:** inbox, library, config present, writable, free space.
 * **Services:** indexers, SABnzbd, Audiobookshelf, Plex (tested live), ntfy, Audible.
+  Audiobookshelf entries whose folder is gone (shown as *missing* there) are cleared up: after every scan Hörwerk
+  removes the entries whose book lies without a fault in another folder – the same ASIN, or the same author and title,
+  first among Audiobookshelf's own healthy entries, then in Hörwerk's library – also when Hörwerk was restarted in
+  between. *Check orphaned entries* lists all of them, the replaced ones
+  ticked, the others (no replacement in the library) to tick by hand. Only the entry goes, never a file; when most of
+  the library looks missing (a share not mounted, Audiobookshelf seeing other folders) nothing is removed.
 * **System:** version, ffmpeg and sandbox, queues, clock (matters for second-factor codes). If the sandbox is not
   active, the **?** below the hint says why – kernel without Landlock, Landlock not switched on at boot (with the
   steps for Unraid's Syslinux configuration or GRUB) or Docker forbidding it – and what to do.
@@ -127,6 +138,7 @@ folder back into the library to restore one.
 | `SETTLE_SECONDS` | `120` | How long an inbox folder must stay unchanged |
 | `SCAN_INTERVAL` | `60` | Seconds between two inbox checks |
 | `LIBRARY_AUTOFIX` | `true` | Match and complete the library's books by itself in the background where the edition is sure |
+| `LIBRARY_AUTOFIX_MIN` | `0` | Also take over a suggestion in the background from this match rate in percent on (its length has to fit); `0`: only what is beyond doubt |
 | `METADATA_FALLBACK` | `true` | Ask Audnexus, Apple Books, Open Library, the German National Library and Apple Music (CDs) when Audible finds nothing suitable |
 | `WRITE_ABS_METADATA` | `true` | Write `metadata.json` for Audiobookshelf |
 | `DUPLICATES` | `ask` | Book already in the library: `ask`, `skip`, `keep` |

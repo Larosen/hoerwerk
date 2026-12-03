@@ -50,6 +50,9 @@ fn handler_for(method: &str, path: &str) -> Handler {
         ("POST", "/api/users") => h!(users_create),
         ("PUT", "/api/users/{uid}") => h!(users_update),
         ("DELETE", "/api/users/{uid}") => h!(users_delete),
+        ("GET", "/api/users/{uid}/purge") => h!(users_purge_plan),
+        ("GET", "/api/abs/orphans") => h!(super::library::abs_orphans),
+        ("POST", "/api/abs/orphans") => h!(super::library::abs_orphans_remove),
         ("GET", "/api/audit") => h!(audit),
         ("GET", "/api/security/blocked") => h!(blocked_list),
         ("DELETE", "/api/security/blocked") => h!(blocked_lift),
@@ -991,6 +994,63 @@ async fn users_update(app: Arc<App>, req: Req, params: HashMap<String, String>) 
     json_reply(user)
 }
 
+/// Which of an account's requests go with it: `requests=all`, `requests=recent&days=N` (created in the last N
+/// days) or none (they stay, without a name, as before). Ok(None): none.
+fn purge_since(req: &Req) -> Result<Option<f64>, Reply> {
+    match req.query.get("requests").map(String::as_str) {
+        None | Some("" | "keep") => Ok(None),
+        Some("all") => Ok(Some(0.0)),
+        Some("recent") => match req.query.get("days").and_then(|d| d.trim().parse::<u32>().ok()) {
+            Some(days) if (1..=3650).contains(&days) => Ok(Some(crate::text::now() - f64::from(days) * 86400.0)),
+            _ => Err(error(400, t("Bitte eine Anzahl Tage zwischen 1 und 3650 angeben", &[]))),
+        },
+        Some(_) => Err(error(400, t("Ungültige Daten", &[]))),
+    }
+}
+
+/// What deleting an account would take along: how many requests (and which), and how many books would leave the
+/// library – for the confirmation before anything is deleted.
+async fn users_purge_plan(app: Arc<App>, req: Req, params: HashMap<String, String>) -> Reply {
+    let Some(uid) = id_param(&params, "uid") else {
+        return error(404, t("Nicht gefunden", &[]));
+    };
+    if app.accounts.get(&app.db, uid).is_none() {
+        return error(404, t("Nicht gefunden", &[]));
+    }
+    let since = match purge_since(&req) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let Some(since) = since else {
+        return json_reply(json!({"requests": 0, "open": 0, "books": 0, "shared": 0, "titles": []}));
+    };
+    let a = app.clone();
+    let plan = tokio::task::spawn_blocking(move || a.requests.purge_plan(&a, uid, since))
+        .await
+        .expect("worker thread");
+    let open = plan
+        .requests
+        .iter()
+        .filter(|r| {
+            matches!(
+                r["status"].as_str(),
+                Some("pending" | "searching" | "downloading" | "processing")
+            )
+        })
+        .count();
+    let titles: Vec<Value> = plan
+        .requests
+        .iter()
+        .rev()
+        .take(8)
+        .map(|r| r["book"]["title"].clone())
+        .collect();
+    json_reply(
+        json!({"requests": plan.requests.len(), "open": open, "books": plan.files.len(),
+                      "shared": plan.shared, "titles": titles}),
+    )
+}
+
 async fn users_delete(app: Arc<App>, req: Req, params: HashMap<String, String>) -> Reply {
     let Some(uid) = id_param(&params, "uid") else {
         return error(404, t("Nicht gefunden", &[]));
@@ -1001,18 +1061,69 @@ async fn users_delete(app: Arc<App>, req: Req, params: HashMap<String, String>) 
     if uid == req.user_id() {
         return error(400, t("Das eigene Konto kann nicht gelöscht werden", &[]));
     }
+    let since = match purge_since(&req) {
+        Ok(s) => s,
+        Err(r) => return r,
+    };
+    let files = req.query.get("files").map(String::as_str) == Some("1");
+    // what goes along is settled before the account goes (its requests lose their owner with it)
+    let plan = match since {
+        Some(since) => {
+            let a = app.clone();
+            Some(
+                tokio::task::spawn_blocking(move || a.requests.purge_plan(&a, uid, since))
+                    .await
+                    .expect("worker thread"),
+            )
+        }
+        None => None,
+    };
     let name = user["name"].as_str().unwrap_or("").to_string();
     match app.accounts.delete(&app.db, uid) {
-        Ok(true) => {
-            authlog::event(
-                "user_deleted",
-                &[("user", &name), ("by", &req.user_name()), ("ip", &req.ip)],
-            );
-            json_reply(json!({"ok": true}))
-        }
-        Ok(false) => error(404, t("Nicht gefunden", &[])),
-        Err(e) => error(400, e),
+        Ok(true) => {}
+        Ok(false) => return error(404, t("Nicht gefunden", &[])),
+        Err(e) => return error(400, e),
     }
+    let (mut requests, mut books) = (0, 0);
+    if let Some(plan) = plan {
+        let a = app.clone();
+        (requests, books) = tokio::task::spawn_blocking(move || a.requests.purge(&a, &plan, files))
+            .await
+            .expect("worker thread");
+        if books > 0 {
+            let a = app.clone();
+            tokio::task::spawn_blocking(move || {
+                let _ = a.library.scan();
+            });
+        }
+        app.publish("requests");
+    }
+    authlog::event(
+        "user_deleted",
+        &[
+            ("user", &name),
+            ("by", &req.user_name()),
+            ("ip", &req.ip),
+            ("requests", &requests.to_string()),
+            ("books", &books.to_string()),
+        ],
+    );
+    if requests > 0 || books > 0 {
+        app.audit(
+            &req.user_name(),
+            &req.ip,
+            "user_purged",
+            &t(
+                "Konto {name} gelöscht – mit {requests} Anfragen und {books} Hörbüchern",
+                &[
+                    ("name", &name),
+                    ("requests", &requests.to_string()),
+                    ("books", &books.to_string()),
+                ],
+            ),
+        );
+    }
+    json_reply(json!({"ok": true, "requests": requests, "books": books}))
 }
 
 /// Addresses blocked after too many failed logins – they are free again by themselves after 15 minutes.

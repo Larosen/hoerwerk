@@ -66,6 +66,7 @@ const books = {
   check: null as LibraryCheck | null,
   ratings: null as LibraryRatings | null,    // fetching Audible's ratings of the library        // the library check (progress and findings)
   checkTimer: undefined as number | undefined,
+  libRefresh: undefined as number | undefined,
   libMatch: 0,                                // how many books match the search and the filter
   libPicked: new Set<string>(),               // library books ticked for "Kapitel neu benennen"
   hideDone: store.get("booksHideDone", false),   // "Aufträge" without the finished ones (only hidden, never deleted)
@@ -122,8 +123,20 @@ async function pollBooks(force = false): Promise<void> {
   books.timer = setTimeout(pollBooks, busy && visible ? 1500 : visible ? 5000 : 15000);
 }
 onLive("audiobooks", (data) => applyBooks(data));
+/** The library changed: the list and the tidy-up numbers follow together (a corrected book replaces the old one
+ *  without changing the count – the tiles used to keep the old number); a burst of changes is loaded once. */
+function refreshLibrary(st: LibraryStats): void {
+  if (books.filter !== "library" || $("#viewBooks").hidden || st.scanning) return;
+  clearTimeout(books.libRefresh);
+  books.libRefresh = setTimeout(() => {
+    loadLibraryBooks();
+    if (IS_ADMIN) loadCheck();
+  }, 2000);                           // while the background round works through books, its own polling shows them
+}
+
 onLive("library", (st) => {
   renderLibraryStats(st);
+  refreshLibrary(st);                 // a live update comes only when something in the library changed
   if (books.filter === "unconverted" && !st.scanning) loadUnconverted();
 });
 document.addEventListener("livechange", (e) => {
@@ -538,9 +551,10 @@ function renderLibraryStats(st: LibraryStats): void {
   if (books.filter === "unconverted" && before !== JSON.stringify(books.trickle)) { books.lastJson = ""; renderBooks(); }
   // books converted or added: the number on "Nicht als M4B" follows (the chip shows only while it is not 0)
   if (!st.scanning && books.unconverted && books.unconverted.length !== st.other) loadUnconverted();
+  // without live updates (polled): the number of books is the sign that something changed
   if (books.libTotal !== st.books) {
     books.libTotal = st.books;
-    if (books.filter === "library" && !$("#viewBooks").hidden && !st.scanning) loadLibraryBooks();
+    refreshLibrary(st);
   }
   $("#libraryInfo").replaceChildren(
     el("div", { class: "kv" }, el("span", {}, t("Hörbücher")),
@@ -1053,13 +1067,17 @@ function renderTiles(): void {
         loadLibraryBooks();
       } }, el("b", { class: "n" }, String(n)), el("span", { class: "l" }, tile.label()));
   });
-  // "Zuordnung" / "Angaben" open: all of them in one guided round (sure ones in one go, proposals to tick, the rest left)
+  // "Zuordnung" / "Angaben" open: all of them in one guided round. What is sure the background round has written
+  // already (without asking), so what is left here wants a decision: take the proposal, match by hand or leave it.
   const openTile = c.tiles.find((x) => x.key === books.libIssue);
-  const guided = (books.libIssue === "match" || books.libIssue === "details") && openTile && openTile.count > 0
+  const isMatch = books.libIssue === "match";
+  const guided = (isMatch || books.libIssue === "details") && openTile && openTile.count > 0
     ? el("div", { class: "tiles-guided" },
       el("button", { type: "button", class: "btn small primary", onclick: () => { void enrichAllShown(); } }, icon("check"),
-        plural(openTile.count, t("Das Buch prüfen …"), t("Alle {n} prüfen …", { n: openTile.count }))),
-      el("span", { class: "muted small" }, t("Sichere Treffer werden auf einmal ergänzt, unsichere als Vorschlag gezeigt, der Rest lässt sich so belassen.")))
+        isMatch
+          ? plural(openTile.count, t("Das Buch zuordnen …"), t("Alle {n} zuordnen …", { n: openTile.count }))
+          : plural(openTile.count, t("Das Buch ergänzen …"), t("Alle {n} ergänzen …", { n: openTile.count }))),
+      el("span", { class: "muted small" }, t("Was sicher ist, trägt Hörwerk von selbst ein. Hier bleibt, wo es unsicher ist: Vorschlag übernehmen, selbst zuordnen oder so belassen.")))
     : null;
   box.replaceChildren(
     el("div", { class: "tiles-head" }, el("span", { class: "tiles-title" }, t("Zum Aufräumen")),
@@ -1243,8 +1261,9 @@ async function previewEnrich(items: { path: string; title: string }[]): Promise<
         // not sure: the best candidate, to take over or not
         const p = plan.proposal;
         const cur = plan.current || {};
-        // practically certain (title, author and length all fit): ticked already
-        const box = el("input", { type: "checkbox", onchange: refresh, checked: p.score >= 95 && (p.duration_fit ?? 0) >= 0.9 });
+        // practically certain (the score the background would take over from, else 95 %, and the length fits): ticked already
+        const min = Number(state.settings.library_autofix_min) || 95;
+        const box = el("input", { type: "checkbox", onchange: refresh, checked: p.score >= min && (p.duration_fit ?? 0) >= 0.9 });
         picks.set(it.path, { id: p.id, box });
         left.push(it.path);
         head.append(" ", el("span", { class: "muted small" }, t("Nicht sicher – Vorschlag:")));

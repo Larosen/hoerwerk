@@ -172,6 +172,16 @@ pub fn clean(book: &Value) -> Res<Value> {
 /// (judged releases, queries asked, errors, indexers resting until midnight)
 type Found = (Vec<Value>, Vec<String>, Vec<String>, Vec<String>);
 
+/// What deleting an account takes along (see `Requests::purge_plan`).
+#[derive(Default)]
+pub struct PurgePlan {
+    pub requests: Vec<Value>,
+    /// library folders (relative) of the books that may go with them
+    pub files: Vec<String>,
+    /// books that stay because somebody else asked for them too
+    pub shared: usize,
+}
+
 pub struct Requests {
     lock: Mutex<()>,
     busy: Mutex<HashSet<i64>>,
@@ -773,40 +783,15 @@ impl Requests {
         }
         let mut problems: Vec<String> = Vec::new();
         for i in &items {
+            Self::stop_running(app, i, &mut problems);
             match i["status"].as_str().unwrap_or("") {
-                "downloading" => {
-                    if let Err(e) = app.usenet.cancel_download(&text_of(&i["nzo_id"])) {
-                        problems.push(e.to_string());
-                    }
-                }
-                "processing" => {
-                    let jid = text_of(&i["job_id"]);
-                    if !jid.is_empty()
-                        && let Some(job) = app.pipeline.get(&jid)
-                    {
-                        job.lock().hints["discard"] = json!(true);
-                        let _ = app.pipeline.cancel(app, &jid);
-                    }
-                }
                 // without a recorded path the book is found by title: that may be a book somebody else added later –
                 // only an admin may remove what was not filed for this very request
                 "available" if files && text_of(&i["path"]).is_empty() && !is_admin(user) => {
                     problems.push(t("Die Dateien bleiben: Nur ein Admin löscht sie hier", &[]));
                 }
                 "available" if files => {
-                    let path = text_of(&i["path"]);
-                    let rel = if path.is_empty() {
-                        app.library
-                            .find(&i["book"])
-                            .first()
-                            .map(|e| text_of(&e["path"]))
-                            .unwrap_or_default()
-                    } else {
-                        path.strip_prefix(&app.library.root.display().to_string())
-                            .unwrap_or(&path)
-                            .trim_start_matches('/')
-                            .to_string()
-                    };
+                    let rel = Self::library_rel(app, i, true);
                     if !rel.is_empty()
                         && let Err(e) = app.pipeline.delete_from_library(app, &rel)
                     {
@@ -824,6 +809,114 @@ impl Requests {
             text::warn("Anfragen", &t("Anfrage gelöscht, aber: {error}", &[("error", p)]));
         }
         Ok(items.len())
+    }
+
+    /// A request that is still under way stops: a running download is cancelled (SABnzbd deletes its files), a
+    /// running import is cancelled and its download deleted.
+    fn stop_running(app: &Arc<App>, i: &Value, problems: &mut Vec<String>) {
+        match i["status"].as_str().unwrap_or("") {
+            "downloading" => {
+                if let Err(e) = app.usenet.cancel_download(&text_of(&i["nzo_id"])) {
+                    problems.push(e.to_string());
+                }
+            }
+            "processing" => {
+                let jid = text_of(&i["job_id"]);
+                if !jid.is_empty()
+                    && let Some(job) = app.pipeline.get(&jid)
+                {
+                    job.lock().hints["discard"] = json!(true);
+                    let _ = app.pipeline.cancel(app, &jid);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The library folder (relative) of the book that arrived for a request: the recorded path, else – only with
+    /// `by_title` – the book found by its title. "" when there is none.
+    fn library_rel(app: &App, i: &Value, by_title: bool) -> String {
+        let path = text_of(&i["path"]);
+        if path.is_empty() {
+            if !by_title {
+                return String::new();
+            }
+            return app
+                .library
+                .find(&i["book"])
+                .first()
+                .map(|e| text_of(&e["path"]))
+                .unwrap_or_default();
+        }
+        path.strip_prefix(&app.library.root.display().to_string())
+            .unwrap_or(&path)
+            .trim_start_matches('/')
+            .to_string()
+    }
+
+    /// What deleting an account would take along: its requests (created since `since`, 0 = all) and the library
+    /// folders of the books that arrived for them and may go too – filed for this very request (a recorded path),
+    /// no upgrade of a book that was there before, and nobody else asked for the same book. `shared`: books that
+    /// stay because another request (of somebody else, or one that is kept) wants them.
+    pub fn purge_plan(&self, app: &App, uid: i64, since: f64) -> PurgePlan {
+        let items = Self::query(
+            app,
+            "SELECT * FROM requests WHERE user_id=? AND created>=? ORDER BY id",
+            &[&uid, &since],
+        );
+        let ids: HashSet<i64> = items.iter().filter_map(|i| i["id"].as_i64()).collect();
+        let mut plan = PurgePlan::default();
+        for i in &items {
+            if i["status"] != "available" || !i["upgrade"].is_null() {
+                continue;
+            }
+            let rel = Self::library_rel(app, i, false);
+            if rel.is_empty() || app.library.entry(&rel).is_none() {
+                continue;
+            }
+            let others: Vec<i64> = {
+                let c = app.db.lock();
+                c.prepare("SELECT id FROM requests WHERE book_key=?")
+                    .and_then(|mut st| {
+                        st.query_map([text_of(&i["book_key"])], |r| r.get::<_, i64>(0))
+                            .map(|it| it.filter_map(Result::ok).collect())
+                    })
+                    .unwrap_or_default()
+            };
+            if others.iter().any(|o| !ids.contains(o)) {
+                plan.shared += 1;
+            } else if !plan.files.contains(&rel) {
+                plan.files.push(rel);
+            }
+        }
+        plan.requests = items;
+        plan
+    }
+
+    /// Delete the requests of a plan (running downloads and imports stop) and, with `files`, the books it names
+    /// from the library (Audiobookshelf drops their entries with its next scan). Returns (requests, books) deleted.
+    pub fn purge(&self, app: &Arc<App>, plan: &PurgePlan, files: bool) -> (usize, usize) {
+        let mut problems: Vec<String> = Vec::new();
+        for i in &plan.requests {
+            Self::stop_running(app, i, &mut problems);
+            let _ = app
+                .db
+                .lock()
+                .execute("DELETE FROM requests WHERE id=?", [i["id"].as_i64()]);
+        }
+        let mut books = 0;
+        if files {
+            for rel in &plan.files {
+                match app.pipeline.delete_from_library(app, rel) {
+                    Ok(_) => books += 1,
+                    Err(e) => problems.push(format!("{rel}: {e}")),
+                }
+            }
+        }
+        for p in &problems {
+            text::warn("Anfragen", &t("Anfrage gelöscht, aber: {error}", &[("error", p)]));
+        }
+        (plan.requests.len(), books)
     }
 
     pub fn retry(&self, app: &Arc<App>, rid: i64) -> Res<Value> {

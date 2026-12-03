@@ -358,6 +358,9 @@
         <label class="check"><input type="checkbox" name="write_cover"> cover.jpg</label>
         <label class="check"><input type="checkbox" name="write_abs"> metadata.json (Audiobookshelf)</label>
         <label class="check"><input type="checkbox" name="library_autofix"> Bücher der Bibliothek im Hintergrund selbst zuordnen und ergänzen, wo die Fassung sicher ist</label>
+        <label title="Auch einen unsicheren Vorschlag im Hintergrund selbst übernehmen, wenn er mindestens diese Trefferquote hat und die Laufzeit passt. 0: nur, was zweifelsfrei ist.">Vorschläge selbst übernehmen ab <small>% Treffer, 0 = nie</small>
+          <input name="library_autofix_min" type="number" min="0" max="100" step="1">
+        </label>
         <label class="check"><input type="checkbox" name="ab_fallback"> Deutsche Nationalbibliothek und Apple Music (CDs), Apple Books und Open Library, wenn Audible nichts Passendes findet</label>
         <label class="check"><input type="checkbox" name="narrator_in_artist"> Sprecher im Interpreten-Tag</label>
         <label class="check"><input type="checkbox" name="keep_series_in_title"> „, Band 3“ im Titel lassen</label>
@@ -450,6 +453,8 @@
         <label>Bibliothek <small>Leer = wird beim Testen gewählt</small><input name="abs_library" type="text" list="absLibraries" spellcheck="false"></label>
       </div>
       <datalist id="absLibraries"></datalist>
+      <p class="muted small">Fehlende Einträge, deren Buch fehlerfrei in einem anderen Ordner liegt (gleiche ASIN oder gleicher Autor und Titel – in Audiobookshelf selbst oder in der Bibliothek), räumt Hörwerk nach jedem Einlesen selbst aus Audiobookshelf. Hier siehst du auch die übrigen Einträge, deren Ordner fehlt – es wird nur der Eintrag entfernt, nie eine Datei.</p>
+      <div class="row gap wrap"><button type="button" id="absOrphansBtn" class="btn small"><svg class="ico" aria-hidden="true"><use href="#i-search"/></svg>Verwaiste Einträge prüfen</button></div>
     </fieldset>
     <fieldset data-section="services">
       <legend>Plex <small class="muted">Optional</small></legend>

@@ -73,10 +73,11 @@ missing), *Match* (not linked to Audible, or another edition: the length differs
 below 3.4 with at least 20 votes) and *Duplicates* (books that are in the library more than once: same ASIN, same author
 and title, or same series and volume – another reading, such as a radio play next to the reading, does not count; each
 copy names the folders of the others and can be ticked and deleted, M4B or not). A tap shows only those books, a second tap all again. Every book in a tile says why it is there (for *Match* e.g. both lengths when the file is much
-shorter or longer than the linked Audible edition). What *Check all …* cannot settle stays until it is left as it is
+shorter or longer than the linked Audible edition). What *Match all …* or *Complete all …* cannot settle stays until it is left as it is
 (*Leave as it is (N)* in that dialog, or *Fine as it is* in the book's "⋯" menu) or matched again. What Hörwerk can settle by itself it settles first: books without an Audible link are looked up in the background, and where
 the edition is sure (runtime within about 4 % and a fitting title) the ASIN and the missing details including the cover
-are written into the M4B. The tiles show only what stayed open. Switch off with `LIBRARY_AUTOFIX=false`. The check and
+are written into the M4B. From a match rate set in the settings (*Take over suggestions by itself from … %*, `LIBRARY_AUTOFIX_MIN`, `0` = never) it also
+takes over a suggestion whose length fits. The tiles show only what stayed open. Switch off with `LIBRARY_AUTOFIX=false`. The check and
 Audible's data run by themselves in the background (after every library scan, only what is missing); the ↻ looks at everything again.
 Sorting is by author, title, date, ★ Audible rating and (admins only) condition; the active key shows an arrow, a
 second tap turns the direction around. Everything else a book offers is in its "⋯" menu.

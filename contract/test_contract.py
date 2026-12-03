@@ -322,6 +322,13 @@ class Accounts(ContractTest):
         self.admin.call("DELETE", f'/api/users/{user["id"]}')
         self.assertNotIn("Ole", [u["name"] for u in self.admin.get("/api/users")["users"]])
 
+    def test_audiobookshelf_orphans_need_audiobookshelf(self):
+        status, data = self.admin.call("GET", "/api/abs/orphans", expect=None)
+        self.assertEqual(status, 502)                                      # not set up: said so, nothing removed
+        self.assertIn("Audiobookshelf", data["error"])
+        self.assertEqual(self.admin.call("POST", "/api/abs/orphans", {"ids": []}, expect=None)[0], 400)
+        self.assertEqual(self.family().call("GET", "/api/abs/orphans", expect=None)[0], 403)
+
     def test_last_admin_stays(self):
         me = self.admin.get("/api/auth/me")
         status, _ = self.admin.call("DELETE", f'/api/users/{me["id"]}', expect=None)
@@ -571,6 +578,25 @@ class Requests(ContractTest):
         self.admin.call("POST", f'/api/requests/{item["id"]}/decline', {"reason": "gibt es schon"})
         self.assertEqual(eva.get(f'/api/requests/{item["id"]}')["status"], "declined")
         self.assertIn("total", self.admin.get("/api/stats?period=all"))
+
+    def test_deleting_an_account_takes_its_recent_requests_along(self):
+        pw = "Spam Dose Keller Lampe 9"
+        uid = self.admin.call("POST", "/api/users", {"name": "Spammer", "password": pw, "role": "user"})["id"]
+        spam = Client(self.server, "Spammer", pw)
+        ids = [spam.call("POST", "/api/requests", {"book": {**self.BOOK, "asin": f"B0SPAM000{n}", "title": f"Mist {n}"}})["id"]
+               for n in range(2)]
+        # nothing goes without asking: "keep" counts nothing, the plan names what would go
+        self.assertEqual(self.admin.get(f"/api/users/{uid}/purge")["requests"], 0)
+        plan = self.admin.get(f"/api/users/{uid}/purge?requests=recent&days=1")
+        self.assertEqual((plan["requests"], plan["books"]), (2, 0))
+        self.assertIn("Mist 1", plan["titles"])
+        for bad in ("requests=recent", "requests=recent&days=0", "requests=recent&days=x", "requests=bogus"):
+            self.assertEqual(self.admin.call("GET", f"/api/users/{uid}/purge?{bad}", expect=None)[0], 400, bad)
+            self.assertEqual(self.admin.call("DELETE", f"/api/users/{uid}?{bad}", expect=None)[0], 400, bad)
+        out = self.admin.call("DELETE", f"/api/users/{uid}?requests=all&files=1")
+        self.assertEqual((out["requests"], out["books"]), (2, 0))
+        left = [r["id"] for r in self.admin.get("/api/requests")["items"]]
+        self.assertFalse(set(ids) & set(left))
 
     def test_following_authors_and_narrators(self):
         """Every account follows for itself; books of a person are requested together and count once."""

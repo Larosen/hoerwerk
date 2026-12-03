@@ -20,6 +20,7 @@
   "ab_scan_interval": 60,
   "ab_fallback": true,
   "library_autofix": true,
+  "library_autofix_min": 0,
   "ab_duplicates": "ask",
   "ab_library_originals": "archive",
   "library_rescan_hours": 6,
@@ -212,6 +213,10 @@
    "key": "library_autofix",
    "type": "bool"
   },
+  "LIBRARY_AUTOFIX_MIN": {
+   "key": "library_autofix_min",
+   "type": "int"
+  },
   "METADATA_FALLBACK": {
    "key": "ab_fallback",
    "type": "bool"
@@ -253,5 +258,5 @@
    "type": "bool"
   }
  },
- "version": "1.0.18"
+ "version": "1.0.19"
 }
