@@ -11,7 +11,7 @@ import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "@playwright/test";
-import { BOOKS } from "./books.mjs";
+import { BOOKS, booksFor } from "./books.mjs";
 import { renderCovers } from "./covers.mjs";
 import { creditsMarkdown, fetchArt } from "./art.mjs";
 
@@ -38,92 +38,111 @@ for (let i = 0; i < 60; i++) {
 const browser = await chromium.launch(process.env.PW_CHROMIUM ? { executablePath: process.env.PW_CHROMIUM } : {});
 const art = await fetchArt(BOOKS);
 writeFileSync("docs/screenshots/CREDITS.md", creditsMarkdown(BOOKS, art));
-const covers = await renderCovers(browser, BOOKS, art);
-const byTitle = (t) => BOOKS.find((b) => b.title === t);
 const coverUrl = (b) => `https://covers.invalid/${b.id}.png`;
 
-// -- the demo data -----------------------------------------------------------
-const library = BOOKS.map((b, i) => ({
-  path: `${b.author}/${b.series ? b.series + "/" + b.pos + " - " : ""}${b.title}`, title: b.title, authors: [b.author], series: b.series,
-  series_position: b.pos, asin: null, format: "m4b", files: 1, cover: true, mtime: 1_700_000_000 + i, settled: true,
-}));
-
-const NARRATORS = ["Jonas Kellerer", "Mara Eilers", "Tobias Rennert", "Lena Marwitz", "Walter Dreyer", "Ida Brenner"];
-const YEARS = { "Der Hund der Baskervilles": 1902, "Dracula": 1897, "Frankenstein": 1818, "Moby Dick": 1851, "Heidi": 1880, "Buddenbrooks": 1901, "Effi Briest": 1895,
-  "Die Zeitmaschine": 1895, "Der Krieg der Welten": 1898, "Die Schatzinsel": 1883, "Emma": 1815, "Jane Eyre": 1847, "Der Zauberberg": 1924 };
+// -- the demo data, in the language of the screenshots (books are named by their German title, `key`) -------------
+const NARRATORS = {
+  de: ["Jonas Kellerer", "Mara Eilers", "Tobias Rennert", "Lena Marwitz", "Walter Dreyer", "Ida Brenner"],
+  en: ["James Holloway", "Clara Whitfield", "Oliver Penrose", "Grace Ashby", "Henry Calloway", "Ruth Ellison"],
+};
+const YEARS = { "Der Hund der Baskervilles": 1902, "Dracula": 1897, "Frankenstein": 1818, "Moby Dick": 1851, "Heidi": 1880, "Buddenbrooks": 1901,
+  "Effi Briest": 1895, "Die Zeitmaschine": 1895, "Der Krieg der Welten": 1898, "Die Schatzinsel": 1883, "Emma": 1815, "Jane Eyre": 1847,
+  "Der Zauberberg": 1924, "Eine Weihnachtsgeschichte": 1843, "Oliver Twist": 1838, "Alice im Wunderland": 1865, "Pinocchio": 1883 };
 const BLURBS = {
-  "Der Hund der Baskervilles": "Ein Fluch, ein Moor und ein Hund, der nachts heult: Sherlock Holmes und Dr. Watson ermitteln auf Baskerville Hall.",
-  "Dracula": "Ein junger Anwalt reist nach Transsilvanien – und bringt etwas mit nach England, das nicht sterben will.",
-  "Die Schatzinsel": "Eine Karte, ein Schiff voller Piraten und ein Junge, der den Schatz zuerst finden will.",
+  de: {
+    "Der Hund der Baskervilles": "Ein Fluch, ein Moor und ein Hund, der nachts heult: Sherlock Holmes und Dr. Watson ermitteln auf Baskerville Hall.",
+    "Dracula": "Ein junger Anwalt reist nach Transsilvanien – und bringt etwas mit nach England, das nicht sterben will.",
+    "Die Schatzinsel": "Eine Karte, ein Schiff voller Piraten und ein Junge, der den Schatz zuerst finden will.",
+  },
+  en: {
+    "Der Hund der Baskervilles": "A curse, a moor and a hound that howls at night: Sherlock Holmes and Dr Watson investigate at Baskerville Hall.",
+    "Dracula": "A young lawyer travels to Transylvania – and brings back to England something that will not die.",
+    "Die Schatzinsel": "A map, a ship full of pirates and a boy who wants to find the treasure first.",
+  },
 };
-const suggestion = (title, i, because) => {
-  const b = byTitle(title);
-  return {
-    asin: `B0DEMO${String(i).padStart(4, "0")}`, title: b.title, authors: [b.author], narrators: [NARRATORS[i % NARRATORS.length]],
-    rating: [4.6, 4.7, 4.4, 4.5, 4.8, 4.3][i % 6], ratings: [1280, 2140, 860, 640, 3020, 410][i % 6],
-    runtime_min: [372, 938, 368, 1140, 412, 515][i % 6], release_date: `${YEARS[title] || 1890}-01-01`, cover_url: coverUrl(b),
-    url: "", because, source: "audible", genres: [b.genre], language: "german",
-    description: BLURBS[title] || `${b.title} von ${b.author} – ungekürzt gelesen.`,
-  };
+const DISCOVER = {
+  de: [["Der Hund der Baskervilles", ["Eine Studie in Scharlachrot", "Das Zeichen der Vier"]], ["Dracula", ["Frankenstein"]],
+    ["Die Schatzinsel", ["Moby Dick"]], ["Effi Briest", ["Buddenbrooks"]], ["Die Zeitmaschine", ["Der Krieg der Welten"]],
+    ["Heidi", ["Nils Holgersson"]], ["Jane Eyre", ["Emma"]], ["Der Zauberberg", ["Buddenbrooks"]]],
+  en: [["Der Hund der Baskervilles", ["Eine Studie in Scharlachrot", "Das Zeichen der Vier"]], ["Dracula", ["Frankenstein"]],
+    ["Die Schatzinsel", ["Moby Dick"]], ["Eine Weihnachtsgeschichte", ["Oliver Twist"]], ["Die Zeitmaschine", ["Der Krieg der Welten"]],
+    ["Alice im Wunderland", ["Pinocchio"]], ["Jane Eyre", ["Emma"]], ["Der Zauberberg", ["Buddenbrooks"]]],
 };
-const discover = [
-  suggestion("Der Hund der Baskervilles", 0, ["Eine Studie in Scharlachrot", "Das Zeichen der Vier"]),
-  suggestion("Dracula", 1, ["Frankenstein"]),
-  suggestion("Die Schatzinsel", 2, ["Moby Dick"]),
-  suggestion("Effi Briest", 3, ["Buddenbrooks"]),
-  suggestion("Die Zeitmaschine", 4, ["Der Krieg der Welten"]),
-  suggestion("Heidi", 5, ["Nils Holgersson"]),
-  suggestion("Jane Eyre", 6, ["Emma"]),
-  suggestion("Der Zauberberg", 7, ["Buddenbrooks"]),
-];
+const RELEASE = { de: "Jules.Verne-20000.Meilen.unter.dem.Meer.Hoerbuch.Ungekuerzt", en: "Jules.Verne-Twenty.Thousand.Leagues.Under.the.Sea.Unabridged" };
 
-function request(id, title, status, user, created, extra = {}) {
-  const b = byTitle(title);
-  return {
-    id, status, user, mine: user === "admin", created: NOW - created, updated: NOW - created / 2, history: [],
-    book: { title: b.title, authors: [b.author], cover_url: coverUrl(b), genres: [b.genre], language: "german" }, ...extra,
+function demo(lang) {
+  const books = booksFor(lang);
+  const byKey = (k) => books.find((b) => b.key === k);
+  // the app labels every book that is not German (so nobody requests the wrong edition): no labels on English shots
+  const language = lang === "en" ? null : "german";
+  const library = books.map((b, i) => ({
+    path: `${b.author}/${b.series ? b.series + "/" + b.pos + " - " : ""}${b.title}`, title: b.title, authors: [b.author], series: b.series,
+    series_position: b.pos, asin: null, format: "m4b", files: 1, cover: true, mtime: 1_700_000_000 + i, settled: true, id: b.id,
+  }));
+  const suggestion = ([key, because], i) => {
+    const b = byKey(key);
+    return {
+      asin: `B0DEMO${String(i).padStart(4, "0")}`, title: b.title, authors: [b.author], narrators: [NARRATORS[lang][i % 6]],
+      rating: [4.6, 4.7, 4.4, 4.5, 4.8, 4.3][i % 6], ratings: [1280, 2140, 860, 640, 3020, 410][i % 6],
+      runtime_min: [372, 938, 368, 1140, 412, 515][i % 6], release_date: `${YEARS[key] || 1890}-01-01`, cover_url: coverUrl(b),
+      url: "", because: because.map((k) => byKey(k).title), source: "audible", genres: [b.genre], language,
+      description: BLURBS[lang][key] || (lang === "en" ? `${b.title} by ${b.author} – unabridged.` : `${b.title} von ${b.author} – ungekürzt gelesen.`),
+    };
   };
+  const request = (id, key, status, user, created, extra = {}) => {
+    const b = byKey(key);
+    return {
+      id, status, user, mine: user === "admin", created: NOW - created, updated: NOW - created / 2, history: [],
+      book: { title: b.title, authors: [b.author], cover_url: coverUrl(b), genres: [b.genre], language }, ...extra,
+    };
+  };
+  const requests = (progress = 0.62, arrived = false) => {
+    const items = [
+      request(1, "Die Schatzinsel", "pending", "Mia", 0.3 * H),
+      arrived
+        ? request(2, "20.000 Meilen unter dem Meer", "available", "Jonas", 1.2 * H, { done: NOW - 30 })
+        : request(2, "20.000 Meilen unter dem Meer", "downloading", "Jonas", 1.2 * H, {
+          release: RELEASE[lang],
+          live: { kind: "download", state: "Downloading", progress, mb: 612, mbleft: Math.round(612 * (1 - progress)), left: `0:0${Math.max(1, Math.round(6 * (1 - progress)))}:10`, speed: 11800 },
+        }),
+      request(3, "Der Zauberberg", "processing", "Lena", 2 * H, { live: { kind: "import", state: "converting", progress: 0.34 } }),
+      request(4, "Moby Dick", "searching", "admin", 5 * H, { last_search: NOW - 600, seen: 14 }),
+      ...[["Dracula", "Mia", 3, 0.7], ["Frankenstein", "Jonas", 6, 1.5], ["Heidi", "Lena", 50, 41], ["Effi Briest", "admin", 75, 70],
+        ["Emma", "Mia", 98, 92], ["Pinocchio", "Lena", 130, 121], ["Faust", "admin", 170, 165], ["Der Process", "Jonas", 220, 214]]
+        .map(([k, u, asked, found], i) => request(10 + i, k, "available", u, asked * H, { done: NOW - found * H })),
+    ];
+    return { items, quota: { limit: null, used: 0, left: null }, sees_all: true, may_search: true, pending: 1, interval: 30 };
+  };
+  return { books, library, discover: DISCOVER[lang].map(suggestion), requests, rip: byKey("Reise um die Erde in 80 Tagen"),
+    region: lang === "en" ? "uk" : "de", narrator: NARRATORS[lang][4], covers: null };
 }
-function requests(progress = 0.62, arrived = false) {
-  const items = [
-    request(1, "Die Schatzinsel", "pending", "Mia", 0.3 * H),
-    arrived
-      ? request(2, "20.000 Meilen unter dem Meer", "available", "Jonas", 1.2 * H, { done: NOW - 30 })
-      : request(2, "20.000 Meilen unter dem Meer", "downloading", "Jonas", 1.2 * H, {
-        release: "Jules.Verne-20000.Meilen.unter.dem.Meer.Hoerbuch.Ungekuerzt",
-        live: { kind: "download", state: "Downloading", progress, mb: 612, mbleft: Math.round(612 * (1 - progress)), left: `0:0${Math.max(1, Math.round(6 * (1 - progress)))}:10`, speed: 11800 },
-      }),
-    request(3, "Der Zauberberg", "processing", "Lena", 2 * H, { live: { kind: "import", state: "converting", progress: 0.34 } }),
-    request(4, "Moby Dick", "searching", "admin", 5 * H, { last_search: NOW - 600, seen: 14 }),
-    ...[["Dracula", "Mia", 3, 0.7], ["Frankenstein", "Jonas", 6, 1.5], ["Heidi", "Lena", 50, 41], ["Effi Briest", "admin", 75, 70],
-      ["Emma", "Mia", 98, 92], ["Pinocchio", "Lena", 130, 121], ["Faust", "admin", 170, 165], ["Der Process", "Jonas", 220, 214]]
-      .map(([t, u, asked, found], i) => request(10 + i, t, "available", u, asked * H, { done: NOW - found * H })),
-  ];
-  return { items, quota: { limit: null, used: 0, left: null }, sees_all: true, may_search: true, pending: 1, interval: 30 };
-}
+const DEMO = { en: demo("en"), de: demo("de") };
+for (const d of Object.values(DEMO)) d.covers = await renderCovers(browser, d.books, art);
 
 // a CD rip in the inbox becomes one M4B: found → converting → tagging → filed
-const RIP = byTitle("Reise um die Erde in 80 Tagen");
 const RIP_FILES = ["CD1", "CD2", "CD3", "CD4"].flatMap((cd) => [1, 2, 3, 4, 5, 6].map((t) => `${cd}/Track ${String(t).padStart(2, "0")}.mp3`));
 const JOB_TEXT = {
   en: { converting: "Converting to M4B", tagging: "Writing tags and chapters", done: "Filed in the library" },
   de: { converting: "Konvertiere zu M4B", tagging: "Schreibt Tags und Kapitel", done: "In der Bibliothek abgelegt" },
 };
 function audiobooks(lang, job) {
+  const { rip: RIP, region, narrator } = DEMO[lang];
+  const folder = `${RIP.author} - ${RIP.title} (CD1-CD4)`;
   const jobs = job ? [{
-    id: "rip1", source: "/inbox/Jules Verne - Reise um die Erde (CD1-CD4)", rel: "Jules Verne - Reise um die Erde (CD1-CD4)",
-    name: "Jules Verne - Reise um die Erde (CD1-CD4)", origin: "inbox", status: job.status, stage: job.status === "done" ? "done" : "convert",
+    id: "rip1", source: `/inbox/${folder}`, rel: folder,
+    name: folder, origin: "inbox", status: job.status, stage: job.status === "done" ? "done" : "convert",
     message: JOB_TEXT[lang][job.status], progress: job.progress, files: RIP_FILES, duration: 7 * H + 41 * 60, hints: {}, candidates: [],
-    match: { id: "m1", asin: "B0DEMO0099", title: RIP.title, authors: [RIP.author], narrators: ["Walter Dreyer"], region: "de", source: "audible",
+    match: { id: "m1", asin: "B0DEMO0099", title: RIP.title, authors: [RIP.author], narrators: [narrator], region, source: "audible",
       cover_url: coverUrl(RIP), runtime_min: 461, release_date: "1873-01-01", match: { score: 0.97 } },
-    region: "de", dest: job.status === "done" ? `/library/${RIP.author}/${RIP.title}/${RIP.title}.m4b` : null, error: null,
+    region, dest: job.status === "done" ? `/library/${RIP.author}/${RIP.title}/${RIP.title}.m4b` : null, error: null,
     converted_info: job.status === "done" ? { bitrate: "64 kbit/s", chapters: 37 } : {}, duplicate: null,
   }] : [];
   return { enabled: true, inbox: "/inbox", library: "/library", inbox_ok: true, library_ok: true, last_scan: NOW - 20, scan_note: "",
     waiting: [], jobs, review: 0, queues: { encode: { workers: 2, running: job && job.status !== "done" ? 1 : 0, waiting: 0 }, io: { workers: 2, running: 0, waiting: 0 } } };
 }
 // the tidy-up tiles of the library: what the check found (the demo library is in good shape)
-const CHECK = { running: false, done: library.length, total: library.length, checked: library.length, books: library.length,
+const N = BOOKS.length;
+const CHECK = { running: false, done: N, total: N, checked: N, books: N,
   tiles: [{ key: "chapters", count: 3 }, { key: "details", count: 1 }, { key: "match", count: 2 }, { key: "lowrated", count: 0 }, { key: "duplicates", count: 0 }],
   autofix: { running: false, done: 0, total: 0, settled: 0 } };
 
@@ -153,18 +172,19 @@ async function openPage(lang, viewport, scale, theme = "light") {
   await page.route(/\/api\/audiobooks(\?.*)?$/, (r) => r.fulfill({ json: audiobooks(lang, state.job) }));
   await page.route("**/api/library/check", (r) => r.fulfill({ json: CHECK }));
   await page.route("**/api/library/ratings", (r) => r.fulfill({ json: { running: false, done: 0, total: 0, with_asin: 0, rated: 0 } }));
-  const png = (r, id) => r.fulfill({ contentType: "image/png", body: covers.get(id) });
+  const d = DEMO[lang];
+  const png = (r, id) => r.fulfill({ contentType: "image/png", body: d.covers.get(id) });
   await page.route("**/api/cover?*", (r) => png(r, new URL(r.request().url()).searchParams.get("u").match(/(b\d\d)\.png/)[1]));
   await page.route("**/api/library/cover?*", (r) => {
     const path = new URL(r.request().url()).searchParams.get("path");
-    png(r, BOOKS[library.findIndex((b) => b.path === path)].id);
+    png(r, d.library.find((b) => b.path === path).id);
   });
-  await page.route("**/api/library/books?*", (r) => r.fulfill({ json: { total: library.length, books: library } }));
-  await page.route("**/api/requests", (r) => r.request().method() === "GET" ? r.fulfill({ json: requests(state.progress, state.arrived) }) : r.continue());
-  await page.route("**/api/discover?*", (r) => r.fulfill({ json: { items: discover, updated: NOW - 3600, error: null, running: false, personal: true, linked: true } }));
+  await page.route("**/api/library/books?*", (r) => r.fulfill({ json: { total: d.library.length, books: d.library } }));
+  await page.route("**/api/requests", (r) => r.request().method() === "GET" ? r.fulfill({ json: d.requests(state.progress, state.arrived) }) : r.continue());
+  await page.route("**/api/discover?*", (r) => r.fulfill({ json: { items: d.discover, updated: NOW - 3600, error: null, running: false, personal: true, linked: true } }));
   await page.route("**/api/book/detail?*", (r) => {
-    const s = discover.find((x) => x.asin === new URL(r.request().url()).searchParams.get("asin")) || discover[0];
-    r.fulfill({ json: { book: s, similar: discover.filter((x) => x !== s).slice(0, 6), region: "de" } });
+    const s = d.discover.find((x) => x.asin === new URL(r.request().url()).searchParams.get("asin")) || d.discover[0];
+    r.fulfill({ json: { book: s, similar: d.discover.filter((x) => x !== s).slice(0, 6), region: d.region } });
   });
   return page;
 }

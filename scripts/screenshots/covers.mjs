@@ -85,7 +85,7 @@ const MOTIFS = {
     <path d="M300 370 c-40 -10 -60 -40 -50 -60 c30 0 50 30 50 60z M300 350 c40 -10 60 -40 50 -60 c-30 0 -50 30 -50 60z" fill="${p.ink}" opacity=".45"/>
     ${[0, 1, 2, 3, 4].map((i) => `<ellipse cx="300" cy="${250}" rx="${70 - i * 12}" ry="${58 - i * 10}" fill="${i % 2 ? p.bg : p.acc}" opacity=".95" transform="rotate(${i * 25} 300 250)"/>`).join("")}`,
   letter: (p, b) => `
-    <text x="300" y="400" text-anchor="middle" font-family="${SERIF}" font-size="300" font-weight="700" fill="${p.acc}" opacity=".9">${esc(b.title.replace(/^(Der|Die|Das) /, "")[0])}</text>
+    <text x="300" y="400" text-anchor="middle" font-family="${SERIF}" font-size="300" font-weight="700" fill="${p.acc}" opacity=".9">${esc(b.title.replace(/^(Der|Die|Das|The|A) /, "")[0])}</text>
     <rect x="120" y="420" width="360" height="4" fill="${p.ink}" opacity=".4"/>`,
   sky: (p) => `
     <circle cx="300" cy="260" r="110" fill="${p.acc}" opacity=".25"/>

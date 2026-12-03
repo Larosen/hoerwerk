@@ -94,3 +94,32 @@ export const BOOKS = [
 ].map(([author, title, series, pos, motif, palette, genre], i) => ({
   id: `b${String(i + 1).padStart(2, "0")}`, author, title, series, pos, motif, palette, genre, art: ART[title],
 }));
+
+/** The English edition titles (and author names where they differ) of the demo library. */
+const EN = {
+  "Eine Studie in Scharlachrot": "A Study in Scarlet", "Das Zeichen der Vier": "The Sign of the Four",
+  "Der Hund der Baskervilles": "The Hound of the Baskervilles", "Das Tal der Furcht": "The Valley of Fear",
+  "Reise um die Erde in 80 Tagen": "Around the World in Eighty Days", "20.000 Meilen unter dem Meer": "Twenty Thousand Leagues Under the Sea",
+  "Reise zum Mittelpunkt der Erde": "Journey to the Centre of the Earth", "Die Verwandlung": "The Metamorphosis", "Der Process": "The Trial",
+  "Die Leiden des jungen Werther": "The Sorrows of Young Werther", "Die Räuber": "The Robbers",
+  "Der Schimmelreiter": "The Rider on the White Horse", "Der Sandmann": "The Sandman", "Kinder- und Hausmärchen": "Grimms' Fairy Tales",
+  "Die schönsten Märchen": "Andersen's Fairy Tales", "Die Schatzinsel": "Treasure Island", "Dr. Jekyll und Mr. Hyde": "Dr Jekyll and Mr Hyde",
+  "Die Zeitmaschine": "The Time Machine", "Der Krieg der Welten": "The War of the Worlds", "Stolz und Vorurteil": "Pride and Prejudice",
+  "Eine Weihnachtsgeschichte": "A Christmas Carol", "Schuld und Sühne": "Crime and Punishment",
+  "Alice im Wunderland": "Alice's Adventures in Wonderland", "Pinocchio": "The Adventures of Pinocchio", "Der Zauberberg": "The Magic Mountain",
+  "Moby Dick": "Moby-Dick", "Die Abenteuer des Tom Sawyer": "The Adventures of Tom Sawyer",
+  "Der Untergang des Hauses Usher": "The Fall of the House of Usher", "Nils Holgersson": "The Wonderful Adventures of Nils",
+};
+const EN_AUTHOR = { "Brüder Grimm": "Brothers Grimm", "Leo Tolstoi": "Leo Tolstoy", "Fjodor Dostojewski": "Fyodor Dostoevsky" };
+const EN_GENRE = { Krimi: "Crime", Abenteuer: "Adventure", Klassiker: "Classics", Kinder: "Children" };
+/** Written in English: these come first on the English shelf. */
+const ENGLISH_AUTHORS = new Set(["Arthur Conan Doyle", "Robert Louis Stevenson", "H. G. Wells", "Jane Austen", "Charlotte Brontë",
+  "Charles Dickens", "Bram Stoker", "Mary Shelley", "Herman Melville", "Mark Twain", "Edgar Allan Poe", "Lewis Carroll"]);
+
+/** The demo library in one language. `key` stays the German title, so the demo data can name a book once for both. */
+export function booksFor(lang) {
+  const books = BOOKS.map((b) => lang === "en"
+    ? { ...b, key: b.title, title: EN[b.title] || b.title, author: EN_AUTHOR[b.author] || b.author, genre: EN_GENRE[b.genre] || b.genre }
+    : { ...b, key: b.title });
+  return lang === "en" ? [...books.filter((b) => ENGLISH_AUTHORS.has(b.author)), ...books.filter((b) => !ENGLISH_AUTHORS.has(b.author))] : books;
+}
