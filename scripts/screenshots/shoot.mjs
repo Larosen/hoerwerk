@@ -232,10 +232,12 @@ async function animation(lang, dir) {
   const frames = join(tmpdir(), `hw-anim-${lang}`);
   rmSync(frames, { recursive: true, force: true });
   mkdirSync(frames);
-  let n = 0;
+  // each picture once, with how long it stays: a pause is one long frame, not many equal ones
+  const list = [];
   const shot = async (p, seconds = 0) => {
-    const f = await p.screenshot();
-    for (let i = 0; i < Math.max(1, Math.round(seconds * FPS)); i++) writeFileSync(join(frames, `${String(n++).padStart(4, "0")}.png`), f);
+    const f = join(frames, `${String(list.length).padStart(4, "0")}.png`);
+    writeFileSync(f, await p.screenshot());
+    list.push(`file '${f}'\nduration ${Math.max(1, Math.round(seconds * FPS)) / FPS}`);
   };
   const refresh = (p) => p.evaluate(() => Promise.all([pollBooks(true), pollBench()]));
   state = { progress: 0.62, arrived: false, job: { status: "converting", progress: 0.08 } };
@@ -291,11 +293,15 @@ async function animation(lang, dir) {
   await covered(page);
   await shot(page, 3);
   await page.context().close();
-  // a GIF, not an animated WebP: the GitHub app on the iPhone shows no WebP. One palette for the whole tour, only the
-  // changed area of each frame is written, dithering only where colours blend (covers) – sharp UI text, small file
-  execFileSync("ffmpeg", ["-y", "-loglevel", "error", "-framerate", String(FPS), "-i", join(frames, "%04d.png"),
-    "-filter_complex", "[0]split[a][b];[a]palettegen=max_colors=256:stats_mode=full[p];[b][p]paletteuse=dither=sierra2_4a:diff_mode=rectangle",
-    "-loop", "0", `${dir}/demo.gif`]);
+  // a GIF, not an animated WebP: the GitHub app on the iPhone shows no WebP – and no GIF that is too big to decode, so
+  // each pause is one frame shown longer, 1024 px wide. One palette for the whole tour, only
+  // the changed area of each frame is written, dithering only where colours blend (covers) – sharp UI text
+  // the concat list needs the last picture once more, or its duration is lost
+  writeFileSync(join(frames, "list.txt"), [...list, list.at(-1).split("\n")[0]].join("\n") + "\n");
+  execFileSync("ffmpeg", ["-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", join(frames, "list.txt"),
+    "-filter_complex", "[0]scale=1024:-1:flags=lanczos,split[a][b];" +
+      "[a]palettegen=max_colors=256:stats_mode=full[p];[b][p]paletteuse=dither=sierra2_4a:diff_mode=rectangle",
+    "-fps_mode", "vfr", "-loop", "0", `${dir}/demo.gif`]);
   rmSync(frames, { recursive: true, force: true });
 }
 
