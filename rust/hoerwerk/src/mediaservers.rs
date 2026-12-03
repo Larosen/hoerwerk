@@ -220,6 +220,85 @@ impl Abs {
         Ok(n)
     }
 
+    /// Every item of the chosen library, minified (one page after the other). Blocking.
+    fn all_items(&self) -> Res<Vec<Value>> {
+        let lib = text_of(&self.load()["library"]);
+        let mut out = Vec::new();
+        for page in 0..200 {
+            let data = self.api(&format!(
+                "/api/libraries/{}/items?minified=1&limit=500&page={page}",
+                quote(&lib)
+            ))?;
+            let results = data["results"].as_array().cloned().unwrap_or_default();
+            let n = results.len();
+            out.extend(results);
+            if n < 500 {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    /// The entries Audiobookshelf shows as missing whose folder is gone from the library on Hörwerk's side too –
+    /// each with the book that replaced it, where one is there (`entries`: Hörwerk's library). Blocking.
+    pub fn orphans(&self, root: &std::path::Path, entries: &[Value]) -> Res<Vec<Value>> {
+        if !self.configured() {
+            return fail(t("Audiobookshelf ist noch nicht eingerichtet", &[]));
+        }
+        // a library that cannot be read right now (a share not mounted) must not make every entry look orphaned
+        if root.as_os_str().is_empty() || std::fs::read_dir(root).map_or(true, |mut d| d.next().is_none()) {
+            return fail(t("Die Bibliothek ist gerade nicht lesbar – nichts entfernt", &[]));
+        }
+        let items = self.all_items()?;
+        orphans_of(&items, &|rel| root.join(rel).exists(), entries).map_err(|m| MediaError {
+            message: m,
+            timeout: false,
+        })
+    }
+
+    /// Remove the entries with these ids from Audiobookshelf – only those that are still orphaned (looked up again
+    /// right now); the files are never touched. Returns how many were removed. Blocking.
+    pub fn remove_orphans(&self, root: &std::path::Path, entries: &[Value], ids: &[String]) -> Res<usize> {
+        let c = self.load();
+        let mut n = 0;
+        for o in self.orphans(root, entries)? {
+            let id = text_of(&o["id"]);
+            if !ids.contains(&id) {
+                continue;
+            }
+            let url = format!("{}/api/items/{}", base(&text_of(&c["url"])), quote(&id));
+            match abs_call("DELETE", &url, &text_of(&c["token"]), 15) {
+                Ok(_) => {
+                    n += 1;
+                    text::info(
+                        "Audiobookshelf",
+                        &t("Eintrag entfernt: {path}", &[("path", &text_of(&o["path"]))]),
+                    );
+                }
+                Err(e) => text::warn("Audiobookshelf", &e.message),
+            }
+        }
+        if n > 0 {
+            *self.items.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        }
+        Ok(n)
+    }
+
+    /// After a scan: the orphaned entries whose book is in the library again under another folder (replaced,
+    /// renamed, corrected) go by themselves – also when Hörwerk was restarted before the scan and forgot them.
+    pub fn drop_replaced(&self, root: &std::path::Path, entries: &[Value]) -> Res<usize> {
+        let ids: Vec<String> = self
+            .orphans(root, entries)?
+            .iter()
+            .filter(|o| !o["replaced_by"].is_null())
+            .map(|o| text_of(&o["id"]))
+            .collect();
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        self.remove_orphans(root, entries, &ids)
+    }
+
     fn load(&self) -> Map<String, Value> {
         self.db
             .get("abs")
@@ -779,6 +858,66 @@ fn scan_delay() -> Duration {
     Duration::from_secs(secs)
 }
 
+/// Letters and digits only, lower case: "Der Herr des Wüstenplaneten" and "der herr des wüstenplaneten!" are one.
+fn fold(text: &str) -> String {
+    text.chars()
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+/// Of Audiobookshelf's items: those it marks as missing whose folder (`exists`, relative to the library) is gone,
+/// as {id, path, title, author, asin, replaced_by} – `replaced_by` is the folder of the book in `entries` with the
+/// same ASIN, or the same title and author (null when there is none). When most of the library looks orphaned the
+/// two do not see the same folders (another root, a mount that is down): nothing is offered then.
+fn orphans_of(items: &[Value], exists: &dyn Fn(&str) -> bool, entries: &[Value]) -> Result<Vec<Value>, String> {
+    let first_author = |e: &Value| {
+        e["authors"]
+            .as_array()
+            .and_then(|a| a.first())
+            .map(text_of)
+            .unwrap_or_default()
+    };
+    let mut out = Vec::new();
+    for item in items {
+        let rel = text_of(&item["relPath"]).replace('\\', "/");
+        let rel = rel.trim_matches('/');
+        if item["isMissing"] != true || rel.is_empty() || rel.contains("..") || exists(rel) {
+            continue;
+        }
+        let meta = &item["media"]["metadata"];
+        let (title, author) = (text_of(&meta["title"]), text_of(&meta["authorName"]));
+        let asin = text_of(&meta["asin"]).to_uppercase();
+        let by_asin = entries
+            .iter()
+            .find(|e| !asin.is_empty() && text_of(&e["asin"]).eq_ignore_ascii_case(&asin));
+        // "Frank Herbert" against "Frank Herbert, Brian Herbert": the first author is enough
+        let by_name = || {
+            entries.iter().find(|e| {
+                !fold(&title).is_empty()
+                    && fold(&text_of(&e["title"])) == fold(&title)
+                    && !fold(&first_author(e)).is_empty()
+                    && fold(&author).starts_with(&fold(&first_author(e)))
+            })
+        };
+        let replaced = by_asin
+            .or_else(by_name)
+            .map(|e| text_of(&e["path"]))
+            .filter(|p| !p.is_empty() && p.trim_matches('/') != rel);
+        out.push(
+            json!({"id": text_of(&item["id"]), "path": rel, "title": title, "author": author,
+                        "asin": if asin.is_empty() { Value::Null } else { json!(asin) }, "replaced_by": replaced}),
+        );
+    }
+    if out.len() > 5 && out.len() * 2 > items.len() {
+        return Err(t(
+            "{n} von {total} Einträgen fehlen – Audiobookshelf und Hörwerk sehen wohl nicht dieselben Ordner. Nichts entfernt.",
+            &[("n", &out.len().to_string()), ("total", &items.len().to_string())],
+        ));
+    }
+    Ok(out)
+}
+
 /// Media servers should look again after books were filed (each once things calm down, 30 s after the last).
 pub fn request_scans(app: &Arc<crate::app::App>) {
     if app.abs.configured() {
@@ -796,6 +935,10 @@ pub fn request_scans(app: &Arc<crate::app::App>) {
             if let Err(e) = a.abs.drop_gone(&a.library.root) {
                 text::warn("Audiobookshelf", &e.message);
             }
+            // and what was left behind before (a restart before the scan, a failed call): replaced books' entries
+            if let Err(e) = a.abs.drop_replaced(&a.library.root, &a.library.entries()) {
+                text::warn("Audiobookshelf", &e.message);
+            }
         });
     }
     if app.plex.configured() {
@@ -806,5 +949,71 @@ pub fn request_scans(app: &Arc<crate::app::App>) {
                     .send("plex_error", &t("Plex: Einlesen fehlgeschlagen", &[]), &e, None);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(id: &str, rel: &str, missing: bool, title: &str, author: &str, asin: &str) -> Value {
+        json!({"id": id, "relPath": rel, "isMissing": missing,
+               "media": {"metadata": {"title": title, "authorName": author, "asin": asin}}})
+    }
+
+    #[test]
+    fn an_entry_is_orphaned_only_when_missing_and_its_folder_is_gone() {
+        let entries = vec![
+            json!({"path": "Frank Herbert/Der Herr des Wüstenplaneten (2016)", "title": "Der Herr des Wüstenplaneten",
+                   "authors": ["Frank Herbert"], "asin": null}),
+            json!({"path": "Lars Kepler/Lazarus", "title": "Lazarus", "authors": ["Lars Kepler"], "asin": "B07LAZARUS"}),
+        ];
+        let mut items = vec![
+            // replaced: same title and first author, now in another folder
+            item(
+                "a",
+                "Frank Herbert/Der Herr des Wüstenplaneten",
+                true,
+                "Der Herr des Wüstenplaneten!",
+                "Frank Herbert, Brian Herbert",
+                "",
+            ),
+            // replaced: same ASIN under another name
+            item(
+                "b",
+                "Lars Kepler/Lazarus (alt)",
+                true,
+                "Lazarus - Joona Linna 7",
+                "Lars Kepler",
+                "b07lazarus",
+            ),
+            // gone, but nothing replaced it: offered, not ticked by itself
+            item("c", "Weg/Verschwunden", true, "Verschwunden", "Niemand", ""),
+            // missing in Audiobookshelf, but the folder is there (it only needs a scan): left alone
+            item("d", "Lars Kepler/Lazarus", true, "Lazarus", "Lars Kepler", "B07LAZARUS"),
+            // not missing: left alone
+            item("e", "Weg/Da", false, "Da", "Jemand", ""),
+            // a path that leaves the library: never
+            item("f", "../etc", true, "x", "y", ""),
+        ];
+        let exists = |rel: &str| rel == "Lars Kepler/Lazarus" || rel == "Weg/Da";
+        let got = orphans_of(&items, &exists, &entries).unwrap();
+        let ids: Vec<(String, Value)> = got
+            .iter()
+            .map(|o| (text_of(&o["id"]), o["replaced_by"].clone()))
+            .collect();
+        assert_eq!(
+            ids,
+            vec![
+                ("a".into(), json!("Frank Herbert/Der Herr des Wüstenplaneten (2016)")),
+                ("b".into(), json!("Lars Kepler/Lazarus")),
+                ("c".into(), Value::Null),
+            ]
+        );
+        // most of the library "missing": the two do not see the same folders – nothing is offered
+        for n in 0..6 {
+            items.push(item(&format!("x{n}"), &format!("Anders/{n}"), true, "t", "a", ""));
+        }
+        assert!(orphans_of(&items, &|_| false, &entries).is_err());
     }
 }

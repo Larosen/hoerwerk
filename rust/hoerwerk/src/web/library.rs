@@ -583,3 +583,39 @@ pub async fn delete_books(app: Arc<App>, req: Req, _: HashMap<String, String>) -
     }
     json_reply(json!({"deleted": deleted.len(), "failed": failed}))
 }
+
+/// Audiobookshelf entries whose folder is gone (shown as "missing" there), each with the book that replaced it.
+pub async fn abs_orphans(app: Arc<App>, _: Req, _: HashMap<String, String>) -> Reply {
+    let a = app.clone();
+    let res = tokio::task::spawn_blocking(move || a.abs.orphans(&a.library.root, &a.library.entries()))
+        .await
+        .expect("worker thread");
+    match res {
+        Ok(list) => json_reply(json!({"orphans": list})),
+        Err(e) => error(502, e.message),
+    }
+}
+
+/// Remove the chosen orphaned entries from Audiobookshelf (only the entry – no file is touched; only what is still
+/// orphaned when asked).
+pub async fn abs_orphans_remove(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
+    let ids: Vec<String> = req
+        .get("ids")
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|v| v.as_str().map(str::to_string))
+        .take(5000)
+        .collect();
+    if ids.is_empty() {
+        return error(400, t("Ungültige Daten", &[]));
+    }
+    let a = app.clone();
+    let res = tokio::task::spawn_blocking(move || a.abs.remove_orphans(&a.library.root, &a.library.entries(), &ids))
+        .await
+        .expect("worker thread");
+    match res {
+        Ok(n) => json_reply(json!({"ok": true, "removed": n})),
+        Err(e) => error(502, e.message),
+    }
+}

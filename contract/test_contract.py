@@ -322,6 +322,13 @@ class Accounts(ContractTest):
         self.admin.call("DELETE", f'/api/users/{user["id"]}')
         self.assertNotIn("Ole", [u["name"] for u in self.admin.get("/api/users")["users"]])
 
+    def test_audiobookshelf_orphans_need_audiobookshelf(self):
+        status, data = self.admin.call("GET", "/api/abs/orphans", expect=None)
+        self.assertEqual(status, 502)                                      # not set up: said so, nothing removed
+        self.assertIn("Audiobookshelf", data["error"])
+        self.assertEqual(self.admin.call("POST", "/api/abs/orphans", {"ids": []}, expect=None)[0], 400)
+        self.assertEqual(self.family().call("GET", "/api/abs/orphans", expect=None)[0], 403)
+
     def test_last_admin_stays(self):
         me = self.admin.get("/api/auth/me")
         status, _ = self.admin.call("DELETE", f'/api/users/{me["id"]}', expect=None)

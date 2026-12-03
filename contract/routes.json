@@ -777,6 +777,18 @@
   },
   {
    "method": "GET",
+   "path": "/api/abs/orphans",
+   "access": "admin",
+   "raw_body": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/abs/orphans",
+   "access": "admin",
+   "raw_body": false
+  },
+  {
+   "method": "GET",
    "path": "/api/users/{uid}/purge",
    "access": "admin",
    "raw_body": false

@@ -94,6 +94,11 @@ SABnzbd, Audiobookshelf & Plex, discover & requests, notifications, accounts and
   one at once – no terminal needed. Blocks by CrowdSec or a firewall are managed there.
 * **Storage:** inbox, library, config present, writable, free space.
 * **Services:** indexers, SABnzbd, Audiobookshelf, Plex (tested live), ntfy, Audible.
+  Audiobookshelf entries whose folder is gone (shown as *missing* there) are cleared up: after every scan Hörwerk
+  removes the entries of books that were replaced – the same ASIN, or the same author and title, now in another
+  folder – also when Hörwerk was restarted in between. *Check orphaned entries* lists all of them, the replaced ones
+  ticked, the others (no replacement in the library) to tick by hand. Only the entry goes, never a file; when most of
+  the library looks missing (a share not mounted, Audiobookshelf seeing other folders) nothing is removed.
 * **System:** version, ffmpeg and sandbox, queues, clock (matters for second-factor codes). If the sandbox is not
   active, the **?** below the hint says why – kernel without Landlock, Landlock not switched on at boot (with the
   steps for Unraid's Syslinux configuration or GRUB) or Docker forbidding it – and what to do.

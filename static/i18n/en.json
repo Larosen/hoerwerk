@@ -1902,5 +1902,17 @@
  "Was soll mit den Anfragen von {name} passieren?": "What should happen to the requests of {name}?",
  "Zuletzt: {titles}": "Latest: {titles}",
  "Zählt …": "Counting …",
- "davon {n} noch offen oder im Download": "{n} of them still open or downloading"
+ "davon {n} noch offen oder im Download": "{n} of them still open or downloading",
+ "1 Eintrag aus Audiobookshelf entfernt": "1 entry removed from Audiobookshelf",
+ "{n} Einträge aus Audiobookshelf entfernt": "{n} entries removed from Audiobookshelf",
+ "Audiobookshelf hat keine verwaisten Einträge": "Audiobookshelf has no orphaned entries",
+ "Die Bibliothek ist gerade nicht lesbar – nichts entfernt": "The library cannot be read right now – nothing removed",
+ "Entfernen ({n})": "Remove ({n})",
+ "Ersetzt durch: {path}": "Replaced by: {path}",
+ "Ersetzte Bücher (gleiche ASIN oder gleicher Autor und Titel in einem anderen Ordner) räumt Hörwerk nach jedem Einlesen selbst aus Audiobookshelf. Hier siehst du auch die übrigen Einträge, deren Ordner fehlt – es wird nur der Eintrag entfernt, nie eine Datei.": "Hörwerk clears replaced books (same ASIN, or same author and title in another folder) out of Audiobookshelf by itself after every scan. Here you also see the other entries whose folder is missing – only the entry is removed, never a file.",
+ "Ordner fehlt, kein Ersatz in der Bibliothek: {path}": "Folder missing, no replacement in the library: {path}",
+ "Verwaiste Einträge in Audiobookshelf": "Orphaned entries in Audiobookshelf",
+ "Verwaiste Einträge prüfen": "Check orphaned entries",
+ "{n} Einträge, deren Ordner es nicht mehr gibt – {r} davon wurden durch ein Buch in einem anderen Ordner ersetzt. Entfernt wird nur der Eintrag in Audiobookshelf.": "{n} entries whose folder no longer exists – {r} of them were replaced by a book in another folder. Only the entry in Audiobookshelf is removed.",
+ "{n} von {total} Einträgen fehlen – Audiobookshelf und Hörwerk sehen wohl nicht dieselben Ordner. Nichts entfernt.": "{n} of {total} entries are missing – Audiobookshelf and Hörwerk probably do not see the same folders. Nothing removed."
 }
