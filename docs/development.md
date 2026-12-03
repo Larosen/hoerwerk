@@ -43,7 +43,7 @@ against the source and against the finished Docker image.
 
 ## README screenshots
 
-`scripts/screenshots/shoot.mjs` makes the screenshots (light and dark) and the animated demo `demo.gif` in `docs/screenshots/en` and `docs/screenshots/de`.
+`scripts/screenshots/shoot.mjs` makes the screenshots (light and dark) and the animated demo `tour.gif` in `docs/screenshots/en` and `docs/screenshots/de`.
 It starts the real server and shows a demo library in the browser: public-domain books (`books.mjs`). Their covers use
 public-domain artwork from Wikimedia Commons (`art.mjs`, cached in `scripts/screenshots/.art`) with own typography
 (`covers.mjs`). The script writes the credits to `docs/screenshots/CREDITS.md`.

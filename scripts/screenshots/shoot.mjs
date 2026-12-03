@@ -301,7 +301,7 @@ async function animation(lang, dir) {
   execFileSync("ffmpeg", ["-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", join(frames, "list.txt"),
     "-filter_complex", "[0]scale=1024:-1:flags=lanczos,split[a][b];" +
       "[a]palettegen=max_colors=256:stats_mode=full[p];[b][p]paletteuse=dither=sierra2_4a:diff_mode=rectangle",
-    "-fps_mode", "vfr", "-loop", "0", `${dir}/demo.gif`]);
+    "-fps_mode", "vfr", "-loop", "0", `${dir}/tour.gif`]);
   rmSync(frames, { recursive: true, force: true });
 }
 
@@ -314,7 +314,8 @@ for (const lang of ["en", "de"]) {
   await phone(lang, dir, "requests", "phone-requests", "light", "#requestList li.request");
   await phone(lang, dir, "discover", "phone-discover", "oled", "li.suggestion");
   await animation(lang, dir);
-  rmSync(`${dir}/demo.webp`, { force: true });          // the GitHub app shows no WebP
+  // earlier names: a new name, so that apps and caches holding the old picture fetch the new one
+  for (const old of ["demo.webp", "demo.gif"]) rmSync(`${dir}/${old}`, { force: true });
 }
 
 await browser.close();
