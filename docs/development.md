@@ -43,7 +43,7 @@ against the source and against the finished Docker image.
 
 ## README screenshots
 
-`scripts/screenshots/shoot.mjs` makes the screenshots (light and dark) and the animated demo `demo.webp` in `docs/screenshots/en` and `docs/screenshots/de`.
+`scripts/screenshots/shoot.mjs` makes the screenshots (light and dark) and the animated demo `demo.gif` in `docs/screenshots/en` and `docs/screenshots/de`.
 It starts the real server and shows a demo library in the browser: public-domain books (`books.mjs`). Their covers use
 public-domain artwork from Wikimedia Commons (`art.mjs`, cached in `scripts/screenshots/.art`) with own typography
 (`covers.mjs`). The script writes the credits to `docs/screenshots/CREDITS.md`.
@@ -52,4 +52,4 @@ public-domain artwork from Wikimedia Commons (`art.mjs`, cached in `scripts/scre
 npm run build && (cd rust && cargo build --release) && node scripts/screenshots/shoot.mjs
 ```
 
-It needs ffmpeg with libwebp for the animation. Set `PW_CHROMIUM` to use another Chromium binary.
+It needs ffmpeg for the animation. Set `PW_CHROMIUM` to use another Chromium binary.

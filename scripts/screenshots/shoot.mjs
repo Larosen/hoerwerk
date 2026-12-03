@@ -1,11 +1,11 @@
-// README screenshots (light and dark) and the demo animation (WebP), English and German, against the real server
+// README screenshots (light and dark) and the demo animation (GIF), English and German, against the real server
 // with a demo library.
 //
 //   npm run build && (cd rust && cargo build --release) && node scripts/screenshots/shoot.mjs
 //
 // The library, requests and suggestions are mocked in the browser: public-domain books, their covers made of
 // public-domain artwork from Wikimedia Commons (art.mjs, credits in docs/screenshots/CREDITS.md) and own typography. Needs ffmpeg
-// with libwebp for the animation. PW_CHROMIUM: another Chromium binary.
+// for the animation. PW_CHROMIUM: another Chromium binary.
 import { spawn, execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -291,8 +291,11 @@ async function animation(lang, dir) {
   await covered(page);
   await shot(page, 3);
   await page.context().close();
+  // a GIF, not an animated WebP: the GitHub app on the iPhone shows no WebP. One palette for the whole tour, only the
+  // changed area of each frame is written, dithering only where colours blend (covers) – sharp UI text, small file
   execFileSync("ffmpeg", ["-y", "-loglevel", "error", "-framerate", String(FPS), "-i", join(frames, "%04d.png"),
-    "-c:v", "libwebp_anim", "-lossless", "0", "-quality", "72", "-compression_level", "6", "-loop", "0", `${dir}/demo.webp`]);
+    "-filter_complex", "[0]split[a][b];[a]palettegen=max_colors=256:stats_mode=full[p];[b][p]paletteuse=dither=sierra2_4a:diff_mode=rectangle",
+    "-loop", "0", `${dir}/demo.gif`]);
   rmSync(frames, { recursive: true, force: true });
 }
 
@@ -305,7 +308,7 @@ for (const lang of ["en", "de"]) {
   await phone(lang, dir, "requests", "phone-requests", "light", "#requestList li.request");
   await phone(lang, dir, "discover", "phone-discover", "oled", "li.suggestion");
   await animation(lang, dir);
-  rmSync(`${dir}/demo.gif`, { force: true });           // replaced by demo.webp
+  rmSync(`${dir}/demo.webp`, { force: true });          // the GitHub app shows no WebP
 }
 
 await browser.close();

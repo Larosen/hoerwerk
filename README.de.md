@@ -8,7 +8,7 @@
 
 [English](README.md) · **Deutsch**
 
-![Der Rundgang: ein CD-Rip wird zu einer M4B, die Bibliothek, eine Anfrage kommt an, Vorschläge mit Details](docs/screenshots/de/demo.webp)
+![Der Rundgang: ein CD-Rip wird zu einer M4B, die Bibliothek, eine Anfrage kommt an, Vorschläge mit Details](docs/screenshots/de/demo.gif)
 
 ## Warum Hörwerk?
 
