@@ -216,11 +216,95 @@ function userRow(u: UserInfo): HTMLTableRowElement {
         if (!(await confirmBox(t("Neues Passwort für {name}: {pw} – bitte weitergeben. Alle Geräte von {name} werden abgemeldet.", { name: u.name, pw }), t("Setzen")))) return;
         saveUser(u.id, { password: pw });
       } }, t("Passwort")),
-      isMe ? null : el("button", { type: "button", class: "icon-btn", title: t("Konto löschen"), onclick: async () => {
-        if (!(await confirmBox(t("Konto „{name}“ löschen?", { name: u.name }), t("Löschen")))) return;
-        try { await api("DELETE", `/api/users/${u.id}`); } catch (e) { toast(errMsg(e), true); }
+      isMe ? null : el("button", { type: "button", class: "icon-btn", title: t("Konto löschen"), onclick: () => { void deleteUser(u); } },
+        icon("x"))));
+}
+
+interface PurgePlan { requests: number; open: number; books: number; shared: number; titles: string[] }
+
+/** Delete an account – and if wanted its requests (all, or those of the last days: a sudden flood of rubbish) with
+ *  the audiobooks downloaded for them. Before anything goes, it says how many requests and books that are. */
+function deleteUser(u: UserInfo): Promise<void> {
+  return new Promise((resolve) => {
+    const choice = (value: string, checked = false): HTMLInputElement =>
+      el("input", { type: "radio", name: "purgeScope", value, checked });
+    const keep = choice("keep", true), all = choice("all"), recent = choice("recent");
+    const days = el("input", { type: "number", min: "1", max: "3650", step: "1", value: "7", class: "quota",
+      "aria-label": t("Tage") });
+    const files = el("input", { type: "checkbox" });
+    const filesRow = el("label", { class: "check" }, files,
+      el("span", {}, t("Dafür heruntergeladene Hörbücher aus der Bibliothek löschen (auch aus Audiobookshelf)")));
+    const summary = el("p", { class: "muted small", "aria-live": "polite" });
+    const ok = el("button", { type: "button", class: "btn primary danger" }, t("Löschen"));
+    const cancel = el("button", { type: "button", class: "btn ghost" }, t("Abbrechen"));
+    const scope = (): string => (recent.checked ? "recent" : all.checked ? "all" : "keep");
+    const query = (): URLSearchParams => {
+      const q = new URLSearchParams({ requests: scope() });
+      if (scope() === "recent") q.set("days", days.value);
+      return q;
+    };
+    let asked = 0;
+    const update = async (): Promise<void> => {
+      const s = scope();
+      files.disabled = s === "keep";
+      filesRow.classList.toggle("muted", s === "keep");
+      days.disabled = s !== "recent";
+      if (s === "keep") {
+        summary.textContent = t("Die Anfragen bleiben ohne Namen erhalten, die Hörbücher in der Bibliothek.");
+        return;
+      }
+      const mine = ++asked;
+      summary.textContent = t("Zählt …");
+      try {
+        const p = await api<PurgePlan>("GET", `/api/users/${u.id}/purge?${query()}`);
+        if (mine !== asked) return;                 // an older answer after a newer question
+        const parts = [plural(p.requests, t("1 Anfrage"), t("{n} Anfragen", { n: p.requests }))];
+        if (p.open) parts.push(t("davon {n} noch offen oder im Download", { n: p.open }));
+        let text = parts.join(", ") + ".";
+        if (p.books) text += " " + plural(p.books, t("1 Hörbuch kam dafür in die Bibliothek."), t("{n} Hörbücher kamen dafür in die Bibliothek.", { n: p.books }));
+        if (p.shared) text += " " + plural(p.shared, t("1 Hörbuch hat auch jemand anderes angefragt – es bleibt."), t("{n} Hörbücher hat auch jemand anderes angefragt – sie bleiben.", { n: p.shared }));
+        if (p.titles.length) text += " " + t("Zuletzt: {titles}", { titles: p.titles.join(" · ") });
+        summary.textContent = text;
+      } catch (e) { if (mine === asked) summary.textContent = errMsg(e); }
+    };
+    const d = el("dialog", {}, el("div", { class: "dialog-body" },
+      el("h2", {}, t("Konto „{name}“ löschen", { name: u.name })),
+      el("p", {}, t("Was soll mit den Anfragen von {name} passieren?", { name: u.name })),
+      el("label", { class: "check" }, keep, el("span", {}, t("Behalten"))),
+      el("label", { class: "check" }, all, el("span", {}, t("Alle löschen"))),
+      el("label", { class: "check" }, recent, el("span", {}, t("Nur die der letzten")), days, el("span", {}, t("Tage löschen"))),
+      filesRow,
+      summary,
+      el("div", { class: "dialog-actions" }, cancel, ok)));
+    let settled = false;
+    const done = (): void => {
+      if (settled) return;
+      settled = true;
+      if (d.open) d.close();
+      d.remove();
+      resolve();
+    };
+    for (const r of [keep, all, recent]) r.addEventListener("change", () => { void update(); });
+    days.addEventListener("input", () => { if (!recent.checked) recent.checked = true; void update(); });
+    cancel.addEventListener("click", done);
+    d.addEventListener("close", done);
+    ok.addEventListener("click", async () => {
+      const q = query();
+      if (files.checked && !files.disabled) q.set("files", "1");
+      ok.disabled = true;
+      try {
+        const res = await api<{ requests: number; books: number }>("DELETE", `/api/users/${u.id}?${q}`);
+        toast(res.requests || res.books
+          ? t("Konto {name} gelöscht – mit {requests} Anfragen und {books} Hörbüchern", { name: u.name, requests: res.requests, books: res.books })
+          : t("Konto {name} gelöscht", { name: u.name }));
+        done();
         loadUsers();
-      } }, icon("x"))));
+      } catch (e) { ok.disabled = false; toast(errMsg(e), true); }
+    });
+    document.body.append(d);
+    d.showModal();
+    void update();
+  });
 }
 
 // -- invitations by link (Einstellungen → Konten) ------------------------------------
