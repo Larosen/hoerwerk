@@ -66,6 +66,7 @@ const books = {
   check: null as LibraryCheck | null,
   ratings: null as LibraryRatings | null,    // fetching Audible's ratings of the library        // the library check (progress and findings)
   checkTimer: undefined as number | undefined,
+  libRefresh: undefined as number | undefined,
   libMatch: 0,                                // how many books match the search and the filter
   libPicked: new Set<string>(),               // library books ticked for "Kapitel neu benennen"
   hideDone: store.get("booksHideDone", false),   // "Aufträge" without the finished ones (only hidden, never deleted)
@@ -122,8 +123,20 @@ async function pollBooks(force = false): Promise<void> {
   books.timer = setTimeout(pollBooks, busy && visible ? 1500 : visible ? 5000 : 15000);
 }
 onLive("audiobooks", (data) => applyBooks(data));
+/** The library changed: the list and the tidy-up numbers follow together (a corrected book replaces the old one
+ *  without changing the count – the tiles used to keep the old number); a burst of changes is loaded once. */
+function refreshLibrary(st: LibraryStats): void {
+  if (books.filter !== "library" || $("#viewBooks").hidden || st.scanning) return;
+  clearTimeout(books.libRefresh);
+  books.libRefresh = setTimeout(() => {
+    loadLibraryBooks();
+    if (IS_ADMIN) loadCheck();
+  }, 2000);                           // while the background round works through books, its own polling shows them
+}
+
 onLive("library", (st) => {
   renderLibraryStats(st);
+  refreshLibrary(st);                 // a live update comes only when something in the library changed
   if (books.filter === "unconverted" && !st.scanning) loadUnconverted();
 });
 document.addEventListener("livechange", (e) => {
@@ -538,9 +551,10 @@ function renderLibraryStats(st: LibraryStats): void {
   if (books.filter === "unconverted" && before !== JSON.stringify(books.trickle)) { books.lastJson = ""; renderBooks(); }
   // books converted or added: the number on "Nicht als M4B" follows (the chip shows only while it is not 0)
   if (!st.scanning && books.unconverted && books.unconverted.length !== st.other) loadUnconverted();
+  // without live updates (polled): the number of books is the sign that something changed
   if (books.libTotal !== st.books) {
     books.libTotal = st.books;
-    if (books.filter === "library" && !$("#viewBooks").hidden && !st.scanning) loadLibraryBooks();
+    refreshLibrary(st);
   }
   $("#libraryInfo").replaceChildren(
     el("div", { class: "kv" }, el("span", {}, t("Hörbücher")),
