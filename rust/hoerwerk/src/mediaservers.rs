@@ -866,47 +866,79 @@ fn fold(text: &str) -> String {
         .collect()
 }
 
+/// The first author of "Frank Herbert, Brian Herbert" / "Frank Herbert & Brian Herbert", folded.
+fn first_author(authors: &str) -> String {
+    fold(authors.split([',', '&', ';']).next().unwrap_or(""))
+}
+
+/// The same book: the same ASIN, or – where one side has none – the same title and first author.
+fn same_book(a: (&str, &str, &str), b: (&str, &str, &str)) -> bool {
+    let ((ta, aa, xa), (tb, ab, xb)) = (a, b);
+    if !xa.is_empty() && !xb.is_empty() {
+        return xa.eq_ignore_ascii_case(xb);
+    }
+    let (ta, tb, aa, ab) = (fold(ta), fold(tb), first_author(aa), first_author(ab));
+    !ta.is_empty() && ta == tb && !aa.is_empty() && aa == ab
+}
+
 /// Of Audiobookshelf's items: those it marks as missing whose folder (`exists`, relative to the library) is gone,
-/// as {id, path, title, author, asin, replaced_by} – `replaced_by` is the folder of the book in `entries` with the
-/// same ASIN, or the same title and author (null when there is none). When most of the library looks orphaned the
+/// as {id, path, title, author, asin, replaced_by, replaced_in}. `replaced_by` is where the same book is without
+/// a fault: first an entry of Audiobookshelf itself (not missing, not invalid; `replaced_in` "abs"), else a book of
+/// Hörwerk's library (`entries`, "library"); null when there is none. When most of the library looks orphaned the
 /// two do not see the same folders (another root, a mount that is down): nothing is offered then.
 fn orphans_of(items: &[Value], exists: &dyn Fn(&str) -> bool, entries: &[Value]) -> Result<Vec<Value>, String> {
-    let first_author = |e: &Value| {
-        e["authors"]
-            .as_array()
-            .and_then(|a| a.first())
-            .map(text_of)
-            .unwrap_or_default()
+    let rel_of = |item: &Value| {
+        text_of(&item["relPath"])
+            .replace('\\', "/")
+            .trim_matches('/')
+            .to_string()
     };
+    let book_of = |item: &Value| {
+        let meta = &item["media"]["metadata"];
+        (
+            text_of(&meta["title"]),
+            text_of(&meta["authorName"]),
+            text_of(&meta["asin"]).to_uppercase(),
+        )
+    };
+    let healthy: Vec<(String, (String, String, String))> = items
+        .iter()
+        .filter(|i| i["isMissing"] != true && i["isInvalid"] != true)
+        .map(|i| (rel_of(i), book_of(i)))
+        .filter(|(rel, _)| !rel.is_empty())
+        .collect();
     let mut out = Vec::new();
     for item in items {
-        let rel = text_of(&item["relPath"]).replace('\\', "/");
-        let rel = rel.trim_matches('/');
-        if item["isMissing"] != true || rel.is_empty() || rel.contains("..") || exists(rel) {
+        let rel = rel_of(item);
+        if item["isMissing"] != true || rel.is_empty() || rel.contains("..") || exists(&rel) {
             continue;
         }
-        let meta = &item["media"]["metadata"];
-        let (title, author) = (text_of(&meta["title"]), text_of(&meta["authorName"]));
-        let asin = text_of(&meta["asin"]).to_uppercase();
-        let by_asin = entries
+        let (title, author, asin) = book_of(item);
+        let me = (title.as_str(), author.as_str(), asin.as_str());
+        let in_abs = healthy
             .iter()
-            .find(|e| !asin.is_empty() && text_of(&e["asin"]).eq_ignore_ascii_case(&asin));
-        // "Frank Herbert" against "Frank Herbert, Brian Herbert": the first author is enough
-        let by_name = || {
-            entries.iter().find(|e| {
-                !fold(&title).is_empty()
-                    && fold(&text_of(&e["title"])) == fold(&title)
-                    && !fold(&first_author(e)).is_empty()
-                    && fold(&author).starts_with(&fold(&first_author(e)))
-            })
+            .find(|(r, (t, a, x))| *r != rel && same_book(me, (t, a, x)))
+            .map(|(r, _)| (r.clone(), "abs"));
+        let in_library = || {
+            entries
+                .iter()
+                .find(|e| {
+                    let first = e["authors"]
+                        .as_array()
+                        .and_then(|a| a.first())
+                        .map(text_of)
+                        .unwrap_or_default();
+                    same_book(me, (&text_of(&e["title"]), &first, &text_of(&e["asin"])))
+                })
+                .map(|e| (text_of(&e["path"]).trim_matches('/').to_string(), "library"))
+                .filter(|(p, _)| !p.is_empty() && *p != rel)
         };
-        let replaced = by_asin
-            .or_else(by_name)
-            .map(|e| text_of(&e["path"]))
-            .filter(|p| !p.is_empty() && p.trim_matches('/') != rel);
+        let replaced = in_abs.or_else(in_library);
         out.push(
             json!({"id": text_of(&item["id"]), "path": rel, "title": title, "author": author,
-                        "asin": if asin.is_empty() { Value::Null } else { json!(asin) }, "replaced_by": replaced}),
+                        "asin": if asin.is_empty() { Value::Null } else { json!(asin) },
+                        "replaced_by": replaced.as_ref().map(|(p, _)| p.clone()),
+                        "replaced_in": replaced.as_ref().map(|(_, w)| *w)}),
         );
     }
     if out.len() > 5 && out.len() * 2 > items.len() {
@@ -969,7 +1001,7 @@ mod tests {
             json!({"path": "Lars Kepler/Lazarus", "title": "Lazarus", "authors": ["Lars Kepler"], "asin": "B07LAZARUS"}),
         ];
         let mut items = vec![
-            // replaced: same title and first author, now in another folder
+            // replaced in Hörwerk's library: same title and first author, now in another folder
             item(
                 "a",
                 "Frank Herbert/Der Herr des Wüstenplaneten",
@@ -978,7 +1010,7 @@ mod tests {
                 "Frank Herbert, Brian Herbert",
                 "",
             ),
-            // replaced: same ASIN under another name
+            // same ASIN under another name; its other entry in Audiobookshelf is missing too, so Hörwerk's library counts
             item(
                 "b",
                 "Lars Kepler/Lazarus (alt)",
@@ -991,23 +1023,40 @@ mod tests {
             item("c", "Weg/Verschwunden", true, "Verschwunden", "Niemand", ""),
             // missing in Audiobookshelf, but the folder is there (it only needs a scan): left alone
             item("d", "Lars Kepler/Lazarus", true, "Lazarus", "Lars Kepler", "B07LAZARUS"),
-            // not missing: left alone
-            item("e", "Weg/Da", false, "Da", "Jemand", ""),
+            // not missing: left alone (and it is the healthy copy of "g")
+            item("e", "Andere/Der Schwarm", false, "Der Schwarm", "Frank Schätzing", ""),
             // a path that leaves the library: never
             item("f", "../etc", true, "x", "y", ""),
+            // only Audiobookshelf has the healthy copy (Hörwerk knows the book by no name)
+            item(
+                "g",
+                "Alt/Der Schwarm",
+                true,
+                "Der Schwarm",
+                "Frank Schätzing & Sprecher",
+                "",
+            ),
+            // a healthy entry with another ASIN is another edition, even with the same title
+            item("h", "Alt/Lazarus", true, "Lazarus", "Lars Kepler", "B00ANDERES"),
         ];
-        let exists = |rel: &str| rel == "Lars Kepler/Lazarus" || rel == "Weg/Da";
+        let exists = |rel: &str| rel == "Lars Kepler/Lazarus" || rel == "Andere/Der Schwarm";
         let got = orphans_of(&items, &exists, &entries).unwrap();
-        let ids: Vec<(String, Value)> = got
+        let ids: Vec<(String, Value, Value)> = got
             .iter()
-            .map(|o| (text_of(&o["id"]), o["replaced_by"].clone()))
+            .map(|o| (text_of(&o["id"]), o["replaced_by"].clone(), o["replaced_in"].clone()))
             .collect();
         assert_eq!(
             ids,
             vec![
-                ("a".into(), json!("Frank Herbert/Der Herr des Wüstenplaneten (2016)")),
-                ("b".into(), json!("Lars Kepler/Lazarus")),
-                ("c".into(), Value::Null),
+                (
+                    "a".into(),
+                    json!("Frank Herbert/Der Herr des Wüstenplaneten (2016)"),
+                    json!("library")
+                ),
+                ("b".into(), json!("Lars Kepler/Lazarus"), json!("library")),
+                ("c".into(), Value::Null, Value::Null),
+                ("g".into(), json!("Andere/Der Schwarm"), json!("abs")),
+                ("h".into(), Value::Null, Value::Null),
             ]
         );
         // most of the library "missing": the two do not see the same folders – nothing is offered

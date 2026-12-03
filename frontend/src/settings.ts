@@ -196,7 +196,10 @@ async function runHealth(): Promise<void> {
   }
 }
 
-interface AbsOrphan { id: string; path: string; title: string; author: string; asin: string | null; replaced_by: string | null }
+interface AbsOrphan {
+  id: string; path: string; title: string; author: string; asin: string | null;
+  replaced_by: string | null; replaced_in: "abs" | "library" | null;
+}
 
 /** Audiobookshelf entries whose folder is gone: the replaced ones ticked (the book is there under another folder),
  *  the rest to tick by hand. Only the entries go – Audiobookshelf deletes no file for it. */
@@ -219,13 +222,15 @@ async function checkAbsOrphans(): Promise<void> {
     return el("label", { class: "check abs-orphan" }, box, el("span", {},
       el("b", {}, o.title || o.path), " ", el("span", { class: "muted small" }, o.author),
       el("span", { class: "muted small sub" }, o.replaced_by
-        ? t("Ersetzt durch: {path}", { path: o.replaced_by })
+        ? (o.replaced_in === "abs"
+          ? t("Liegt fehlerfrei in Audiobookshelf: {path}", { path: o.replaced_by })
+          : t("Ersetzt durch: {path}", { path: o.replaced_by }))
         : t("Ordner fehlt, kein Ersatz in der Bibliothek: {path}", { path: o.path }))));
   });
   const replaced = list.filter((o) => o.replaced_by).length;
   const d = el("dialog", { class: "wide" }, el("div", { class: "dialog-body" },
     el("h2", {}, t("Verwaiste Einträge in Audiobookshelf")),
-    el("p", { class: "muted small" }, t("{n} Einträge, deren Ordner es nicht mehr gibt – {r} davon wurden durch ein Buch in einem anderen Ordner ersetzt. Entfernt wird nur der Eintrag in Audiobookshelf.", { n: list.length, r: replaced })),
+    el("p", { class: "muted small" }, t("{n} Einträge, deren Ordner es nicht mehr gibt – {r} davon liegen fehlerfrei in einem anderen Ordner (in Audiobookshelf oder in der Bibliothek). Entfernt wird nur der Eintrag in Audiobookshelf.", { n: list.length, r: replaced })),
     el("div", { class: "chap-preview" }, rows),
     el("div", { class: "dialog-actions" }, cancel, ok)));
   const close = (): void => { if (d.open) d.close(); d.remove(); };
