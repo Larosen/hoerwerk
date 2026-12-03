@@ -1053,13 +1053,17 @@ function renderTiles(): void {
         loadLibraryBooks();
       } }, el("b", { class: "n" }, String(n)), el("span", { class: "l" }, tile.label()));
   });
-  // "Zuordnung" / "Angaben" open: all of them in one guided round (sure ones in one go, proposals to tick, the rest left)
+  // "Zuordnung" / "Angaben" open: all of them in one guided round. What is sure the background round has written
+  // already (without asking), so what is left here wants a decision: take the proposal, match by hand or leave it.
   const openTile = c.tiles.find((x) => x.key === books.libIssue);
-  const guided = (books.libIssue === "match" || books.libIssue === "details") && openTile && openTile.count > 0
+  const isMatch = books.libIssue === "match";
+  const guided = (isMatch || books.libIssue === "details") && openTile && openTile.count > 0
     ? el("div", { class: "tiles-guided" },
       el("button", { type: "button", class: "btn small primary", onclick: () => { void enrichAllShown(); } }, icon("check"),
-        plural(openTile.count, t("Das Buch prüfen …"), t("Alle {n} prüfen …", { n: openTile.count }))),
-      el("span", { class: "muted small" }, t("Sichere Treffer werden auf einmal ergänzt, unsichere als Vorschlag gezeigt, der Rest lässt sich so belassen.")))
+        isMatch
+          ? plural(openTile.count, t("Das Buch zuordnen …"), t("Alle {n} zuordnen …", { n: openTile.count }))
+          : plural(openTile.count, t("Das Buch ergänzen …"), t("Alle {n} ergänzen …", { n: openTile.count }))),
+      el("span", { class: "muted small" }, t("Was sicher ist, trägt Hörwerk von selbst ein. Hier bleibt, wo es unsicher ist: Vorschlag übernehmen, selbst zuordnen oder so belassen.")))
     : null;
   box.replaceChildren(
     el("div", { class: "tiles-head" }, el("span", { class: "tiles-title" }, t("Zum Aufräumen")),
