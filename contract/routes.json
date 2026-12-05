@@ -734,6 +734,12 @@
    "raw_body": false
   },
   {
+   "method": "GET",
+   "path": "/api/setup",
+   "access": "admin",
+   "raw_body": false
+  },
+  {
    "method": "POST",
    "path": "/api/upload",
    "access": "admin",

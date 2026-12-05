@@ -179,6 +179,7 @@
     <span id="discoverState" class="muted small"></span>
     <button id="discoverRefresh" class="btn small ghost admin-only" title="Liste neu laden"><svg class="ico" aria-hidden="true"><use href="#i-refresh"/></svg>Aktualisieren</button>
   </div>
+  <section id="setupCard" class="setup-card admin-only" aria-label="Erste Schritte" hidden></section>
   <div id="welcome" class="welcome" hidden>
     <b>Willkommen bei Hörwerk!</b>
     <ol>
@@ -577,7 +578,8 @@
     </div>
     <div class="dialog-body page-body" data-page="health">
       <div class="row gap wrap"><button type="button" class="btn small" id="healthRun"><svg class="ico" aria-hidden="true"><use href="#i-refresh"/></svg>Erneut prüfen</button>
-        <span id="healthSummary" class="muted small"></span></div>
+        <span id="healthSummary" class="muted small"></span>
+        <button type="button" class="btn small ghost" id="setupShow" hidden>Erste Schritte wieder einblenden</button></div>
       <div id="healthList" class="health-list"></div>
     </div>
   </section>
@@ -944,5 +946,6 @@
 <script src="/static/settings.js"></script>
 <script src="/static/transfer.js"></script>
 <script src="/static/workbench.js"></script>
+<script src="/static/setup.js"></script>
 </body>
 </html>

@@ -536,6 +536,24 @@ class System(ContractTest):
         self.assertEqual(sorted(sysinfo["queues"]), ["encode", "io"])
         self.assertEqual(self.family().call("GET", "/api/diagnostics", expect=None)[0], 403)
 
+    def test_first_steps_for_the_admin(self):
+        s = self.admin.get("/api/setup")
+        steps = {x["id"]: x for x in s["steps"]}
+        self.assertEqual(list(steps), ["folders", "media", "first_book", "totp", "downloads", "family"])
+        self.assertTrue(steps["folders"]["done"])                          # the test folders are there and writable
+        self.assertFalse(steps["media"]["done"])                           # no Audiobookshelf, no Plex
+        self.assertFalse(steps["totp"]["done"])
+        self.assertEqual(steps["first_book"]["done"], s["books"] > 0)
+        self.assertEqual([k for k, x in steps.items() if x["optional"]], ["downloads", "family"])
+        self.assertEqual(s["open"], sum(1 for x in steps.values() if not x["done"] and not x["optional"]))
+        self.assertFalse(s["hidden"])
+        # folded away per account, and back
+        self.admin.call("PUT", "/api/auth/prefs", {"setup_hidden": True})
+        self.assertTrue(self.admin.get("/api/setup")["hidden"])
+        self.admin.call("PUT", "/api/auth/prefs", {"setup_hidden": False})
+        self.assertFalse(self.admin.get("/api/setup")["hidden"])
+        self.assertEqual(self.family().call("GET", "/api/setup", expect=None)[0], 403)
+
     def test_discover_refuses_odd_requests(self):
         """Entdecken: only its three sections, only store genres (digits) – nothing is looked up for the rest."""
         fam = self.family()

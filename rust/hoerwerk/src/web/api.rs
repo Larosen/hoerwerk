@@ -165,6 +165,7 @@ fn handler_for(method: &str, path: &str) -> Handler {
         ("PUT", "/api/listening/people") => h!(super::listening::merge),
         ("DELETE", "/api/listening/people/{id}") => h!(super::listening::split),
         ("GET", "/api/diagnostics") => h!(super::system::diagnostics),
+        ("GET", "/api/setup") => h!(super::system::setup_steps),
         ("GET", "/api/discover") => h!(super::discover::suggestions),
         ("GET", "/api/discover/genres") => h!(super::discover::genres),
         ("POST", "/api/discover/refresh") => h!(super::discover::refresh),
@@ -867,7 +868,8 @@ pub fn theme_of(p: &Map<String, Value>) -> &'static str {
     THEMES.iter().copied().find(|x| *x == t).unwrap_or("auto")
 }
 
-/// Saves what was sent: the ntfy topic and/or the colour scheme – a key that is missing stays as it is.
+/// Saves what was sent: the ntfy topic, the colour scheme, hidden suggestions, the "Erste Schritte" card folded away
+/// – a key that is missing stays as it is.
 async fn prefs_put(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
     let mut p = prefs(&app, req.user_id());
     if !req.get("ntfy_topic").is_null() {
@@ -892,6 +894,9 @@ async fn prefs_put(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply
         }
         let skip = keep.len().saturating_sub(HIDDEN_MAX);
         p.insert("hidden".into(), json!(keep.split_off(skip)));
+    }
+    if let Some(hide) = req.get("setup_hidden").as_bool() {
+        p.insert("setup_hidden".into(), json!(hide));
     }
     if !req.get("theme").is_null() {
         let theme = req.str("theme");
