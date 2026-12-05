@@ -433,6 +433,25 @@ test("Erste Schritte: der Admin sieht, was noch fehlt, ein Tipp führt hin, ausb
   expect(errors).toEqual([]);
 });
 
+test("Papierkorb: Größe und Frist unter Eingang & Bibliothek, leeren nach Rückfrage", async ({ page }) => {
+  const errors = await open(page);
+  await page.goto("/settings/library");
+  const box = page.locator("#binBox");
+  await expect(box.locator("input[name=bin_days]")).toHaveValue("30");                     // a new install: 30 days
+  await expect(page.locator("#binInfo")).toContainText("Im Papierkorb:");                // the old CD folder in _ersetzt
+  await page.locator("#binEmptyBtn").click();
+  await page.locator("#confirmDialog").getByRole("button", { name: "Abbrechen" }).click();
+  expect(existsSync(join(ROOT, "inbox", "_ersetzt", "Max Muster"))).toBe(true);          // nothing happens without a yes
+  await page.locator("#binEmptyBtn").click();
+  await page.locator("#confirmOk").click();
+  await expect(page.locator("#binInfo")).toHaveText("Der Papierkorb ist leer.");
+  await expect(page.locator("#binEmptyBtn")).toBeHidden();
+  expect(existsSync(join(ROOT, "inbox", "_ersetzt", "Max Muster"))).toBe(false);
+  await page.goto("/settings/health");
+  await expect(page.locator(".health-row", { hasText: "Papierkorb (_fertig, _ersetzt) ist leer" })).toContainText("nach 30 Tagen");
+  expect(errors).toEqual([]);
+});
+
 test("Oberfläche auf Englisch und zurück", async ({ page }) => {
   const errors = await open(page);
   const ntfy = { url: "https://ntfy.example", topic: "hoerwerk-e2e", events: {} };

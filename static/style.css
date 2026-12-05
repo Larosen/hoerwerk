@@ -1490,3 +1490,9 @@ table.users input.quota { width: 56px; }
   .setup-step { grid-template-columns: 26px 1fr; }
   .setup-step > .btn { grid-column: 2; justify-self: start; }
 }
+
+/* Papierkorb (_fertig, _ersetzt) in Eingang & Bibliothek */
+.bin-box { display: flex; flex-direction: column; gap: 6px; margin: 4px 0 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.bin-box label.inline-setting { display: inline-flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0; white-space: normal; }
+.bin-box input[type=number] { width: 5em; }
+.bin-box p { margin: 0; }

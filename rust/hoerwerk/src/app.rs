@@ -54,6 +54,8 @@ pub struct App {
     pub discover: crate::discover::Discover,
     /// the daily database snapshot: when it last worked, why it last failed ("" = fine), when it last ran
     pub db_backup: Mutex<(Option<f64>, String, f64)>,
+    /// when `_fertig` and `_ersetzt` were last looked through
+    bins_swept: Mutex<f64>,
     pub usenet: Usenet,
     pub requests: Requests,
     pub stats: Stats,
@@ -84,6 +86,7 @@ pub struct Totp {
 
 impl App {
     pub fn new(cfg: Config, db: Db) -> Self {
+        crate::settings::keep_earlier_behaviour(&db, &cfg.env);
         let settings = Settings::new(&cfg.env);
         let (shutdown, _) = watch::channel(false);
         App {
@@ -115,6 +118,7 @@ impl App {
             free: crate::free::Free::default(),
             discover: crate::discover::Discover::new(true),
             db_backup: Mutex::new((None, String::new(), 0.0)),
+            bins_swept: Mutex::new(0.0),
             requests: Requests::new(),
             stats: Stats::default(),
             accounts: Accounts::new(),
@@ -355,6 +359,43 @@ impl App {
                 None
             }
         }
+    }
+
+    /// How many days `_fertig` and `_ersetzt` keep what lands there (0: for ever).
+    pub fn bin_days(&self) -> i64 {
+        self.settings()
+            .get("bin_days")
+            .and_then(Value::as_i64)
+            .unwrap_or(0)
+            .clamp(0, 3650)
+    }
+
+    /// Once a day: what has been in `_fertig` or `_ersetzt` longer than the set days is deleted. Blocking.
+    pub fn sweep_bins(&self, now: f64) -> Option<crate::trash::Swept> {
+        {
+            let mut last = self.bins_swept.lock().unwrap_or_else(|p| p.into_inner());
+            if now - *last < 23.0 * 3600.0 {
+                return None;
+            }
+            *last = now;
+        }
+        let days = self.bin_days();
+        let mut out = crate::trash::Swept::default();
+        for bin in [self.pipeline.done_bin(), self.pipeline.replaced_bin()] {
+            let swept = crate::trash::sweep(&bin, days, now);
+            out.removed += swept.removed;
+            out.freed += swept.freed;
+        }
+        if out.removed > 0 {
+            text::info(
+                "Papierkorb",
+                &text::t(
+                    "{n} alte Einträge aus _fertig und _ersetzt gelöscht ({size} frei)",
+                    &[("n", &out.removed.to_string()), ("size", &text::human_size(out.freed))],
+                ),
+            );
+        }
+        Some(out)
     }
 
     /// The newest pipeline job of a request.

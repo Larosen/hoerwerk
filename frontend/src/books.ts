@@ -1431,9 +1431,30 @@ async function ignoreInInbox(j: AudiobookJob): Promise<void> {
 
 let pathTimer: number | undefined;
 /** Settings page "Eingang & Bibliothek": the docker paths and a preview of the folder template. */
+interface BinState { items: number; bytes: number; size: string; days: number }
+
+/** The bin (_fertig, _ersetzt): how much lies there, and a way to empty it now. */
+async function loadBin(): Promise<void> {
+  try {
+    const b = await api<BinState>("GET", "/api/bin");
+    $("#binInfo").textContent = b.items ? t("Im Papierkorb: {size} in {n} Einträgen", { size: b.size, n: b.items }) : t("Der Papierkorb ist leer.");
+    $("#binEmptyBtn").hidden = !b.items;
+  } catch { $("#binInfo").textContent = ""; }
+}
+
+async function emptyBin(): Promise<void> {
+  if (!await confirmBox(t("Alles in _fertig und _ersetzt endgültig löschen? Das lässt sich nicht rückgängig machen."), t("Endgültig löschen"))) return;
+  try {
+    const r = await api<{ removed: number; size: string }>("POST", "/api/bin/empty");
+    toast(t("Papierkorb geleert – {size} frei", { size: r.size }));
+  } catch (e) { toast(errMsg(e), true); }
+  void loadBin();
+}
+
 function showLibrarySettings(): void {
   updatePathPreview();
   loadLibraryStats();
+  void loadBin();
   const d = books.data;
   $("#abPaths").textContent = d ? t("Eingang: {inbox} · Bibliothek: {library} (über Docker-Pfade einstellen)", { inbox: d.inbox || "–", library: d.library || "–" }) : "";
 }
@@ -1472,6 +1493,7 @@ function initBooks(): void {
     catch (e) { toast(errMsg(e), true); }
   });
   $("#libraryCleanBtn").addEventListener("click", cleanLibrary);
+  $("#binEmptyBtn").addEventListener("click", () => { void emptyBin(); });
   $("#clearBooksBtn").addEventListener("click", () => {
     books.hideDone = !books.hideDone;                 // only a view: "Fertig" still lists them, a second click brings them back
     store.set("booksHideDone", books.hideDone);
