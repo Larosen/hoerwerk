@@ -406,6 +406,33 @@ test("Einstellungen: Übersicht, Systemprüfung mit ffmpeg und Proxy, Design ble
   expect(errors).toEqual([]);
 });
 
+test("Erste Schritte: der Admin sieht, was noch fehlt, ein Tipp führt hin, ausblenden und wieder einblenden", async ({ page }) => {
+  const errors = await open(page);
+  await page.goto("/discover");
+  const card = page.locator("#setupCard");
+  await expect(card).toBeVisible();
+  await expect(card.locator("h2")).toHaveText("Erste Schritte");
+  await expect(card.locator(".setup-step.done", { hasText: "Ordner für Eingang und Bibliothek" })).toBeVisible();
+  await expect(card.locator(".setup-step.done", { hasText: "Das erste Hörbuch ablegen" })).toBeVisible();   // "Altes Buch" is there
+  const media = card.locator(".setup-step", { hasText: "Audiobookshelf oder Plex verbinden" });
+  await expect(media).not.toHaveClass(/done/);
+  await expect(card.locator(".setup-step", { hasText: "Familie einladen" })).toContainText("optional");
+  await media.getByRole("link", { name: "Verbinden" }).click();
+  await expect(page).toHaveURL(/\/settings\/services$/);
+  await page.goto("/discover");
+  await card.getByRole("button", { name: "Ausblenden" }).click();
+  await expect(card).toBeHidden();
+  await page.reload();
+  await expect(page.locator("#discoverSections")).toBeVisible();
+  await expect(card).toBeHidden();                                                          // kept per account
+  await page.goto("/settings/health");
+  await page.locator("#setupShow").click();
+  await expect(page.locator("#setupShow")).toBeHidden();
+  await page.goto("/discover");
+  await expect(card).toBeVisible();
+  expect(errors).toEqual([]);
+});
+
 test("Oberfläche auf Englisch und zurück", async ({ page }) => {
   const errors = await open(page);
   const ntfy = { url: "https://ntfy.example", topic: "hoerwerk-e2e", events: {} };
@@ -1232,7 +1259,8 @@ test("Detailspalte: ein Wechsel auf eine andere Seite schließt sie, am Mac blei
   await page.mouse.wheel(0, 2000);
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(300);
   for (const sel of ["#bookDetail", ".topbar"]) {
-    expect(await page.locator(sel).evaluate((e) => e.getBoundingClientRect().top), sel).toBe(0);      // still at the top of the window
+    // still at the top of the window (less than a pixel off: the page height need not be a whole number of pixels)
+    expect(Math.abs(await page.locator(sel).evaluate((e) => e.getBoundingClientRect().top)), sel).toBeLessThan(1);
   }
   await page.locator("nav.tabs").getByRole("link", { name: "Suchen" }).click();
   await expect(col).toBeHidden();

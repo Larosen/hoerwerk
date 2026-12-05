@@ -1471,3 +1471,22 @@ table.users input.quota { width: 56px; }
 .enrich-current { display: block; margin-top: 2px; }
 .abs-orphan { align-items: flex-start; padding: 6px 0; }
 .abs-orphan .sub { display: block; overflow-wrap: anywhere; }
+
+/* "Erste Schritte": the admin's checklist on the start page until the setup is done */
+.setup-card { margin: 0 0 16px; padding: 16px 18px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--panel); box-shadow: var(--shadow); }
+.setup-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.setup-head h2 { margin: 0 0 2px; font-family: var(--serif); font-size: 18px; }
+.setup-bar { height: 6px; margin: 12px 0 6px; border-radius: 3px; background: var(--panel-2); overflow: hidden; }
+.setup-bar span { display: block; height: 100%; background: var(--accent); border-radius: 3px; transition: width .3s ease; }
+.setup-steps { list-style: none; margin: 0; padding: 0; }
+.setup-step { display: grid; grid-template-columns: 26px 1fr auto; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--border); }
+.setup-step:first-child { border-top: 0; }
+.setup-mark { width: 22px; height: 22px; border-radius: 50%; border: 1.5px solid var(--border-strong); display: grid; place-items: center; }
+.setup-step.done .setup-mark { background: var(--accent); border-color: var(--accent); color: var(--accent-text, #fff); }
+.setup-step.done .setup-mark .ico { width: 15px; height: 15px; }
+.setup-step.done .setup-text b { color: var(--muted); font-weight: 600; }
+.setup-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+@media (max-width: 560px) {
+  .setup-step { grid-template-columns: 26px 1fr; }
+  .setup-step > .btn { grid-column: 2; justify-self: start; }
+}

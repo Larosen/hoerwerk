@@ -218,6 +218,44 @@ pub async fn health(_: Arc<App>, req: Req, _: Params) -> Reply {
     }
 }
 
+/// "Erste Schritte" for admins: which steps of the setup are done. The page names, explains and links each step;
+/// the optional ones (downloads, family) never keep the list open.
+pub async fn setup_steps(app: Arc<App>, req: Req, _: Params) -> Reply {
+    let folders = [&app.cfg.inbox, &app.cfg.library]
+        .iter()
+        .all(|p| p.is_dir() && writable(p));
+    let configured = |c: &Value| !c["url"].as_str().unwrap_or("").is_empty() && c["token_set"] == true;
+    let media = configured(&app.abs.public_config()) || configured(&app.plex.public_config());
+    let src = app.usenet.public_config();
+    let indexer = src["indexers"]
+        .as_array()
+        .is_some_and(|a| a.iter().any(|i| i["enabled"] != false && i["apikey_set"] == true));
+    let sab = src["sab"]["apikey_set"] == true && src["sab"]["url"].as_str().is_some_and(|u| !u.is_empty());
+    let books = app.library.stats()["books"].as_u64().unwrap_or(0);
+    let users = app.accounts.list(&app.db);
+    let totp = users
+        .iter()
+        .any(|u| u["id"].as_i64() == Some(req.user_id()) && u["totp"] == true);
+    let family = users.len() > 1 || !crate::invites::list(&app.db).is_empty();
+    let hidden = super::api::prefs(&app, req.user_id())
+        .get("setup_hidden")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let steps = [
+        ("folders", folders, false),
+        ("media", media, false),
+        ("first_book", books > 0, false),
+        ("totp", totp, false),
+        ("downloads", indexer && sab, true),
+        ("family", family, true),
+    ];
+    let open = steps.iter().filter(|(_, done, optional)| !done && !optional).count();
+    json_reply(json!({
+        "steps": steps.iter().map(|(id, done, optional)| json!({"id": id, "done": done, "optional": optional})).collect::<Vec<_>>(),
+        "open": open, "books": books, "hidden": hidden,
+    }))
+}
+
 pub async fn diagnostics(app: Arc<App>, req: Req, _: Params) -> Reply {
     let mut checks: Vec<Value> = Vec::new();
     let mut add = |group: &str, status: &str, title: String, detail: String, hint: String, id: &str| {
