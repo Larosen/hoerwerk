@@ -525,7 +525,8 @@ class System(ContractTest):
         self.assertEqual(by["dir-Eingang"]["status"], "ok")
         self.assertEqual(by["ffmpeg"]["status"], "ok")
         for c in d["checks"]:
-            self.assertEqual(sorted(c), ["detail", "group", "hint", "id", "status", "title"])
+            self.assertEqual(sorted(k for k in c if k not in ("link", "link_text", "help")),
+                             ["detail", "group", "hint", "id", "status", "title"])
             self.assertIn(c["status"], ("ok", "warn", "error", "info"))
         self.assertEqual(sorted(d["services"]), ["abs", "indexers", "plex", "sab"])
         self.assertEqual(d["version"], self.admin.get("/api/health")["version"])
@@ -553,6 +554,34 @@ class System(ContractTest):
         self.admin.call("PUT", "/api/auth/prefs", {"setup_hidden": False})
         self.assertFalse(self.admin.get("/api/setup")["hidden"])
         self.assertEqual(self.family().call("GET", "/api/setup", expect=None)[0], 403)
+
+    def test_bin_shows_its_size_and_empties_on_request(self):
+        """_fertig and _ersetzt are the bin: 30 days on a new install, its size in the health check, emptied by hand."""
+        self.assertEqual(self.admin.get("/api/settings")["bin_days"], 30)
+        inbox = self.server.inbox
+        for rel, size in (("_fertig/Anna Autorin - Alt/01.mp3", 1500), ("_ersetzt/Anna Autorin/Alt/Alt.m4b", 2500)):
+            os.makedirs(os.path.dirname(os.path.join(inbox, rel)), exist_ok=True)
+            with open(os.path.join(inbox, rel), "wb") as f:
+                f.write(b"x" * size)
+        b = self.admin.get("/api/bin")
+        self.assertEqual((b["items"], b["bytes"], b["days"]), (2, 4000, 30))
+        self.assertEqual([x["name"] for x in b["bins"]], ["_fertig", "_ersetzt"])
+        check = next(c for c in self.admin.get("/api/diagnostics")["checks"] if c["id"] == "bin")
+        self.assertEqual(check["group"], "storage")
+        self.assertIn("30", check["detail"])
+        self.assertTrue(check["link"].startswith("/settings/library"))
+        fam = self.family()
+        self.assertEqual(fam.call("GET", "/api/bin", expect=None)[0], 403)
+        self.assertEqual(fam.call("POST", "/api/bin/empty", expect=None)[0], 403)
+        self.assertTrue(os.path.isfile(os.path.join(inbox, "_fertig/Anna Autorin - Alt/01.mp3")))
+        out = self.admin.call("POST", "/api/bin/empty")
+        self.assertEqual((out["removed"], out["freed"]), (2, 4000))
+        self.assertEqual(self.admin.get("/api/bin")["items"], 0)
+        self.assertTrue(os.path.isdir(os.path.join(inbox, "_fertig")))   # the folders stay, only their content goes
+        self.assertIn("bin_emptied", [e["action"] for e in self.admin.get("/api/audit")["entries"]])
+        self.admin.call("PUT", "/api/settings", {"bin_days": "7"})
+        self.assertEqual(self.admin.get("/api/bin")["days"], 7)
+        self.admin.call("PUT", "/api/settings", {"bin_days": 30})
 
     def test_discover_refuses_odd_requests(self):
         """Entdecken: only its three sections, only store genres (digits) – nothing is looked up for the rest."""
@@ -874,6 +903,9 @@ class Processing(ContractTest):
         self.assertEqual(done["dest"], os.path.join(self.server.library, "Anna Autorin", "Doppelt", "Doppelt.m4b"))
         moved = os.path.join(self.server.inbox, "_ersetzt", "Anna Autorin", "Doppelt", "Doppelt.m4b")
         self.assertTrue(os.path.isfile(moved), "the old copy is kept in _ersetzt")
+        with open(os.path.join(self.server.inbox, "_ersetzt", ".hoerwerk-bin.json"), encoding="utf-8") as f:
+            noted = json.load(f)["items"]
+        self.assertIn(os.path.join("Anna Autorin", "Doppelt"), noted, "noted with the time it arrived")
 
     def test_duplicate_can_be_discarded(self):
         self.book("Anna Autorin - Einmal", "Einmal")
@@ -884,6 +916,8 @@ class Processing(ContractTest):
         out = self.admin.call("POST", f'/api/audiobooks/{second["id"]}/duplicate', {"action": "discard"})
         self.assertEqual(out["status"], "cancelled")
         self.assertTrue(os.path.isdir(os.path.join(self.server.inbox, "_fertig", "Anna Autorin - Einmal (2)")))
+        with open(os.path.join(self.server.inbox, "_fertig", ".hoerwerk-bin.json"), encoding="utf-8") as f:
+            self.assertIn("Anna Autorin - Einmal (2)", json.load(f)["items"])
         status, _ = self.admin.call("POST", f'/api/audiobooks/{second["id"]}/duplicate', {"action": "wegwerfen"},
                                     expect=None)
         self.assertEqual(status, 400)
@@ -1473,7 +1507,8 @@ class Lifecycle(unittest.TestCase):
             self.assertEqual(again["dest"], dest)
             self.assertFalse(os.path.exists(part), "half copies are removed")
             self.assertFalse(os.path.exists(hidden))
-            archived = [os.path.join(d, f) for d, _, files in os.walk(os.path.join(s.inbox, "_ersetzt")) for f in files]
+            archived = [os.path.join(d, f) for d, _, files in os.walk(os.path.join(s.inbox, "_ersetzt")) for f in files
+                        if not f.startswith(".")]  # without the bin's ledger
             self.assertEqual([os.path.basename(a) for a in archived], ["alt.m4b"], "the old copy is archived, not lost")
             m4bs = [f for _, _, files in os.walk(s.library) for f in files if f.endswith(".m4b")]
             self.assertEqual(m4bs, [os.path.basename(dest)])                     # filed exactly once

@@ -41,6 +41,7 @@ mod stats;
 mod tagger;
 mod text;
 mod totp;
+mod trash;
 mod uploads;
 mod usenet;
 mod web;
@@ -222,7 +223,8 @@ async fn library_rescanner(app: Arc<App>) {
     }
 }
 
-/// Requests: search again when due, follow downloads and imports (every two minutes); the daily database snapshot.
+/// Requests: search again when due, follow downloads and imports (every two minutes); the daily database snapshot
+/// and the daily look through `_fertig` and `_ersetzt`.
 fn request_worker(app: &Arc<App>) {
     std::thread::sleep(Duration::from_secs(60)); // let the library index load first
     let n = app.requests.import_wanted(app);
@@ -241,6 +243,7 @@ fn request_worker(app: &Arc<App>) {
         app.requests.tick(app);
         discover::tick(&(app.clone() as Arc<dyn discover::Env>)); // review list daily, late audiobooks monthly
         app.maintain_db(text::now());
+        app.sweep_bins(text::now());
         std::thread::sleep(Duration::from_secs(120));
     }
 }

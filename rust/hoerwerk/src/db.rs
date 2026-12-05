@@ -47,6 +47,10 @@ impl Db {
             conn: std::sync::Arc::new(Mutex::new(conn)),
         };
         db.migrate()?;
+        if new {
+            // when this install began: defaults that change later can tell a new install from an older one
+            let _ = db.put("installed", &serde_json::json!(crate::text::now()));
+        }
         Ok(db)
     }
 

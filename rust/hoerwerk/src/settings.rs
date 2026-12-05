@@ -154,6 +154,24 @@ impl Settings {
     }
 }
 
+/// Defaults that changed for new installs: an install from before keeps how it behaved. Once, at the start – a
+/// database without "installed" comes from a version before the marker.
+pub fn keep_earlier_behaviour(db: &Db, env: &BTreeMap<String, String>) {
+    if db.get("installed").is_some() {
+        return;
+    }
+    let mut saved = db
+        .get("settings")
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    if !env.contains_key("BIN_DAYS") {
+        saved.entry("bin_days").or_insert(json!(0)); // _fertig and _ersetzt were never emptied
+    }
+    if db.put("settings", &Value::Object(saved)).is_ok() {
+        let _ = db.put("installed", &json!(0));
+    }
+}
+
 /// ``https://host[:port]`` (no path, no trailing slash) or "" – anything else is no usable address.
 pub fn public_url(text: &str) -> String {
     let text = text.trim();
@@ -237,6 +255,28 @@ mod tests {
             s.clean(&serde_json::from_str(r#"{"ab_region":"xx"}"#).unwrap())
                 .is_err()
         );
+    }
+
+    #[test]
+    fn older_installs_keep_their_bins() {
+        let s = Settings::new(&BTreeMap::new());
+        let old = Db::memory(); // no "installed": from before
+        keep_earlier_behaviour(&old, &BTreeMap::new());
+        assert_eq!(s.get(&old)["bin_days"], 0);
+        s.update(&old, serde_json::from_str(r#"{"bin_days":14}"#).unwrap())
+            .unwrap();
+        keep_earlier_behaviour(&old, &BTreeMap::new()); // only once
+        assert_eq!(s.get(&old)["bin_days"], 14);
+
+        let fresh = Db::memory();
+        fresh.put("installed", &json!(1.0)).unwrap();
+        keep_earlier_behaviour(&fresh, &BTreeMap::new());
+        assert_eq!(s.get(&fresh)["bin_days"], 30);
+
+        let env: BTreeMap<String, String> = [("BIN_DAYS".into(), "7".into())].into();
+        let by_env = Db::memory();
+        keep_earlier_behaviour(&by_env, &env);
+        assert_eq!(Settings::new(&env).get(&by_env)["bin_days"], 7);
     }
 
     #[test]

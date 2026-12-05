@@ -53,6 +53,23 @@ pub fn t(text: &str, values: &[(&str, &str)]) -> String {
     out
 }
 
+/// "1,2 GB", "340 MB", "12 kB" (decimal units; the comma in German).
+pub fn human_size(bytes: u64) -> String {
+    let (value, unit) = match bytes {
+        b if b >= 1_000_000_000 => (b as f64 / 1e9, "GB"),
+        b if b >= 1_000_000 => (b as f64 / 1e6, "MB"),
+        b if b >= 1_000 => (b as f64 / 1e3, "kB"),
+        b => return format!("{b} B"),
+    };
+    let n = if value < 10.0 {
+        format!("{value:.1}")
+    } else {
+        format!("{value:.0}")
+    };
+    let n = if language() == "en" { n } else { n.replace('.', ",") };
+    format!("{n} {unit}")
+}
+
 pub fn now() -> f64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -355,6 +372,14 @@ pub fn local_hm(ts: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sizes_for_people() {
+        assert_eq!(human_size(999), "999 B");
+        assert!(["1,2 GB", "1.2 GB"].contains(&human_size(1_234_000_000).as_str()));
+        assert!(human_size(340_200_000).starts_with("340 MB"));
+        assert!(human_size(12_000).ends_with(" kB"));
+    }
 
     #[test]
     fn placeholders_and_dates() {

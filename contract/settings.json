@@ -23,6 +23,7 @@
   "library_autofix_min": 0,
   "ab_duplicates": "ask",
   "ab_library_originals": "archive",
+  "bin_days": 30,
   "library_rescan_hours": 6,
   "ab_settle": 120,
   "narrator_in_artist": false,
@@ -124,6 +125,10 @@
   "AUDIO_QUALITY": {
    "key": "audio_quality",
    "type": "str"
+  },
+  "BIN_DAYS": {
+   "key": "bin_days",
+   "type": "int"
   },
   "CHAPTERS": {
    "key": "ab_chapters",

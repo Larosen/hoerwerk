@@ -17,7 +17,8 @@ This page explains what the program protects against, what was tested and what y
 3. **Mount only the folders you need:** the inbox and the library, never all of `/mnt/user/`.
 4. **In SABnzbd** set *Config → Switches → Unwanted extensions* (`exe, bat, cmd, scr, lnk, js, vbs, ps1, msi, com`)
    to **Abort**. Fake releases are then dropped before they reach the inbox.
-5. Set inbox originals to **delete** (`INBOX_ORIGINALS=delete`) or empty `_fertig` regularly.
+5. Set inbox originals to **delete** (`INBOX_ORIGINALS=delete`) or keep the bin period short (`BIN_DAYS`, default 30 days),
+   so `_fertig` does not keep downloaded files for ever.
 6. Enter the public address under *Settings → General*. From 7.13 on Hörwerk only answers under IP addresses,
    home-network names and this address by itself (protection against DNS rebinding); more names via `ALLOWED_HOSTS`,
    e.g. `ALLOWED_HOSTS=audiobooks.example.com`.

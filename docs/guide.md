@@ -38,8 +38,8 @@
    The library path follows `FOLDER_TEMPLATE`, default `{author}/[{series}/][{series_position:2} - ]{title}` –
    `[ … ]` disappears when empty, `:2` turns volume 3 into `03`. Existing folders are reused even when spelled
    differently (`E. T. A. Hoffmann` = `E.T.A. Hoffmann`, `Doyle, Arthur Conan` = `Arthur Conan Doyle`,
-   `Mueller` = `Müller`). Originals move to `_fertig` (or are deleted); failures go to `_failed` with an
-   explanation and a **Retry** button.
+   `Mueller` = `Müller`). Originals move to `_fertig` (or are deleted) and stay there for 30 days – the period is set
+   under *Inbox & library*; failures go to `_failed` with an explanation and a **Retry** button.
 
 Filed the wrong book? **Correct** takes it back out of the library into the review list.
 

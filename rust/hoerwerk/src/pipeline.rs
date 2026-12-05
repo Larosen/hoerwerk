@@ -2838,13 +2838,9 @@ impl Pipeline {
                 std::fs::remove_file(&path)?;
             }
         } else {
-            let base = if self.inbox.as_os_str().is_empty() {
-                self.work_dir.parent().unwrap_or(Path::new("")).to_path_buf()
-            } else {
-                self.inbox.clone()
-            };
-            let target = filing::free_path(&base.join("_ersetzt").join(&shown));
-            move_path(&path, &target)?;
+            let bin = self.replaced_bin();
+            let target = filing::free_path(&bin.join(&shown));
+            crate::trash::file(&bin, &target, || move_path(&path, &target))?;
         }
         remove_empty_parents(path.parent().unwrap_or(Path::new("")), &root);
         app.library.forget(&shown);
@@ -3711,14 +3707,9 @@ impl Pipeline {
             let _ = std::fs::remove_dir_all(hidden);
             slot.say(&t("Alte Dateien gelöscht: {path}", &[("path", &rel)]));
         } else {
-            let base = if self.inbox.as_os_str().is_empty() {
-                self.work_dir.parent().unwrap_or(Path::new("")).to_path_buf()
-            } else {
-                self.inbox.clone()
-            };
-            let bin = base.join("_ersetzt");
+            let bin = self.replaced_bin();
             let target = filing::free_path(&bin.join(&rel));
-            if move_path(hidden, &target).is_ok() {
+            if crate::trash::file(&bin, &target, || move_path(hidden, &target)).is_ok() {
                 let shown = rel_to(&target.display().to_string(), bin.parent().unwrap_or(Path::new("")));
                 slot.say(&t("Alte Fassung verschoben nach {path}", &[("path", &shown)]));
             }
@@ -4010,6 +4001,21 @@ impl Pipeline {
         }
     }
 
+    /// Where originals from the inbox go once converted.
+    pub fn done_bin(&self) -> PathBuf {
+        self.inbox.join("_fertig")
+    }
+
+    /// Where old versions from the library go when replaced or deleted.
+    pub fn replaced_bin(&self) -> PathBuf {
+        let base = if self.inbox.as_os_str().is_empty() {
+            self.work_dir.parent().unwrap_or(Path::new("")).to_path_buf()
+        } else {
+            self.inbox.clone()
+        };
+        base.join("_ersetzt")
+    }
+
     /// An inbox entry is done with: to `_fertig` (default) or deleted.
     fn dispose_path(&self, path: &Path, s_: &Map<String, Value>) {
         if !path.exists() {
@@ -4022,13 +4028,9 @@ impl Pipeline {
                 std::fs::remove_file(path)
             };
         } else {
-            let target = filing::free_path(
-                &self
-                    .inbox
-                    .join("_fertig")
-                    .join(rel_to(&path.display().to_string(), &self.inbox)),
-            );
-            let _ = move_path(path, &target);
+            let bin = self.done_bin();
+            let target = filing::free_path(&bin.join(rel_to(&path.display().to_string(), &self.inbox)));
+            let _ = crate::trash::file(&bin, &target, || move_path(path, &target));
         }
         remove_empty_parents(path.parent().unwrap_or(Path::new("")), &self.inbox);
     }

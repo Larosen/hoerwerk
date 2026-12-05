@@ -119,7 +119,9 @@ library share). Every version is its own image – `ghcr.io/larosen/hoerwerk:1.0
 version (it still gets the weekly security rebuild); what changed is in the [changelog](../CHANGELOG.md). To go back, set
 the older tag and start the container again; if the database was changed by the newer version, put a backup copy from
 before the update in place. Books that Hörwerk replaced are not deleted but moved to `_ersetzt` in the inbox – move the
-folder back into the library to restore one.
+folder back into the library to restore one. `_fertig` and `_ersetzt` are the bin: what lands there is deleted after
+`BIN_DAYS` days (new installs: 30; older installs keep everything until a period is set). The days count from
+the moment Hörwerk first sees an entry there, not from the file date.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -144,6 +146,7 @@ folder back into the library to restore one.
 | `DUPLICATES` | `ask` | Book already in the library: `ask`, `skip`, `keep` |
 | `LIBRARY_RESCAN_HOURS` | `6` | How often the library is rescanned |
 | `LIBRARY_ORIGINALS` | `archive` | Old single files after “To M4B”: `archive` (to `_ersetzt`) or `delete` |
+| `BIN_DAYS` | `30` | Days until what lies in `_fertig` and `_ersetzt` is deleted; `0`: never (installs from before keep `0`) |
 | `NARRATOR_IN_ARTIST` | `false` | Narrator also in the artist tag |
 | `KEEP_SERIES_IN_TITLE` | `true` | Keep “…, Band 3” in the title |
 | `WRITE_DESC` / `WRITE_READER` | `false` | Write `desc.txt`, `reader.txt` (only needed without `metadata.json`) |

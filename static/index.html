@@ -346,6 +346,12 @@
           </select>
         </label>
       </div>
+      <div class="bin-box" id="binBox">
+        <label class="inline-setting">Papierkorb nach <input name="bin_days" type="number" min="0" max="3650" step="1" aria-label="Tage, bis Einträge im Papierkorb gelöscht werden"> Tagen leeren <small>0 = nie</small></label>
+        <div class="row gap wrap"><span class="muted small" id="binInfo"></span>
+          <button type="button" id="binEmptyBtn" class="btn small" hidden>Jetzt leeren</button></div>
+        <p class="muted small">Der Papierkorb sind die Ordner _fertig und _ersetzt im Eingang: Dort landen die Originale und alte Fassungen, damit nichts sofort verloren ist.</p>
+      </div>
       <label>Ordner in der Bibliothek <small>{author} {series} {series_position:2} {title} {year} {narrator} {asin} – [ … ] entfällt, wenn leer</small>
         <input name="ab_folder_template" type="text" spellcheck="false">
       </label>

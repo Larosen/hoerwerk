@@ -29,6 +29,10 @@ fn explain(checks: &mut [Value], sandbox: &Value, blocked: usize) {
                 c["link_text"] = json!(t("Gesperrte Adressen ansehen und freigeben", &[]));
             }
             Some("sandbox") if c["status"] == "warn" => c["help"] = sandbox_help(sandbox),
+            Some("bin") => {
+                c["link"] = json!("/settings/library#binBox");
+                c["link_text"] = json!(t("Papierkorb ansehen", &[]));
+            }
             _ => {}
         }
     }
@@ -216,6 +220,63 @@ pub async fn health(_: Arc<App>, req: Req, _: Params) -> Reply {
     } else {
         json_reply(json!({"ok": true}))
     }
+}
+
+/// What lies in `_fertig` and `_ersetzt` and how long it stays. Blocking (walks the folders).
+fn bin_state(app: &App) -> Value {
+    let bins: Vec<Value> = [app.pipeline.done_bin(), app.pipeline.replaced_bin()]
+        .iter()
+        .map(|p| {
+            let (items, bytes) = crate::trash::usage(p);
+            let name = p
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            json!({"name": name, "items": items, "bytes": bytes})
+        })
+        .collect();
+    let bytes: u64 = bins.iter().filter_map(|b| b["bytes"].as_u64()).sum();
+    let items: u64 = bins.iter().filter_map(|b| b["items"].as_u64()).sum();
+    json!({"bins": bins, "items": items, "bytes": bytes, "size": crate::text::human_size(bytes), "days": app.bin_days()})
+}
+
+pub async fn bins(app: Arc<App>, _: Req, _: Params) -> Reply {
+    let a = app.clone();
+    let state = tokio::task::spawn_blocking(move || bin_state(&a))
+        .await
+        .unwrap_or_else(|_| json!({}));
+    json_reply(state)
+}
+
+/// "Papierkorb leeren": everything in `_fertig` and `_ersetzt` goes now.
+pub async fn empty_bins(app: Arc<App>, req: Req, _: Params) -> Reply {
+    let a = app.clone();
+    let out = tokio::task::spawn_blocking(move || {
+        let mut out = crate::trash::Swept::default();
+        for bin in [a.pipeline.done_bin(), a.pipeline.replaced_bin()] {
+            let x = crate::trash::empty(&bin);
+            out.removed += x.removed;
+            out.freed += x.freed;
+        }
+        out
+    })
+    .await
+    .unwrap_or_default();
+    let size = crate::text::human_size(out.freed);
+    app.audit(
+        &req.user_name(),
+        &req.ip,
+        "bin_emptied",
+        &format!("{} · {size}", out.removed),
+    );
+    text::info(
+        "Papierkorb",
+        &t(
+            "Papierkorb geleert: {n} Einträge, {size} frei",
+            &[("n", &out.removed.to_string()), ("size", &size)],
+        ),
+    );
+    json_reply(json!({"removed": out.removed, "freed": out.freed, "size": size}))
 }
 
 /// "Erste Schritte" for admins: which steps of the setup are done. The page names, explains and links each step;
@@ -605,6 +666,38 @@ pub async fn diagnostics(app: Arc<App>, req: Req, _: Params) -> Reply {
     ] {
         checks.push(dir_check(&name, &path));
     }
+    let a = app.clone();
+    let bin = tokio::task::spawn_blocking(move || bin_state(&a))
+        .await
+        .unwrap_or_else(|_| json!({}));
+    let (bin_bytes, days) = (bin["bytes"].as_u64().unwrap_or(0), bin["days"].as_i64().unwrap_or(0));
+    let size = bin["size"].as_str().unwrap_or("").to_string();
+    checks.push(check(
+        "storage",
+        if days == 0 && bin_bytes >= 20_000_000_000 {
+            "warn"
+        } else {
+            "info"
+        },
+        if bin_bytes == 0 {
+            t("Papierkorb (_fertig, _ersetzt) ist leer", &[])
+        } else {
+            t("Papierkorb (_fertig, _ersetzt): {size}", &[("size", &size)])
+        },
+        if days > 0 {
+            t(
+                "Was dort liegt, wird nach {days} Tagen gelöscht.",
+                &[("days", &days.to_string())],
+            )
+        } else {
+            t(
+                "Wird nie geleert – unter Eingang & Bibliothek lässt sich eine Frist einstellen.",
+                &[],
+            )
+        },
+        String::new(),
+        "bin",
+    ));
     let mut add = |group: &str, status: &str, title: String, detail: String, hint: String, id: &str| {
         checks.push(check(group, status, title, detail, hint, id))
     };

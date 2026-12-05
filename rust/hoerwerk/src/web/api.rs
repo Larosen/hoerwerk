@@ -166,6 +166,8 @@ fn handler_for(method: &str, path: &str) -> Handler {
         ("DELETE", "/api/listening/people/{id}") => h!(super::listening::split),
         ("GET", "/api/diagnostics") => h!(super::system::diagnostics),
         ("GET", "/api/setup") => h!(super::system::setup_steps),
+        ("GET", "/api/bin") => h!(super::system::bins),
+        ("POST", "/api/bin/empty") => h!(super::system::empty_bins),
         ("GET", "/api/discover") => h!(super::discover::suggestions),
         ("GET", "/api/discover/genres") => h!(super::discover::genres),
         ("POST", "/api/discover/refresh") => h!(super::discover::refresh),
