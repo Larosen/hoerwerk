@@ -582,6 +582,19 @@ class System(ContractTest):
         self.admin.call("PUT", "/api/settings", {"bin_days": "7"})
         self.assertEqual(self.admin.get("/api/bin")["days"], 7)
         self.admin.call("PUT", "/api/settings", {"bin_days": 30})
+        # a NAS share with its own recycle bin (Synology): old files go there, no second bin
+        self.assertEqual(self.admin.get("/api/bin")["nas"], [])
+        os.makedirs(os.path.join(inbox, "#recycle"))
+        try:
+            self.assertEqual(self.admin.get("/api/bin")["nas"], [os.path.join(inbox, "#recycle")])
+            ids = {c["id"] for c in self.admin.get("/api/diagnostics")["checks"]}
+            self.assertIn("nas-bin", ids)
+            self.assertNotIn("bin", ids)                                    # ours is empty: not shown
+            self.admin.call("PUT", "/api/settings", {"bin_nas": False})
+            self.assertEqual(self.admin.get("/api/bin")["nas"], [])
+        finally:
+            self.admin.call("PUT", "/api/settings", {"bin_nas": True})
+            os.rmdir(os.path.join(inbox, "#recycle"))
 
     def test_discover_refuses_odd_requests(self):
         """Entdecken: only its three sections, only store genres (digits) – nothing is looked up for the rest."""

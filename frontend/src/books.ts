@@ -1431,7 +1431,7 @@ async function ignoreInInbox(j: AudiobookJob): Promise<void> {
 
 let pathTimer: number | undefined;
 /** Settings page "Eingang & Bibliothek": the docker paths and a preview of the folder template. */
-interface BinState { items: number; bytes: number; size: string; days: number }
+interface BinState { items: number; bytes: number; size: string; days: number; nas: string[] }
 
 /** The bin (_fertig, _ersetzt): how much lies there, and a way to empty it now. */
 async function loadBin(): Promise<void> {
@@ -1439,6 +1439,9 @@ async function loadBin(): Promise<void> {
     const b = await api<BinState>("GET", "/api/bin");
     $("#binInfo").textContent = b.items ? t("Im Papierkorb: {size} in {n} Einträgen", { size: b.size, n: b.items }) : t("Der Papierkorb ist leer.");
     $("#binEmptyBtn").hidden = !b.items;
+    const nas = $("#binNas");
+    nas.hidden = !b.nas.length;
+    nas.textContent = b.nas.length ? t("Gefunden: {path} – alte Dateien kommen dorthin, das NAS leert ihn nach seinen eigenen Regeln.", { path: b.nas.join(", ") }) : "";
   } catch { $("#binInfo").textContent = ""; }
 }
 

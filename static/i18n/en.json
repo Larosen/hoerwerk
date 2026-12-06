@@ -1957,5 +1957,11 @@
  "Tagen leeren": "days",
  "Was dort liegt, wird nach {days} Tagen gelöscht.": "What lies there is deleted after {days} days.",
  "Wird nie geleert – unter Eingang & Bibliothek lässt sich eine Frist einstellen.": "Never emptied – a period can be set under Inbox & library.",
- "{n} alte Einträge aus _fertig und _ersetzt gelöscht ({size} frei)": "{n} old entries deleted from _fertig and _ersetzt ({size} freed)"
+ "{n} alte Einträge aus _fertig und _ersetzt gelöscht ({size} frei)": "{n} old entries deleted from _fertig and _ersetzt ({size} freed)",
+ "Alte Dateien kommen in den Papierkorb des NAS: {path}": "Old files go to the NAS's recycle bin: {path}",
+ "Das NAS leert ihn nach seinen eigenen Regeln – kein zweiter Papierkorb, keine doppelten Daten.": "The NAS empties it by its own rules – no second bin, no duplicate data.",
+ "Den Papierkorb des NAS benutzen, wenn die Freigabe einen hat (Synology, QNAP, Unraid, TrueNAS) – dann gibt es keinen zweiten": "Use the NAS's recycle bin when the share has one (Synology, QNAP, Unraid, TrueNAS) – then there is no second one",
+ "Gefunden: {path} – alte Dateien kommen dorthin, das NAS leert ihn nach seinen eigenen Regeln.": "Found: {path} – old files go there, the NAS empties it by its own rules.",
+ "Automatisch · OLED": "Automatic · OLED",
+ "Tagsüber hell, abends echtes Schwarz": "Light by day, true black at night"
 }

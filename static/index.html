@@ -351,6 +351,8 @@
         <div class="row gap wrap"><span class="muted small" id="binInfo"></span>
           <button type="button" id="binEmptyBtn" class="btn small" hidden>Jetzt leeren</button></div>
         <p class="muted small">Der Papierkorb sind die Ordner _fertig und _ersetzt im Eingang: Dort landen die Originale und alte Fassungen, damit nichts sofort verloren ist.</p>
+        <label class="check"><input type="checkbox" name="bin_nas"> Den Papierkorb des NAS benutzen, wenn die Freigabe einen hat (Synology, QNAP, Unraid, TrueNAS) – dann gibt es keinen zweiten</label>
+        <p class="muted small" id="binNas" hidden></p>
       </div>
       <label>Ordner in der Bibliothek <small>{author} {series} {series_position:2} {title} {year} {narrator} {asin} – [ … ] entfällt, wenn leer</small>
         <input name="ab_folder_template" type="text" spellcheck="false">

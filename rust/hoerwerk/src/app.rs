@@ -361,6 +361,14 @@ impl App {
         }
     }
 
+    /// Settings the workers read without the database: after the start and after every change.
+    pub fn apply_settings(&self) {
+        let use_nas = self.settings().get("bin_nas").and_then(Value::as_bool).unwrap_or(true);
+        self.pipeline
+            .nas_bin
+            .store(use_nas, std::sync::atomic::Ordering::SeqCst);
+    }
+
     /// How many days `_fertig` and `_ersetzt` keep what lands there (0: for ever).
     pub fn bin_days(&self) -> i64 {
         self.settings()

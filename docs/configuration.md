@@ -121,7 +121,10 @@ the older tag and start the container again; if the database was changed by the 
 before the update in place. Books that Hörwerk replaced are not deleted but moved to `_ersetzt` in the inbox – move the
 folder back into the library to restore one. `_fertig` and `_ersetzt` are the bin: what lands there is deleted after
 `BIN_DAYS` days (new installs: 30; older installs keep everything until a period is set). The days count from
-the moment Hörwerk first sees an entry there, not from the file date.
+the moment Hörwerk first sees an entry there, not from the file date. A NAS share with its own recycle bin (Synology,
+QNAP, Unraid, TrueNAS) needs no second one: Hörwerk finds it and moves old files into it, below the same path – a
+delete from inside a container would otherwise bypass that bin. Mount the share itself (not only a subfolder) so
+Hörwerk can see it.
 
 | Variable | Default | Meaning |
 |---|---|---|
@@ -147,6 +150,7 @@ the moment Hörwerk first sees an entry there, not from the file date.
 | `LIBRARY_RESCAN_HOURS` | `6` | How often the library is rescanned |
 | `LIBRARY_ORIGINALS` | `archive` | Old single files after “To M4B”: `archive` (to `_ersetzt`) or `delete` |
 | `BIN_DAYS` | `30` | Days until what lies in `_fertig` and `_ersetzt` is deleted; `0`: never (installs from before keep `0`) |
+| `BIN_USE_NAS` | `true` | When the share has its own recycle bin (Synology `#recycle`, QNAP `@Recycle`, Unraid `.Recycle.Bin`, TrueNAS `.recycle`), old files go there instead of `_fertig`/`_ersetzt` – the NAS empties it by its own rules |
 | `NARRATOR_IN_ARTIST` | `false` | Narrator also in the artist tag |
 | `KEEP_SERIES_IN_TITLE` | `true` | Keep “…, Band 3” in the title |
 | `WRITE_DESC` / `WRITE_READER` | `false` | Write `desc.txt`, `reader.txt` (only needed without `metadata.json`) |

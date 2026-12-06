@@ -497,6 +497,8 @@ pub struct Pipeline {
     pub inbox: PathBuf,
     pub library: PathBuf,
     pub work_dir: PathBuf,
+    /// put away into the NAS's own recycle bin when the share has one (setting "bin_nas")
+    pub nas_bin: AtomicBool,
 }
 
 fn real(p: &Path) -> PathBuf {
@@ -504,7 +506,7 @@ fn real(p: &Path) -> PathBuf {
 }
 
 fn visible(name: &str) -> bool {
-    !(name.starts_with('.') || name.starts_with('_') || name.starts_with("@eaDir") || name.starts_with("#recycle"))
+    !(name.starts_with('_') || crate::trash::system_folder(name))
 }
 
 fn settle_secs(s: &Map<String, Value>) -> i64 {
@@ -896,6 +898,7 @@ impl Pipeline {
                 real(library)
             },
             work_dir: work_dir.to_path_buf(),
+            nas_bin: AtomicBool::new(true),
         }
     }
 
@@ -2861,9 +2864,7 @@ impl Pipeline {
                 std::fs::remove_file(&path)?;
             }
         } else {
-            let bin = self.replaced_bin();
-            let target = filing::free_path(&bin.join(&shown));
-            crate::trash::file(&bin, &target, || move_path(&path, &target))?;
+            self.put_away(&path, &path, &self.replaced_bin(), &shown)?;
         }
         remove_empty_parents(path.parent().unwrap_or(Path::new("")), &root);
         app.library.forget(&shown);
@@ -3729,13 +3730,11 @@ impl Pipeline {
         if mode == "delete" {
             let _ = std::fs::remove_dir_all(hidden);
             slot.say(&t("Alte Dateien gelöscht: {path}", &[("path", &rel)]));
-        } else {
-            let bin = self.replaced_bin();
-            let target = filing::free_path(&bin.join(&rel));
-            if crate::trash::file(&bin, &target, || move_path(hidden, &target)).is_ok() {
-                let shown = rel_to(&target.display().to_string(), bin.parent().unwrap_or(Path::new("")));
-                slot.say(&t("Alte Fassung verschoben nach {path}", &[("path", &shown)]));
-            }
+        } else if let Ok(target) = self.put_away(hidden, old, &self.replaced_bin(), &rel) {
+            slot.say(&t(
+                "Alte Fassung verschoben nach {path}",
+                &[("path", &target.display().to_string())],
+            ));
         }
         remove_empty_parents(old.parent().unwrap_or(Path::new("")), &self.library);
     }
@@ -4024,6 +4023,37 @@ impl Pipeline {
         }
     }
 
+    /// Put away what is done with (`item`, which stood at `original`): into the NAS's own recycle bin when the share
+    /// has one – same disk, so only a rename, kept below the share's path, emptied by the NAS – else into our bin
+    /// `own` as `rel`, noted for the period. Returns where it went.
+    fn put_away(&self, item: &Path, original: &Path, own: &Path, rel: &str) -> std::io::Result<PathBuf> {
+        if self.nas_bin.load(Ordering::SeqCst)
+            && let Some((bin, share)) = original.parent().and_then(crate::trash::nas_bin)
+            && let Ok(below) = original.strip_prefix(&share)
+        {
+            let target = filing::free_path(&bin.join(below));
+            move_path(item, &target)?;
+            return Ok(target);
+        }
+        let target = filing::free_path(&own.join(rel));
+        crate::trash::file(own, &target, || move_path(item, &target))?;
+        Ok(target)
+    }
+
+    /// The NAS recycle bin things are put away into instead of `_fertig`/`_ersetzt` – None: our own bins.
+    pub fn nas_bins(&self) -> Vec<PathBuf> {
+        if !self.nas_bin.load(Ordering::SeqCst) {
+            return Vec::new();
+        }
+        let mut out: Vec<PathBuf> = [&self.inbox, &self.library]
+            .iter()
+            .filter(|p| !p.as_os_str().is_empty())
+            .filter_map(|p| crate::trash::nas_bin(p).map(|(b, _)| b))
+            .collect();
+        out.dedup();
+        out
+    }
+
     /// Where originals from the inbox go once converted.
     pub fn done_bin(&self) -> PathBuf {
         self.inbox.join("_fertig")
@@ -4051,9 +4081,8 @@ impl Pipeline {
                 std::fs::remove_file(path)
             };
         } else {
-            let bin = self.done_bin();
-            let target = filing::free_path(&bin.join(rel_to(&path.display().to_string(), &self.inbox)));
-            let _ = crate::trash::file(&bin, &target, || move_path(path, &target));
+            let rel = rel_to(&path.display().to_string(), &self.inbox);
+            let _ = self.put_away(path, path, &self.done_bin(), &rel);
         }
         remove_empty_parents(path.parent().unwrap_or(Path::new("")), &self.inbox);
     }
@@ -4203,6 +4232,33 @@ mod tests {
         assert!(move_path(&disk.join("gibt es nicht"), &ram.join("x")).is_err());
         std::fs::remove_dir_all(&disk).unwrap();
         std::fs::remove_dir_all(&ram).unwrap();
+    }
+
+    #[test]
+    fn puts_away_into_the_bin_of_the_nas() {
+        let root = std::env::temp_dir().join(format!("hw-putaway-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (inbox, library) = (root.join("inbox"), root.join("library"));
+        std::fs::create_dir_all(library.join("Autor/Buch")).unwrap();
+        std::fs::create_dir_all(&inbox).unwrap();
+        std::fs::write(library.join("Autor/Buch/Buch.m4b"), b"alt").unwrap();
+        let p = Pipeline::new(&inbox, &library, &root.join("work"));
+        // no bin on the share: ours, noted for the period
+        let old = p.library.join("Autor/Buch");
+        let went = p.put_away(&old, &old, &p.replaced_bin(), "Autor/Buch").unwrap();
+        assert_eq!(went, p.replaced_bin().join("Autor/Buch"));
+        // the share has a recycle bin (a Synology mounted whole): the old copy goes there, below the same path
+        std::fs::create_dir_all(library.join("Autor/Buch")).unwrap();
+        std::fs::write(library.join("Autor/Buch/Buch.m4b"), b"alt 2").unwrap();
+        std::fs::create_dir_all(library.join("#recycle")).unwrap();
+        assert_eq!(p.nas_bins(), [p.library.join("#recycle")]);
+        let went = p.put_away(&old, &old, &p.replaced_bin(), "Autor/Buch").unwrap();
+        assert_eq!(went, p.library.join("#recycle/Autor/Buch"));
+        assert_eq!(std::fs::read(went.join("Buch.m4b")).unwrap(), b"alt 2");
+        // switched off: our bin again
+        p.nas_bin.store(false, Ordering::SeqCst);
+        assert!(p.nas_bins().is_empty());
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

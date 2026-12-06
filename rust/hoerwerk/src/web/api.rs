@@ -309,6 +309,7 @@ async fn settings_put(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Re
             if let Some(lang) = s.get("language").and_then(Value::as_str) {
                 text::set_language(lang);
             }
+            app.apply_settings();
             json_reply(Value::Object(s))
         }
         Err(e) => error(500, e.to_string()),
@@ -838,7 +839,7 @@ pub fn prefs(app: &App, uid: i64) -> Map<String, Value> {
         .unwrap_or_default()
 }
 
-const THEMES: [&str; 4] = ["auto", "light", "dark", "oled"];
+const THEMES: [&str; 5] = ["auto", "auto-oled", "light", "dark", "oled"];
 
 async fn prefs_get(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
     let p = prefs(&app, req.user_id());

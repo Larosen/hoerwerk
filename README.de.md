@@ -1,6 +1,8 @@
 # Hörwerk
 
-**Vom CD-Rip zum fertigen Hörbuch in Audiobookshelf oder Plex – in einem Durchgang, mit sauberen Metadaten und zuverlässiger Verarbeitung deutscher Umlaute.**
+**Endlich Ordnung bei deinen Hörbüchern.** Du legst einen Ordner mit MP3s oder einen CD-Rip hinein und bekommst ein
+fertiges Hörbuch zurück: mit Kapiteln, Cover, Sprecher und Serie, bereit in Audiobookshelf oder Plex, und jedes
+Hörbuch an seinem Platz.
 
 [![Build](https://github.com/Larosen/hoerwerk/actions/workflows/docker.yml/badge.svg)](https://github.com/Larosen/hoerwerk/actions/workflows/docker.yml)
 [![Release](https://img.shields.io/github/v/release/Larosen/hoerwerk)](CHANGELOG.md)
@@ -10,27 +12,35 @@
 
 ![Der Rundgang: ein CD-Rip wird zu einer M4B, die Bibliothek, eine Anfrage kommt an, Vorschläge mit Details](docs/screenshots/de/tour.gif)
 
-## Warum Hörwerk?
+## Gemacht für zu Hause
 
-CD-Rips in `CD1`/`CD2`-Ordnern, MP3s namens `Track 01`, falsche Cover und fehlende Sprecher: Mit mehreren Werkzeugen
-kostete ein Hörbuch einen Abend, und an Umlauten scheiterte oft etwas. Hörwerk erledigt das alles automatisch – für
-alle, die ihre Hörbücher auf einem NAS oder Server haben.
+In vielen Haushalten steht ein Server oder NAS mit Hörbüchern darauf. Oft herrscht dort Chaos: `CD1`- und
+`CD2`-Ordner, Dateien namens `Track 01`, ein falsches Cover, kein Sprecher, und Umlaute, an denen etwas scheitert. Ein
+einziges Hörbuch von Hand aufzuräumen kann einen ganzen Abend kosten.
 
-## Was es kann
+Hörwerk nimmt dir diese Arbeit ab. Du richtest es einmal ein, und ab dann legst du Hörbücher hinein und sie kommen
+ordentlich wieder heraus. Ein Terminal brauchst du dafür nie. Eine Liste auf der Startseite zeigt, was noch fehlt, und
+jeder Schritt ist einen Fingertipp entfernt.
 
-- **Eingang → Bibliothek.** Ordner ablegen (MP3, M4A, FLAC, `CD1`/`CD2` …) und **eine M4B mit Kapiteln** bekommen,
-  abgelegt als `Autor/Serie/03 - Titel`, mit Cover, Sprecher, Serie und Beschreibung.
-- **Deutsche Titel, zuverlässig gefunden.** Umlaute und Sonderzeichen in jeder Schreibweise (`ä`, `ae`, `a`); auch ISBNs.
-- **Anfragen für die Familie.** Familienkonten suchen und fragen an, du gibst frei, Hörwerk besorgt das Hörbuch und
-  zeigt den Fortschritt. Einem Autor oder Sprecher **folgen**, und jedes neue Hörbuch kommt von selbst.
-- **Eine Suche, die Hörbücher versteht.** Jedes Release wird vor dem Laden geprüft: richtiges Hörbuch, Sprache,
-  ungekürzt und die *richtige Aufnahme*. LibriVox (gemeinfrei) ist eingebaut.
-- **Eine Bibliothek, die sich selbst aufräumt.** Nicht verknüpfte Hörbücher werden im Hintergrund zugeordnet, Doppelte und
-  schlechte Kapitelnamen gefunden, bessere Releases ersetzen alte Fassungen erst nach einer Prüfung. In Audiobookshelf
-  bleiben keine verwaisten Einträge.
-- **Empfehlungen.** *Entdecken* lernt aus dem Hörverlauf jedes Nutzers in Audiobookshelf oder Plex, dazu Kritikertipps.
-- **Hell, Dunkel und OLED, auch als App** auf dem Home-Bildschirm von iPhone und iPad ([Anleitung](docs/iphone-app.md)).
-- **Klein und abgesichert.** Ein Rust-Programm, eigenes schlankes ffmpeg in einer Sandbox, Zweitfaktor, signierte Images.
+## Was du bekommst
+
+- **Ablegen, fertig.** Eine M4B pro Hörbuch, mit Kapiteln, abgelegt als `Autor/Serie/03 - Titel`. Cover, Sprecher,
+  Serie und Beschreibung sind dabei. MP3, M4A, FLAC und CD-Rips funktionieren.
+- **Player, die deine Hörbücher kennen.** Audiobookshelf und Plex bekommen saubere Tags und eine `metadata.json`.
+  Serien stehen in der richtigen Reihenfolge, Sprecher sind genannt, Cover sind scharf. So zeigen die Apps deine
+  Bibliothek wie ein Shop.
+- **Deutsche Titel, zuverlässig gefunden.** `ä`, `ae` oder `a`, mit oder ohne ISBN: Hörwerk findet das richtige Buch.
+- **Die Familie macht mit.** Alle bekommen ein eigenes Konto zum Stöbern und Anfragen. Du gibst eine Anfrage frei,
+  Hörwerk besorgt das Hörbuch, und alle sehen den Fortschritt. Du kannst einem Autor oder Sprecher folgen, dann kommen
+  neue Hörbücher von selbst.
+- **Tipps, die passen.** *Entdecken* lernt aus dem, was jede Person hört, und ergänzt Empfehlungen aus der Kritik.
+- **Nichts geht verloren.** Originale und ersetzte Fassungen kommen erst in einen Papierkorb. Hat dein NAS einen
+  eigenen (Synology, QNAP, Unraid, TrueNAS), benutzt Hörwerk diesen. So zahlst du den Speicherplatz nie doppelt.
+- **Angenehm für die Augen.** Hell, dunkel und echtes Schwarz für OLED-Displays, auf Wunsch automatisch nach Tageszeit.
+  Hörwerk läuft auch als App auf dem Home-Bildschirm von iPhone und iPad ([Anleitung](docs/iphone-app.md)).
+- **Privat und sicher.** Alles läuft auf deiner eigenen Hardware: keine Cloud, kein Konto bei uns, kein Tracking. Die
+  Anmeldung hat einen Zweitfaktor, und ffmpeg läuft in einer eigenen Sandbox. Passwörter sind mit einem Verfahren gespeichert, das
+  auch gegen künftige Quantencomputer als sicher gilt ([Details](SECURITY.md#quantum-computers)).
 
 | Anfragen mit Fortschritt | Entdecken |
 |---|---|
@@ -40,29 +50,35 @@ alle, die ihre Hörbücher auf einem NAS oder Server haben.
 
 <p align="center"><img src="docs/screenshots/de/phone-requests.png" width="260" alt="Anfragen auf dem Handy"> &nbsp; <img src="docs/screenshots/de/phone-discover.png" width="260" alt="Entdecken auf dem Handy im OLED-Schema"></p>
 
-## Schnellstart
+## In fünf Minuten eingerichtet
+
+Du brauchst zwei Ordner: einen **Eingang**, in dem neue Hörbücher ankommen, und deine **Bibliothek**, also den Ordner,
+den Audiobookshelf oder Plex liest.
 
 **Unraid:** *Docker → Add Container*, als Template
-`https://raw.githubusercontent.com/Larosen/hoerwerk/main/unraid/hoerwerk.xml`, Eingang und Bibliothek eintragen,
-`http://<unraid-ip>:8080` öffnen und das Admin-Konto anlegen.
+`https://raw.githubusercontent.com/Larosen/hoerwerk/main/unraid/hoerwerk.xml`, die beiden Ordner auswählen, starten.
 
-**docker compose:**
+**Synology, QNAP, TrueNAS oder jeder Rechner mit Docker:**
 
 ```bash
 curl -O https://raw.githubusercontent.com/Larosen/hoerwerk/main/docker-compose.yml
-# die beiden Ordnerpfade und PUID/PGID (siehe `id`) eintragen, dann:
+# die beiden Ordner und PUID/PGID eintragen (der Befehl `id` zeigt sie), dann:
 docker compose up -d
 ```
 
-Image: `ghcr.io/larosen/hoerwerk:latest` (oder eine feste Version wie `:1.0.19`) – amd64 und arm64, jede Woche für
-Sicherheitsupdates neu gebaut, mit cosign signiert.
+Danach `http://<adresse-deines-servers>:8080` öffnen und dein Konto anlegen. Die Karte *Erste Schritte* auf der
+Startseite führt dich durch den Rest.
+
+**Läuft auf:** NAS und Servern mit Intel/AMD- oder ARM-64-Bit-Prozessor: Unraid, Synology und QNAP mit Container-
+Unterstützung, TrueNAS, Raspberry Pi 4 und 5 (64-Bit-System) sowie Windows oder Mac mit Docker Desktop. Image:
+`ghcr.io/larosen/hoerwerk:latest` oder eine feste Version wie `:1.0.19`. Es wird jede Woche mit Sicherheitsupdates
+neu gebaut und mit cosign signiert.
 
 ## Was es nicht ist
 
-- **Kein Player.** Hörwerk füllt die Bibliothek; gehört wird mit Audiobookshelf, Plex oder jeder App, die M4B spielt.
+- **Kein Player.** Hörwerk füllt die Bibliothek. Gehört wird mit Audiobookshelf, Plex oder jeder App, die M4B spielt.
 - **Keine Quelle für Hörbücher.** Es arbeitet mit *deinen* Dateien, *deinem* SABnzbd und *deinen* Indexern. Die einzige
-  eingebaute Quelle ist LibriVox. Es entfernt keinen Kopierschutz.
-- **Auf amd64-Hardware erprobt.** arm64 (Raspberry Pi, NAS mit Apple-Chip) nutzt dasselbe Tag und wird in der CI geprüft.
+  eingebaute Quelle ist LibriVox, und die ist gemeinfrei. Es entfernt keinen Kopierschutz.
 
 ## Dokumentation
 
@@ -70,7 +86,7 @@ Sicherheitsupdates neu gebaut, mit cosign signiert.
 |---|---|
 | [Hörbücher](docs/guide.md) | Eingang, Hochladen, Zuordnung, Doppelte, Kapitel, Fassungen, Audiobookshelf und Plex |
 | [Downloads, Entdecken, Anfragen](docs/downloads.md) | SABnzbd und Indexer, LibriVox, Vorschläge, Anfragen der Familie |
-| [Konfiguration](docs/configuration.md) | Konten, Zugriff von außen, Benachrichtigungen, Variablen, Backup |
+| [Konfiguration](docs/configuration.md) | Konten, Zugriff von außen, Benachrichtigungen, Papierkorb, Variablen, Backup |
 | [Hörwerk als App](docs/iphone-app.md) | auf den Home-Bildschirm von iPhone und iPad legen, Schritt für Schritt |
 | [Sicherheit](SECURITY.md) | wovor Hörwerk schützt und wie das getestet wird |
 | [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md) · [Entwicklung](docs/development.md) | |
@@ -78,6 +94,16 @@ Sicherheitsupdates neu gebaut, mit cosign signiert.
 > Hörwerk verwaltet Audiodateien, die du nutzen darfst – eigene Käufe, eigene Aufnahmen oder gemeinfreie Werke.
 > Es enthält keine Medien und steht in keiner Verbindung zu Audible, Amazon, Apple, LibriVox oder anderen genannten
 > Diensten. Die Hörbücher in den Screenshots sind gemeinfreie Klassiker, ihre Cover nutzen gemeinfreie Kunstwerke ([Nachweise](docs/screenshots/CREDITS.md)).
+
+## Für Menschen, nicht für Maschinen
+
+Hörwerk ist für Privathaushalte gemacht, für Menschen, die ihre Hörbücher lieben und dafür keine Technik-Profis werden
+wollen. Jede Entscheidung darin misst sich an einer Frage: Würde jemand, der noch nie ein Terminal gesehen hat,
+verstehen, was passiert, und Hörwerk seine Hörbücher anvertrauen?
+
+Der Autor erlaubt nicht, diesen Code, seine Texte oder sein Design zum Training von KI-Modellen zu verwenden oder
+wesentliche Teile davon von KI-Systemen für andere Produkte nachbauen zu lassen. Zu Hause nutzen, daraus lernen und
+mitmachen ist ausdrücklich willkommen.
 
 ## Entstehung
 
