@@ -30,6 +30,12 @@ WORKDIR /src/rust
 COPY contract/settings.json contract/routes.json /src/contract/
 COPY rust/ ./
 RUN cargo build --release --locked -p hw-run -p hoerwerk && ./target/release/hw-run --status
+# the licenses of exactly the crates compiled above, with their texts from the downloaded sources
+# (Python only in this build stage, not in the image)
+COPY scripts/third-party-licenses.py /src/scripts/
+RUN apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/* \
+ && python3 /src/scripts/third-party-licenses.py > /src/THIRD-PARTY-LICENSES.md \
+ && grep -q '^| rustls |' /src/THIRD-PARTY-LICENSES.md
 
 # Stage 4: the app – Debian 13 "trixie" (stable, security updates via the weekly rebuild), one Rust program,
 # our ffmpeg and the web UI. No Python, no interpreter at all.
@@ -47,7 +53,9 @@ COPY --from=ffmpeg /opt/ffmpeg/bin/ffmpeg /opt/ffmpeg/bin/ffprobe /usr/local/bin
 COPY --from=rust /src/rust/target/release/hw-run /src/rust/target/release/hoerwerk /usr/local/bin/
 COPY docker/entrypoint.sh /entrypoint.sh
 COPY static/ /app/static/
-COPY LICENSE THIRD-PARTY-LICENSES.md /licenses/
+COPY LICENSE /licenses/
+COPY --from=rust /src/THIRD-PARTY-LICENSES.md /licenses/
+COPY --from=ffmpeg /src/COPYING.LGPLv2.1 /licenses/FFmpeg-COPYING.LGPLv2.1
 COPY --from=web /src/static/*.js /app/static/
 WORKDIR /app
 

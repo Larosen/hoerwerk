@@ -1,6 +1,6 @@
 [package]
 name = "hoerwerk"
-version = "1.2.0"
+version = "1.2.1"
 description = "Hörwerk server – the API of contract/, the database, the web UI"
 edition.workspace = true
 license.workspace = true
@@ -20,7 +20,7 @@ sha1 = "0.11"
 base64 = "0.23"
 hex = "0.4"
 rand = "0.10"
-ring = "0.17"
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }   # ID-token signatures (oidc.rs), the same library rustls uses
 regex-lite = "0.1"
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode"] }
 flate2 = "1"
@@ -30,9 +30,16 @@ futures-util = { version = "0.3", default-features = false, features = ["std"] }
 http-body-util = "0.1"
 bytes = "1"
 unicode-normalization = "0.1"
-ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "_ring", "platform-verifier", "gzip", "json"] }
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "platform-verifier", "gzip", "json"] }
+# the TLS backend of every outgoing connection, handed to ureq explicitly (http.rs): aws-lc-rs for the hybrid
+# post-quantum key exchange X25519MLKEM768, preferred whenever the other side offers it
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12", "logging"] }
 libc = "0.2"
 fancy-regex = "0.21"
 roxmltree = "0.21"
 yaml-rust2 = "0.13"
-hw-tags = { path = "../hw-tags", version = "1.2.0" }
+hw-tags = { path = "../hw-tags", version = "1.2.1" }
+
+[dev-dependencies]
+# the tests read the parts of their RSA test key
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys", "ring-io"] }
