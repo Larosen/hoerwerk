@@ -7,6 +7,15 @@ use serde_json::Value;
 
 pub const USER_AGENT: &str = "Hoerwerk/7";
 
+/// TLS for every outgoing connection: rustls on aws-lc-rs, which offers the hybrid post-quantum key exchange
+/// X25519MLKEM768 first (and still speaks X25519 with servers that do not know it yet). One provider for the
+/// whole process, built once.
+pub fn tls_provider() -> std::sync::Arc<rustls::crypto::CryptoProvider> {
+    static PROVIDER: std::sync::LazyLock<std::sync::Arc<rustls::crypto::CryptoProvider>> =
+        std::sync::LazyLock::new(|| std::sync::Arc::new(rustls::crypto::aws_lc_rs::default_provider()));
+    PROVIDER.clone()
+}
+
 pub struct Resp {
     pub status: u16,
     pub body: Vec<u8>,
@@ -89,6 +98,7 @@ impl<'a> Call<'a> {
     pub fn send(self) -> Result<Resp, String> {
         let tls = ureq::tls::TlsConfig::builder()
             .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+            .unversioned_rustls_crypto_provider(tls_provider())
             .build();
         let config = ureq::Agent::config_builder()
             .timeout_global(Some(self.timeout))
@@ -231,6 +241,21 @@ pub fn valid_url(url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn outgoing_tls_offers_the_post_quantum_key_exchange_first() {
+        let p = tls_provider();
+        let names: Vec<String> = p.kx_groups.iter().map(|g| format!("{:?}", g.name())).collect();
+        assert_eq!(names.first().map(String::as_str), Some("X25519MLKEM768"), "{names:?}");
+        assert!(
+            names.iter().any(|n| n == "X25519"),
+            "classic fallback for older servers: {names:?}"
+        );
+        assert!(
+            std::sync::Arc::ptr_eq(&p, &tls_provider()),
+            "one provider for the whole process"
+        );
+    }
 
     #[test]
     fn public_only_never_connects_to_loopback() {

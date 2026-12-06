@@ -75,7 +75,7 @@ This page explains what the program protects against, what was tested and what y
 | Getting around the quota | Check and insert in one database transaction under a lock – parallel requests can't exceed the limit either. |
 | Family account downloads anything | Users only request books; Hörwerk picks releases by fixed rules. The interactive search (releases by hand) needs its own right, indexer links (containing the API key) never reach the browser. |
 | Stolen password | Optional second factor (TOTP per RFC 6238, standard library): each code works once (no replay), ±30 s clock drift, sign-in ticket 5 minutes / 5 tries, failures count for the IP brake and go to `auth.log`. Can be required for admins. |
-| **Sign-in through a provider** (OpenID Connect: Authelia, Authentik, Keycloak …) – forged or replayed answers, login CSRF, codes stolen on the way | Authorization code with **PKCE S256** (a stolen code is useless without the verifier); `state` is bound to the browser by an `HttpOnly`, `SameSite=Lax` cookie valid for 10 minutes on `/api/auth/sso` only and stored only as a hash on the server; every flow works exactly once. `nonce` in the ID token, **RFC 9207 `iss`** in the answer (required when the provider announces it) against mix-up attacks, the issuer must match the discovery document exactly. The ID token's signature is checked against the provider's keys (RS256/384/512, PS256/384/512, ES256/384, EdDSA via `ring`) – `none`, HS* and tokens with `crit` are refused; then `iss`, `aud`, `azp`, `exp`/`iat`/`nbf` (2 min clock drift), `sub`. Userinfo only counts if its `sub` is the same. Only `https://` to the provider (no `http`, except localhost for tests), no redirects to elsewhere; the client secret stays on the server and is dropped when the issuer moves to another address. Tested against a fake provider (wrong key, wrong `nonce`, wrong audience, expired token, replayed `state`). |
+| **Sign-in through a provider** (OpenID Connect: Authelia, Authentik, Keycloak …) – forged or replayed answers, login CSRF, codes stolen on the way | Authorization code with **PKCE S256** (a stolen code is useless without the verifier); `state` is bound to the browser by an `HttpOnly`, `SameSite=Lax` cookie valid for 10 minutes on `/api/auth/sso` only and stored only as a hash on the server; every flow works exactly once. `nonce` in the ID token, **RFC 9207 `iss`** in the answer (required when the provider announces it) against mix-up attacks, the issuer must match the discovery document exactly. The ID token's signature is checked against the provider's keys (RS256/384/512, PS256/384/512, ES256/384, EdDSA via aws-lc-rs) – `none`, HS* and tokens with `crit` are refused; then `iss`, `aud`, `azp`, `exp`/`iat`/`nbf` (2 min clock drift), `sub`. Userinfo only counts if its `sub` is the same. Only `https://` to the provider (no `http`, except localhost for tests), no redirects to elsewhere; the client secret stays on the server and is dropped when the issuer moves to another address. Tested against a fake provider (wrong key, wrong `nonce`, wrong audience, expired token, replayed `state`). |
 | Taking over an account through a provider | Accounts are tied to issuer + `sub`, never to an e-mail address; matching by user name only if the admin switches it on; an account connected to someone else is never taken over. Only an allowed group gets in if one is set; the admin group is checked at every sign-in, the last admin is never demoted. A Hörwerk second factor is still asked for unless the provider reports one (`amr`). After the sign-in Hörwerk only follows its own paths (no open redirect). Every sign-in and refusal goes to `auth.log`. |
 | Unnoticed changes through an admin login | Admin log in the database: every changing admin action with time, account and IP (approvals, accounts, settings, sources …), visible under *Accounts*. |
 | DNS rebinding / foreign host names | By default only IPs, home-network names, the public address and what a proxy in `TRUSTED_PROXIES` forwards (never learned from Host/X-Forwarded-Host), otherwise 421; `ALLOWED_HOSTS` for more names; besides, every data request needs a login. |
@@ -113,20 +113,21 @@ symmetric keys of sufficient length. For Hörwerk this means:
   X25519MLKEM768 by default – for example Caddy 2.10 or newer, Traefik (and so Pangolin) built with Go 1.24 or
   newer, and nginx with OpenSSL 3.5 or newer. With such a proxy, recorded traffic (passwords at sign-in, session
   cookies) cannot be decrypted later either. Current Safari, Chrome, Firefox and Edge support it.
-- Hörwerk's own outgoing connections (shops, indexers) use classic TLS. They carry no passwords of your family,
-  only API keys that you can replace at any time.
+- **Hörwerk's own outgoing connections** (shops, indexers, Audiobookshelf, the sign-in provider) use rustls on
+  aws-lc-rs and offer X25519MLKEM768 first; servers that do not know it yet get classic X25519. They carry no
+  passwords of your family, only API keys that you can replace at any time.
 
-## Component versions (checked 12 Nov 2026)
+## Component versions (checked 6 Dec 2026)
 
 | Component | Version | Latest | Assessment |
 |---|---|---|---|
-| Rust (builds the server) | 1.97.0 (`rust:1.97-slim-trixie`) | 1.97 | current, not in the finished image |
+| Rust (builds the server) | 1.100.1 (`rust:1.100-slim-trixie`) | 1.100 | current, not in the finished image |
 | Debian | 13 “trixie” (stable) | 13 | current, security updates via weekly rebuild |
-| ffmpeg | 9.0.2 (own minimal build) | 9.0.2 | current, see below |
+| ffmpeg | 9.1 (own minimal build) | 9.1 | current, see below |
 | tini | 0.19.0 (Debian) | 0.19.0 | current |
-| Crates (210, e.g. axum 0.8, tokio 1.54, rustls 0.23, ureq 3.5, rusqlite 0.43 with bundled SQLite) | `rust/Cargo.lock` | – | `cargo deny` clean in every CI run |
+| Crates (217, e.g. axum 0.8, tokio 1.54, rustls 0.23 on aws-lc-rs, ureq 3.6, rusqlite 0.43 with bundled SQLite) | `rust/Cargo.lock` | – | `cargo deny` clean in every CI run |
 | Node.js (UI build only) | 26 LTS | 26 | current, not part of the final image |
-| TypeScript / Playwright | 7.0.2 / 1.65.0 | same | current (development/CI only) |
+| TypeScript / Playwright | 7.0.2 / 1.65.2 | same | current (development/CI only) |
 | GitHub Actions | checkout v7, setup-python v7 (tests only), setup-node v7, docker/* v4/v6/v7 | same | current |
 
 Checked interfaces: Audiobookshelf 2.37 (`metadata.json`, library scan), SABnzbd 5.1 (`addurl`, `queue`, `history`,

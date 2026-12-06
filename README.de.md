@@ -72,7 +72,7 @@ Startseite führt dich durch den Rest.
 
 **Läuft auf:** NAS und Servern mit Intel/AMD- oder ARM-64-Bit-Prozessor: Unraid, Synology und QNAP mit Container-
 Unterstützung, TrueNAS, Raspberry Pi 4 und 5 (64-Bit-System) sowie Windows oder Mac mit Docker Desktop. Image:
-`ghcr.io/larosen/hoerwerk:latest` oder eine feste Version wie `:1.2.0`. Es wird jede Woche mit Sicherheitsupdates
+`ghcr.io/larosen/hoerwerk:latest` oder eine feste Version wie `:1.2.1`. Es wird jede Woche mit Sicherheitsupdates
 neu gebaut und mit cosign signiert.
 
 ## Was es nicht ist

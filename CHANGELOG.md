@@ -3,6 +3,20 @@
 What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`), a GitHub release and an image
 (`ghcr.io/larosen/hoerwerk:1.0.0`); `latest` is always the newest one.
 
+## 1.2.1 – 2026-12-06
+
+- **Post-quantum for outgoing connections too:** Hörwerk's own connections (shops, indexers, Audiobookshelf, Plex,
+  ntfy, the sign-in provider) now use rustls on aws-lc-rs and offer the hybrid key exchange X25519MLKEM768 first,
+  with classic X25519 for servers that do not know it yet. One crypto library for everything: the ID-token check
+  of the sign-in moved from ring to aws-lc-rs as well.
+- **Licenses in the image:** every image builds its list of third-party licenses for exactly the libraries it
+  contains (`/licenses/THIRD-PARTY-LICENSES.md`, on amd64 and arm64 alike), so it can no longer go stale, and
+  FFmpeg's license text (LGPL 2.1) now ships with it as well (`/licenses/FFmpeg-COPYING.LGPLv2.1`). The CI checks
+  that all three are there.
+- **Updates:** ureq 3.6 (its update was stuck because an internal feature Hörwerk used is gone), rustls 0.23.48,
+  http 1.6 and other small crate updates; the component table in `SECURITY.md` is current again (Rust 1.100,
+  FFmpeg 9.1).
+
 ## 1.2.0 – 2026-12-06
 
 - **Sign in through your own provider:** Authelia, Authentik, Keycloak, Pocket ID, Kanidm, Zitadel or any other

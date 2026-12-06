@@ -10,9 +10,9 @@
 //!
 //! The protocol pieces here are pure (no network, no database) – web/sso.rs does the calls and the accounts.
 
+use aws_lc_rs::signature::{self, RsaPublicKeyComponents, UnparsedPublicKey};
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
-use ring::signature::{self, RsaPublicKeyComponents, UnparsedPublicKey};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
@@ -403,8 +403,8 @@ pub fn groups(claims: &Map<String, Value>) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ring::rand::SystemRandom;
-    use ring::signature::{EcdsaKeyPair, Ed25519KeyPair, KeyPair, RsaKeyPair};
+    use aws_lc_rs::rand::SystemRandom;
+    use aws_lc_rs::signature::{EcdsaKeyPair, Ed25519KeyPair, KeyPair, RsaKeyPair};
     use serde_json::json;
 
     // a 2048-bit RSA key made for these tests only (openssl genpkey -algorithm RSA -outform DER: PKCS#1)
@@ -438,14 +438,14 @@ mod tests {
     fn rsa() -> (RsaKeyPair, Value) {
         let der = STANDARD.decode(RSA_DER.trim()).unwrap();
         let key = RsaKeyPair::from_der(&der).unwrap();
-        let p = RsaPublicKeyComponents::<Vec<u8>>::from(key.public());
+        let p = RsaPublicKeyComponents::<Vec<u8>>::from(key.public_key());
         let jwk = json!({"kty": "RSA", "kid": "r1", "use": "sig", "n": b64(&p.n), "e": b64(&p.e)});
         (key, jwk)
     }
 
     fn rs256(key: &RsaKeyPair, body: &Value) -> String {
         sign_with("RS256", "r1", body, |m| {
-            let mut sig = vec![0; key.public().modulus_len()];
+            let mut sig = vec![0; key.public_modulus_len()];
             key.sign(&signature::RSA_PKCS1_SHA256, &SystemRandom::new(), m, &mut sig)
                 .unwrap();
             sig
@@ -459,7 +459,7 @@ mod tests {
         let got = verify_id_token(&rs256(&key, &claims("n1")), &jwks, &want("n1")).unwrap();
         assert_eq!(got["preferred_username"], "anna");
         let ps = sign_with("PS256", "r1", &claims("n1"), |m| {
-            let mut sig = vec![0; key.public().modulus_len()];
+            let mut sig = vec![0; key.public_modulus_len()];
             key.sign(&signature::RSA_PSS_SHA256, &SystemRandom::new(), m, &mut sig)
                 .unwrap();
             sig
@@ -468,7 +468,7 @@ mod tests {
 
         let rng = SystemRandom::new();
         let pkcs8 = EcdsaKeyPair::generate_pkcs8(&signature::ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
-        let ec = EcdsaKeyPair::from_pkcs8(&signature::ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref(), &rng).unwrap();
+        let ec = EcdsaKeyPair::from_pkcs8(&signature::ECDSA_P256_SHA256_FIXED_SIGNING, pkcs8.as_ref()).unwrap();
         let point = ec.public_key().as_ref();
         let ec_jwk = json!({"kty": "EC", "crv": "P-256", "kid": "e1", "x": b64(&point[1..33]), "y": b64(&point[33..])});
         let es = sign_with("ES256", "e1", &claims("n2"), |m| {
