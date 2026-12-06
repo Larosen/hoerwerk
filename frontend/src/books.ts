@@ -1125,6 +1125,8 @@ function updateLibBar(): void {
       icon("chapters"), t("Kapitel")),
     el("button", { type: "button", class: "btn small", title: t("Fehlendes (Jahr, Sprecher, Cover …) ergänzen, wo die Fassung sicher ist"),
       onclick: () => previewEnrich(items()) }, icon("check"), t("Ergänzen")),
+    el("button", { type: "button", class: "btn small", title: t("Die ausgewählten Hörbücher neu erkennen lassen – sie warten danach unter „Zu prüfen“ nacheinander auf deine Wahl"),
+      onclick: () => { void correctSelected(); } }, icon("pencil"), t("Neu zuordnen")),
     el("button", { type: "button", class: "btn small", title: t("Die Bücher sind so richtig (eigene Aufnahmen, Mitschnitte, Bücher ohne Hörbuch im Handel): Hörwerk schlägt dafür nichts mehr vor und lässt sie in Ruhe"),
       onclick: () => { void settleBooks([...books.libPicked], false); } }, icon("check"), t("Passt so")),
     // (nearly) the whole library ticked: no delete button – that is a click nobody means
@@ -1161,6 +1163,32 @@ async function settleBooks(paths: string[], undo: boolean): Promise<void> {
     loadLibraryBooks();
     loadCheck();
   } catch (e) { toast(errMsg(e), true); }
+}
+
+/** Several books back for a correction in one go: each is recognised again and waits under "Zu prüfen". */
+async function correctSelected(): Promise<void> {
+  const paths = [...books.libPicked];
+  if (!paths.length) return;
+  const question = plural(paths.length,
+    t("1 Hörbuch neu zuordnen? Es wird neu erkannt und wartet unter „Zu prüfen“ auf deine Wahl. Die alte Ablage bleibt, bis das korrigierte Hörbuch abgelegt ist."),
+    t("{n} Hörbücher neu zuordnen? Sie werden neu erkannt und warten unter „Zu prüfen“ auf deine Wahl. Die alte Ablage bleibt, bis das korrigierte Hörbuch abgelegt ist.", { n: paths.length }));
+  if (!(await confirmBox(question, t("Korrigieren")))) return;
+  let done = 0;
+  const failed: string[] = [];
+  for (const path of paths) {
+    try {
+      await api("POST", "/api/library/correct", { path });
+      done++;
+      books.libPicked.delete(path);
+    } catch (e) { failed.push(`${path.split("/").pop() || path}: ${errMsg(e)}`); }
+  }
+  toast(plural(done, t("1 Hörbuch wird neu erkannt"), t("{n} Hörbücher werden neu erkannt", { n: done })), failed.length ? true : "info");
+  if (failed.length) toast(failed[0], true);
+  updateLibBar();
+  if (done) {
+    books.filter = "review"; store.set("bookFilter", "review");
+    pollBooks(true);
+  }
 }
 
 /** Delete the ticked books (moved to `_ersetzt` or deleted, as set for replaced originals) – after asking once. */
