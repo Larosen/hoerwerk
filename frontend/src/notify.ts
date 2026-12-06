@@ -21,6 +21,7 @@ const NOTIFY_EVENTS: Record<string, string> = {
   download_failed: t("Download in SABnzbd fehlgeschlagen"),
   abs_error: t("Audiobookshelf: Einlesen fehlgeschlagen"),
   plex_error: t("Plex: Einlesen fehlgeschlagen"),
+  library_duplicates: t("Doppelte Hörbücher in der Bibliothek"),
 };
 
 let notifyLoaded = false;       // saved only after the form showed the stored values (else empty fields would overwrite them)

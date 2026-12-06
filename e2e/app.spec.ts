@@ -334,6 +334,52 @@ test("Bibliothek aufräumen: vier Kacheln mit Zahlen als Filter, Sortierung mit 
   expect(errors).toEqual([]);
 });
 
+test("Bibliothek „Doppelt“: Vorschlag wählt die schwächere Kopie, Aufräumen nimmt doppelte Dateien und Reste aus dem Ordner", async ({ page }) => {
+  const errors = await open(page);
+  const m4b = { path: "A/Buch", title: "Buch", authors: ["A"], series: null, series_position: null, asin: "B0X", format: "m4b", files: 1,
+    copies: [{ path: "Alt/A - Buch", why: "title" }] };
+  const mp3 = { path: "Alt/A - Buch", title: "Buch", authors: ["A"], series: null, series_position: null, asin: null, format: "mp3", files: 3, spare: true,
+    copies: [{ path: "A/Buch", why: "title" }], file_copies: [["Buch (1).mp3", "Buch.mp3"]], leftovers: ["accessTest"] };
+  const urls: string[] = [];
+  await page.route("**/api/library/books?*", (r) => {
+    urls.push(r.request().url());
+    return r.fulfill({ json: { total: 2, books: [m4b, mp3], spares: ["Alt/A - Buch"], cleanup: ["Alt/A - Buch/Buch (1).mp3", "Alt/A - Buch/accessTest"] } });
+  });
+  await page.route("**/api/library/ratings", (r) => r.fulfill({ json: { running: false, done: 0, total: 0, with_asin: 1, rated: 0 } }));
+  await page.route("**/api/library/check", (r) => r.fulfill({ json: { running: false, done: 2, total: 2, checked: 2, books: 2,
+    tiles: [{ key: "chapters", count: 0 }, { key: "details", count: 0 }, { key: "match", count: 1 }, { key: "lowrated", count: 0 }, { key: "duplicates", count: 2 }],
+    autofix: { running: false, done: 0, total: 0, settled: 0 } } }));
+  const deleted: unknown[] = [];
+  await page.route("**/api/library/delete", async (r) => { deleted.push(r.request().postDataJSON()); await r.fulfill({ json: { deleted: 2, failed: [] } }); });
+  await page.goto("/books?issue=duplicates");                 // the page a tapped ntfy message opens
+  // the address opened the tidy-up list right away (and is clean again)
+  await expect.poll(() => urls.at(-1) || "").toContain("issue=duplicates");
+  await expect(page).toHaveURL(/\/books$/);
+  await expect(page.locator("#libTiles .tile.on")).toContainText("Doppelt");
+  const weak = page.locator(".lib-row", { hasText: "Alt/A - Buch" }).filter({ has: page.locator(".lib-path", { hasText: /^Alt\/A - Buch$/ }) });
+  await expect(weak).toContainText("Vorschlag: diese Kopie löschen");
+  await expect(weak).toContainText("Gleiche Datei doppelt: Buch (1).mp3 (bleibt: Buch.mp3)");
+  await expect(weak).toContainText("Reste im Ordner: accessTest");
+  await expect(page.locator(".lib-row", { has: page.locator(".lib-path", { hasText: /^A\/Buch$/ }) })).not.toContainText("Vorschlag");
+  // the suggestion ticks only the weaker copy – deleting stays a click of its own
+  await page.locator("#libTiles").getByRole("button", { name: "Vorschlag auswählen (1 Kopie)" }).click();
+  await expect(page.locator("#libBar .sel-n")).toHaveText("1");
+  await expect(weak.locator(".lib-check input")).toBeChecked();
+  expect(deleted).toEqual([]);
+  // tidying up: the second file and the leftovers, after asking
+  await page.locator("#libTiles").getByRole("button", { name: "2 Dateien aufräumen" }).click();
+  await expect(page.locator("#confirmText")).toContainText("Die Hörbücher selbst bleiben");
+  await page.locator("#confirmOk").click();
+  await expect.poll(() => deleted.length).toBe(1);
+  expect(deleted[0]).toEqual({ paths: ["Alt/A - Buch/Buch (1).mp3", "Alt/A - Buch/accessTest"] });
+  // … or one folder at a time
+  await weak.getByRole("button", { name: "Aufräumen" }).click();
+  await page.locator("#confirmOk").click();
+  await expect.poll(() => deleted.length).toBe(2);
+  expect(deleted[1]).toEqual({ paths: ["Alt/A - Buch/Buch (1).mp3", "Alt/A - Buch/accessTest"] });
+  expect(errors).toEqual([]);
+});
+
 test("Bibliothek: was Hörwerk selbst zuordnet, steht als Fortschritt neben den Kacheln", async ({ page }) => {
   const errors = await open(page);
   const book = { path: "A/Buch", title: "Buch", authors: ["A"], series: null, series_position: null, asin: null, format: "m4b", files: 1 };

@@ -3,6 +3,18 @@
 What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`), a GitHub release and an image
 (`ghcr.io/larosen/hoerwerk:1.0.0`); `latest` is always the newest one.
 
+## 1.3.0 – 2026-12-06
+
+### Added
+- **Duplicates inside a book's folder:** the library check now also finds the same recording twice in one folder (a sync tool's "Buch (1).mp3", "(0000)", "Kopie": same length to the second, nearly the same size and the same bytes) and what tools left behind ("Buch.tmp.m4b", ".part", "accessTest", empty files). Such books appear under "Doppelt" with what is twice and what can go; "Aufräumen" moves those files to `_ersetzt` or the trash, as set – the book itself stays.
+- **Which copy to keep:** of a book that is in the library twice, "Doppelt" marks the weaker copy for deleting – the better one is an M4B, linked to Audible, has a cover, is in better condition, or is newer. "Vorschlag auswählen" ticks all suggested copies at once; deleting stays a click of its own.
+- **Admins are told:** after a library check, a notification ("Doppelte Hörbücher in der Bibliothek", ntfy, on by default) says when more books are there twice than last time; tapping it opens the "Doppelt" list.
+
+### Changed
+- New downloads: a file that is in the folder twice is taken once (the book used to be merged twice as long), with a note on the job. Tool leftovers (".tmp.m4b", ".part") are never taken as part of a book, also not by the library scan.
+- Podcast seasons: a folder named "… Staffel 3" whose files are tagged with one episode ("S03E01 …") is looked up as the season, not as the episode.
+- Candidates that hardly fit (under 20 %) and music albums that do not fit the files are no longer offered as choices.
+
 ## 1.2.7 – 2026-12-06
 
 ### Changed

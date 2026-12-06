@@ -69,6 +69,8 @@ const books = {
   ratings: null as LibraryRatings | null,    // fetching Audible's ratings of the library        // the library check (progress and findings)
   checkTimer: undefined as number | undefined,
   libRefresh: undefined as number | undefined,
+  libSpares: [] as string[],                  // "Doppelt": the copies Hörwerk suggests deleting (the better one stays)
+  libCleanup: [] as string[],                 // "Doppelt": second files and leftovers inside books' folders
   libMatch: 0,                                // how many books match the search and the filter
   libPicked: new Set<string>(),               // library books ticked for "Kapitel neu benennen"
   hideDone: store.get("booksHideDone", false),   // "Aufträge" without the finished ones (only hidden, never deleted)
@@ -261,7 +263,10 @@ interface LibraryBook {
   settled?: boolean;     // an admin said "fine as it is" (or gave it an own cover): Hörwerk leaves it alone
   copies?: { path: string; why: "asin" | "title" | "series" }[];
   findings?: string[];                                    // in a tidy-up list: why the book is on it
-  runtime?: { file: number; audible: number } | null;     // … and both lengths (minutes) when the length is the reason   // tidy-up "Doppelt": the other copies and why they count as the same book
+  runtime?: { file: number; audible: number } | null;     // … and both lengths (minutes) when the length is the reason
+  spare?: boolean;                                        // "Doppelt": another copy of it is better – this one can go
+  file_copies?: [string, string][];                       // "Doppelt": [copy, original] inside its own folder
+  leftovers?: string[];                                   // "Doppelt": what tools left in its folder (.tmp, accessTest, empty files)
 }
 interface LibraryRatings { running: boolean; done: number; total: number; with_asin: number; rated: number }
 interface LibraryCheck {
@@ -338,10 +343,14 @@ async function loadLibraryBooks(): Promise<void> {
   const target = document.getElementById("libRows");
   if (target && !target.children.length) skeleton(target, 6);
   try {
-    const res = await api<{ total: number; books: LibraryBook[] }>("GET",
+    const res = await api<{ total: number; books: LibraryBook[]; spares?: string[]; cleanup?: string[] }>("GET",
       libraryUrl(), undefined, { key: "library" });
     if (!books.libQuery) books.libTotal = res.total;
     books.libMatch = res.total;
+    const had = books.libSpares.length + books.libCleanup.length;
+    books.libSpares = res.spares || [];
+    books.libCleanup = res.cleanup || [];
+    if (had !== books.libSpares.length + books.libCleanup.length) renderTiles();
     updateLibBar();
     const rows = document.getElementById("libRows");
     if (!rows) return;
@@ -421,7 +430,16 @@ function libraryRow(b: LibraryBook): HTMLLIElement {
       el("code", { class: "lib-path" }, b.path),
       whyInTile(b.findings, b.runtime) ? el("div", { class: "muted small lib-why" }, whyInTile(b.findings, b.runtime)) : null,
       ...(b.copies || []).map((c) => el("div", { class: "muted small" },
-        t("Auch hier ({why}): {path}", { why: COPY_WHY[c.why](), path: c.path })))),
+        t("Auch hier ({why}): {path}", { why: COPY_WHY[c.why](), path: c.path }))),
+      b.spare ? el("div", { class: "small spare-hint" }, t("Vorschlag: diese Kopie löschen – die andere ist vollständiger")) : null,
+      ...(b.file_copies || []).map(([copy, orig]) => el("div", { class: "muted small" },
+        t("Gleiche Datei doppelt: {copy} (bleibt: {orig})", { copy, orig }))),
+      (b.leftovers || []).length ? el("div", { class: "muted small" },
+        t("Reste im Ordner: {files}", { files: (b.leftovers || []).join(", ") })) : null,
+      IS_ADMIN && ((b.file_copies || []).length || (b.leftovers || []).length)
+        ? el("button", { type: "button", class: "btn small ghost lib-tidy", onclick: () => {
+          void tidyFolders([...(b.file_copies || []).map(([c]) => `${b.path}/${c}`), ...(b.leftovers || []).map((f) => `${b.path}/${f}`)]);
+        } }, icon("x"), t("Aufräumen")) : null),
     el("div", { class: "lib-side" },
       b.format === "m4b" ? el("span", { class: "tag" }, "M4B") : el("span", { class: "tag soft" }, plural(b.files, t("1 Datei"), t("{n} Dateien", { n: b.files }))),
       b.asin ? el("span", { class: "muted small" }, b.asin) : null),
@@ -1157,10 +1175,27 @@ function renderTiles(): void {
           : plural(openTile.count, t("Das Buch ergänzen …"), t("Alle {n} ergänzen …", { n: openTile.count }))),
       el("span", { class: "muted small" }, t("Was sicher ist, trägt Hörwerk von selbst ein. Hier bleibt, wo es unsicher ist: Vorschlag übernehmen, selbst zuordnen oder so belassen.")))
     : null;
+  // "Doppelt" open: Hörwerk's suggestion in one go – tick the weaker copies (deleting stays a click of its own)
+  // and clear the second files and leftovers out of the folders
+  const dupGuide = books.libIssue === "duplicates" && (books.libSpares.length || books.libCleanup.length)
+    ? el("div", { class: "tiles-guided" },
+      books.libSpares.length ? el("button", { type: "button", class: "btn small primary", onclick: () => {
+        books.libPicked = new Set(books.libSpares);
+        for (const cb of document.querySelectorAll<HTMLInputElement>("#libRows .lib-check input")) {
+          const row = cb.closest(".lib-row");
+          const path = row?.querySelector(".lib-path")?.textContent || "";
+          cb.checked = books.libPicked.has(path);
+        }
+        updateLibBar();
+      } }, icon("check"), plural(books.libSpares.length, t("Vorschlag auswählen (1 Kopie)"), t("Vorschlag auswählen ({n} Kopien)", { n: books.libSpares.length }))) : null,
+      books.libCleanup.length ? el("button", { type: "button", class: "btn small", onclick: () => { void tidyFolders(books.libCleanup); } }, icon("x"),
+        plural(books.libCleanup.length, t("1 Datei aufräumen"), t("{n} Dateien aufräumen", { n: books.libCleanup.length }))) : null,
+      el("span", { class: "muted small" }, t("Von zwei Fassungen bleibt die vollständigere: M4B, mit Audible-Verknüpfung, mit Cover, in besserem Zustand, die neuere. Doppelte Dateien und Reste (.tmp, accessTest, leere Dateien) im selben Ordner können weg.")))
+    : null;
   box.replaceChildren(
     el("div", { class: "tiles-head" }, el("span", { class: "tiles-title" }, t("Zum Aufräumen")),
       el("span", { class: "muted small" }, status), again),
-    el("div", { class: "tiles" }, tiles), guided || "");
+    el("div", { class: "tiles" }, tiles), guided || dupGuide || "");
 }
 
 /** The bar over the library: how many books are ticked, and the way to the chapter preview. */
@@ -1272,6 +1307,22 @@ async function deleteSelected(): Promise<void> {
     if (res.failed.length) toast(`${res.failed[0].path}: ${res.failed[0].error}`, true);
     books.libPicked.clear();
     updateLibBar();
+    loadLibraryBooks();
+    loadCheck();
+  } catch (e) { toast(errMsg(e), true); }
+}
+
+/** Out of books' folders: second copies of a file and what tools left behind (to _ersetzt or the trash, as set). */
+async function tidyFolders(paths: string[]): Promise<void> {
+  if (!paths.length) return;
+  const question = plural(paths.length,
+    t("1 Datei aus dem Buchordner entfernen? Das Hörbuch selbst bleibt. Je nach Einstellung landet sie unter _ersetzt im Eingang oder im Papierkorb."),
+    t("{n} Dateien aus den Buchordnern entfernen? Die Hörbücher selbst bleiben. Je nach Einstellung landen sie unter _ersetzt im Eingang oder im Papierkorb.", { n: paths.length }));
+  if (!(await confirmBox(question, t("Aufräumen")))) return;
+  try {
+    const res = await api<{ deleted: number; failed: { path: string; error: string }[] }>("POST", "/api/library/delete", { paths });
+    toast(plural(res.deleted, t("1 Datei aufgeräumt"), t("{n} Dateien aufgeräumt", { n: res.deleted })), res.failed.length ? true : undefined);
+    if (res.failed.length) toast(`${res.failed[0].path}: ${res.failed[0].error}`, true);
     loadLibraryBooks();
     loadCheck();
   } catch (e) { toast(errMsg(e), true); }
@@ -1593,6 +1644,13 @@ function initBooks(): void {
   $("#chaptersCancel").addEventListener("click", () => $<HTMLDialogElement>("#chaptersDialog").close());
   $("#enrichCancel").addEventListener("click", () => $<HTMLDialogElement>("#enrichDialog").close());
   if (!IS_ADMIN) return;   // family accounts: search, discover, requests
+  // a tidy-up list asked for in the address (a tapped ntfy message: "/books?issue=duplicates") opens right away
+  const issue = new URLSearchParams(location.search).get("issue") || "";
+  if (TILES.some((x) => x.key === issue)) {
+    books.filter = "library";
+    books.libIssue = issue;
+    history.replaceState(history.state, "", location.pathname + location.hash);
+  }
   document.addEventListener("click", closeRowMenus);
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeRowMenus(); });
   $("#scanBtn").addEventListener("click", async () => {

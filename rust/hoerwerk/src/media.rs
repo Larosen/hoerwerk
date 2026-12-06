@@ -25,7 +25,124 @@ fn ext_of(name: &str) -> String {
 }
 
 pub fn is_audio(name: &str) -> bool {
-    !name.starts_with('.') && AUDIO_EXTS.contains(&ext_of(name).as_str())
+    !name.starts_with('.') && AUDIO_EXTS.contains(&ext_of(name).as_str()) && !is_leftover(name)
+}
+
+/// What a tool left behind while it worked: "Buch.tmp.m4b", "x.part", an "accessTest" probe – never part of a book.
+pub fn is_leftover(name: &str) -> bool {
+    let base = name.rsplit('/').next().unwrap_or(name).to_lowercase();
+    let stem = base.rsplit_once('.').map_or(base.as_str(), |(a, _)| a);
+    base == "accesstest"
+        || [".tmp", ".temp", ".part", ".partial", ".crdownload", ".!qb"]
+            .iter()
+            .any(|x| base.ends_with(x))
+        || [".tmp", ".temp", ".part", ".partial"].iter().any(|x| stem.ends_with(x))
+}
+
+/// Leftovers directly in a book folder (see `is_leftover`, and empty files): to be cleared away.
+pub fn leftovers(folder: &Path) -> Vec<String> {
+    let Ok(rd) = std::fs::read_dir(folder) else {
+        return Vec::new();
+    };
+    let mut out: Vec<String> = rd
+        .flatten()
+        .filter(|e| is_regular(&e.path()))
+        .map(|e| {
+            (
+                e.file_name().to_string_lossy().into_owned(),
+                e.metadata().map(|m| m.len()).unwrap_or(1),
+            )
+        })
+        .filter(|(n, size)| !n.starts_with('.') && (is_leftover(n) || *size == 0))
+        .map(|(n, _)| n)
+        .collect();
+    out.sort();
+    out
+}
+
+/// Copies among a book's audio files: the same recording a second time (same length to the second, nearly the
+/// same size, and the same bytes at two places – tags of another length shift them a little, so they are looked
+/// for in a window). Merged, the book would play twice. Returns (the copy, the file it copies); the copy is the one
+/// with the worse name ("(0000)", "Kopie", "(1)") or else the later one.
+pub fn copies(folder: &Path, files: &[String]) -> Vec<(String, String)> {
+    const MIN: u64 = 20 * 1024 * 1024; // whole books and long parts – no short tracks
+    let mut sized: Vec<(String, u64)> = files
+        .iter()
+        .filter_map(|f| std::fs::metadata(folder.join(f)).ok().map(|m| (f.clone(), m.len())))
+        .filter(|(_, n)| *n >= MIN)
+        .collect();
+    sized.sort_by_key(|(_, n)| *n);
+    let mut out: Vec<(String, String)> = Vec::new();
+    let duration = |f: &str| probe_cached(&folder.join(f))["duration"].as_f64().unwrap_or(0.0);
+    for i in 0..sized.len() {
+        for j in i + 1..sized.len() {
+            let ((a, na), (b, nb)) = (&sized[i], &sized[j]);
+            if (*nb as f64) > (*na as f64) * 1.02 {
+                break; // sorted by size: the rest is bigger still
+            }
+            if ext_of(a) != ext_of(b) || out.iter().any(|(c, _)| c == a || c == b) {
+                continue;
+            }
+            let (da, db) = (duration(a), duration(b));
+            if da <= 0.0 || (da - db).abs() > 1.0 || !same_bytes(&folder.join(a), &folder.join(b)) {
+                continue;
+            }
+            let worse = |n: &str| {
+                let l = n.to_lowercase();
+                l.contains("(0000)") || l.contains("kopie") || l.contains(" copy") || l.contains("(1)")
+            };
+            let (copy, orig) = if worse(a) && !worse(b) {
+                (a, b)
+            } else if worse(b) && !worse(a) {
+                (b, a)
+            } else if files.iter().position(|f| f == a) > files.iter().position(|f| f == b) {
+                (a, b)
+            } else {
+                (b, a)
+            };
+            out.push((copy.clone(), orig.clone()));
+        }
+    }
+    out
+}
+
+/// The bytes at a third and at two thirds of `a` appear near the same places in `b` (4 KiB each, looked for
+/// within ±2 MiB). Blocks with hardly any variety (silence, padding) say nothing and count as different.
+fn same_bytes(a: &Path, b: &Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    const BLOCK: usize = 4096;
+    const WINDOW: u64 = 2 * 1024 * 1024;
+    let read_at = |p: &Path, at: u64, len: usize| -> Option<Vec<u8>> {
+        let mut f = std::fs::File::open(p).ok()?;
+        f.seek(SeekFrom::Start(at)).ok()?;
+        let mut buf = vec![0u8; len];
+        let n = f.read(&mut buf).ok()?;
+        buf.truncate(n);
+        Some(buf)
+    };
+    let (Ok(la), Ok(lb)) = (
+        std::fs::metadata(a).map(|m| m.len()),
+        std::fs::metadata(b).map(|m| m.len()),
+    ) else {
+        return false;
+    };
+    [1u64, 2].iter().all(|k| {
+        let at = la * k / 3;
+        let Some(needle) = read_at(a, at, BLOCK).filter(|n| n.len() == BLOCK) else {
+            return false;
+        };
+        let mut seen = [false; 256];
+        needle.iter().for_each(|x| seen[*x as usize] = true);
+        if seen.iter().filter(|x| **x).count() < 64 {
+            return false;
+        }
+        let centre = lb * k / 3;
+        let start = centre.saturating_sub(WINDOW);
+        let Some(hay) = read_at(b, start, (WINDOW * 2) as usize + BLOCK) else {
+            return false;
+        };
+        hay.windows(BLOCK).any(|w| w == needle.as_slice())
+    })
 }
 
 /// A real file – symlinks in downloads could point at /config or /etc and are ignored.
@@ -424,6 +541,41 @@ pub fn image_type(data: &[u8]) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn leftovers_of_tools_are_no_audio() {
+        for name in [
+            "Buch.tmp.m4b",
+            "accessTest",
+            "AccessTest",
+            "01.mp3.part",
+            "x.crdownload",
+            "Folge.partial.mp3",
+            "a.m4b.!qB",
+        ] {
+            assert!(super::is_leftover(name), "{name}");
+            assert!(!super::is_audio(name), "{name}");
+        }
+        for name in ["Das Temperament.m4b", "Teil 1.mp3", "Partitur.m4a", "Kapitel.tmpl.mp3"] {
+            assert!(!super::is_leftover(name), "{name}");
+            assert!(super::is_audio(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn leftovers_in_a_folder_are_named_but_hidden_files_left_alone() {
+        let dir = std::env::temp_dir().join(format!("hw-left-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Buch.m4b"), b"audio").unwrap();
+        std::fs::write(dir.join("Buch.tmp.m4b"), b"half").unwrap();
+        std::fs::write(dir.join("leer.txt"), b"").unwrap();
+        std::fs::write(dir.join(".ignore"), b"").unwrap();
+        std::fs::write(dir.join("accessTest"), b"x").unwrap();
+        assert_eq!(super::leftovers(&dir), ["Buch.tmp.m4b", "accessTest", "leer.txt"]);
+        // too small to be a whole book: never a copy
+        std::fs::write(dir.join("Buch (1).m4b"), b"audio").unwrap();
+        assert!(super::copies(&dir, &["Buch.m4b".into(), "Buch (1).m4b".into()]).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     #[test]
     fn drains_keep_only_the_cap_but_read_everything() {
         let data: Vec<u8> = (0..100_000u32).map(|i| (i % 251) as u8).collect();

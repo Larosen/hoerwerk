@@ -12,7 +12,7 @@ use crate::http;
 use crate::text::{self, t};
 
 /// event -> (switched on by default, ntfy tags shown as emoji)
-pub const EVENTS: [(&str, bool, &str); 11] = [
+pub const EVENTS: [(&str, bool, &str); 12] = [
     ("filed", true, "books"),
     ("review", true, "mag"),
     ("duplicate", true, "twisted_rightwards_arrows"),
@@ -24,6 +24,7 @@ pub const EVENTS: [(&str, bool, &str); 11] = [
     ("download_failed", true, "x"),
     ("abs_error", true, "warning"),
     ("plex_error", true, "warning"),
+    ("library_duplicates", true, "busts_in_silhouette"),
 ];
 const SECRETS: [&str; 2] = ["token", "password"];
 
@@ -32,6 +33,7 @@ fn event_page(event: &str) -> &'static str {
     match event {
         "request_new" | "request_failed" => "/requests",
         "filed" | "review" | "duplicate" | "failed" | "download_done" => "/books",
+        "library_duplicates" => "/books?issue=duplicates",
         "download_sent" | "download_failed" => "/search",
         "abs_error" | "plex_error" => "/settings/health",
         _ => "",

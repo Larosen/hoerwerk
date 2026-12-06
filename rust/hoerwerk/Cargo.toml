@@ -1,6 +1,6 @@
 [package]
 name = "hoerwerk"
-version = "1.2.7"
+version = "1.3.0"
 description = "Hörwerk server – the API of contract/, the database, the web UI"
 edition.workspace = true
 license.workspace = true
@@ -38,7 +38,7 @@ libc = "0.2"
 fancy-regex = "0.21"
 roxmltree = "0.21"
 yaml-rust2 = "0.13"
-hw-tags = { path = "../hw-tags", version = "1.2.7" }
+hw-tags = { path = "../hw-tags", version = "1.3.0" }
 
 [dev-dependencies]
 # the tests read the parts of their RSA test key
