@@ -629,7 +629,7 @@ pub fn book_units(path: &Path) -> Vec<PathBuf> {
         .flatten()
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
-    entries.sort_by_key(|e| natural_key(e));
+    entries.sort_by_cached_key(|e| natural_key(e));
     let direct = entries
         .iter()
         .any(|e| media::is_audio(e) && media::is_regular(&path.join(e)));
@@ -2027,7 +2027,7 @@ impl Pipeline {
                 return Vec::new();
             }
         };
-        names.sort_by_key(|n| natural_key(n));
+        names.sort_by_cached_key(|n| natural_key(n));
         let mut added = Vec::new();
         let mut present: HashSet<PathBuf> = HashSet::new();
         for name in names {

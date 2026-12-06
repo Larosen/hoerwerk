@@ -198,7 +198,7 @@ pub fn plan(id: &str, meta: &Value) -> Result<Plan, String> {
     if files.is_empty() {
         return Err(t("Keine MP3-Dateien in dieser Aufnahme gefunden", &[]));
     }
-    files.sort_by_key(|f| crate::words::natural_key(&f.0));
+    files.sort_by_cached_key(|f| crate::words::natural_key(&f.0));
     let total: u64 = files.iter().map(|f| f.1).sum();
     if files.len() > MAX_FILES || total > MAX_TOTAL || files.iter().any(|f| f.1 > MAX_FILE) {
         return Err(t("Diese Aufnahme ist zu groß", &[]));

@@ -130,6 +130,9 @@ fn has_cover_file(folder: &Path) -> bool {
 }
 
 /// Path order of the library list: digits compared as text, case ignored.
+/// More books than this with the same key are no copies of each other but the same wrong tags (see `duplicates`).
+const MAX_COPIES: usize = 50;
+
 fn path_key(p: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
@@ -609,7 +612,9 @@ impl LibraryIndex {
                 .collect()
         };
         let mut out: HashMap<String, BTreeMap<String, &'static str>> = HashMap::new();
-        for (key, paths) in buckets.iter().filter(|(_, p)| p.len() > 1) {
+        // no household has a book 50 times: a bucket that big holds books whose tags all say the same (a tagger
+        // that wrote one album name everywhere) – comparing each with each would take minutes and gigabytes
+        for (key, paths) in buckets.iter().filter(|(_, p)| p.len() > 1 && p.len() <= MAX_COPIES) {
             let why = match key.as_bytes()[0] {
                 b'a' => "asin",
                 b't' => "title",
@@ -818,7 +823,7 @@ impl LibraryIndex {
                     .is_some_and(|(_, found)| crate::health::in_group(found, issue))
             });
         }
-        entries.sort_by_key(|e| path_key(s(e, "path")));
+        entries.sort_by_cached_key(|e| path_key(s(e, "path")));
         // a "-" in front reverses the order ("-title" is Z→A, "-health" the best condition first)
         let (reverse, sort) = match sort.strip_prefix('-') {
             Some(base) => (true, base),
@@ -863,7 +868,7 @@ impl LibraryIndex {
             }),
             other => {
                 match other {
-                    "title" => entries.sort_by_key(|e| crate::words::natural_key(s(e, "title"))),
+                    "title" => entries.sort_by_cached_key(|e| crate::words::natural_key(s(e, "title"))),
                     "new" => {
                         entries.sort_by(|a, b| mtime(b).partial_cmp(&mtime(a)).unwrap_or(std::cmp::Ordering::Equal))
                     }
@@ -1294,6 +1299,26 @@ mod tests {
         assert!(!d.contains_key("Fitzek/Der Heimweg"));
         assert!(!d.contains_key("Fitzek/Das Kind"));
         assert_eq!(d.len(), 4);
+    }
+
+    #[test]
+    fn one_wrong_tag_on_thousands_of_books_is_no_copy() {
+        // a tagger wrote the same album and artist into every book: not 2000 copies of each other (that took
+        // 44 s and over a gigabyte for 3000 books), just nothing to show
+        let idx = LibraryIndex::new(Path::new(""), Db::memory());
+        let n = MAX_COPIES * 40;
+        idx.lock().entries = (0..n)
+            .map(|i| {
+                let path = format!("Verlag/Folge {i:04}");
+                (
+                    path.clone(),
+                    json!({"path": path, "title": "Hörbuch", "authors": ["Unbekannt"], "names": ["unbekannt"]}),
+                )
+            })
+            .collect();
+        let started = std::time::Instant::now();
+        assert!(idx.duplicates().is_empty());
+        assert!(started.elapsed().as_secs() < 5);
     }
 
     #[test]
