@@ -1391,9 +1391,17 @@ async function previewChapters(items: { path: string; title: string }[]): Promis
         : t("schon sauber")));
       const changedRows = plan.rows.filter((r) => r.from !== r.to);
       if (changedRows.length) {
-        rows = el("ul", { class: "chap-rows" }, changedRows.slice(0, SHOWN).map((r) => el("li", { class: "chap-change" },
-          el("div", { class: "was" }, r.from), el("div", { class: "will" }, r.to))),
-        changedRows.length > SHOWN ? el("li", { class: "muted small" }, t("… und {n} weitere", { n: changedRows.length - SHOWN })) : null);
+        const row = (r: { from: string; to: string }): HTMLElement => el("li", { class: "chap-change" },
+          el("div", { class: "was" }, r.from), el("div", { class: "will" }, r.to));
+        // the rest on request: a click on "… und 105 weitere" shows all of them
+        const more = changedRows.length > SHOWN
+          ? el("li", {}, el("button", { type: "button", class: "linkish small chap-more",
+            onclick: (ev: Event) => {
+              const li = (ev.currentTarget as HTMLElement).parentElement;
+              li?.replaceWith(...changedRows.slice(SHOWN).map(row));
+            } }, t("… und {n} weitere", { n: changedRows.length - SHOWN })))
+          : null;
+        rows = el("ul", { class: "chap-rows" }, changedRows.slice(0, SHOWN).map(row), more);
         todo.push({ path: it.path, changed: plan.changed });
       }
     } catch (e) { head.append(" ", el("span", { class: "muted small" }, errMsg(e))); }
