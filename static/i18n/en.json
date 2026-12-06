@@ -414,7 +414,6 @@
  "Entdecken: {source} nicht erreichbar: {error}": "Discover: {source} not reachable: {error}",
  "Für dich": "For you",
  "Genre": "Genre",
- "Genre wählen.": "Choose a genre.",
  "Keine Vorschläge, die alle Qualitätsregeln erfüllen.": "No suggestions that meet all quality rules.",
  "Kritik lesen": "Read the review",
  "Liste neu laden": "Reload the list",
@@ -2033,5 +2032,7 @@
  "z. B. Authelia": "e.g. Authelia",
  "z. B. https://auth.example.de": "e.g. https://auth.example.com",
  "{name} ist gerade nicht erreichbar": "{name} cannot be reached right now",
- "{name} nicht erreichbar: {reason}": "{name} not reachable: {reason}"
+ "{name} nicht erreichbar: {reason}": "{name} not reachable: {reason}",
+ "HTTPS wird geprüft, sobald der Proxy vertrauenswürdig ist": "HTTPS is checked once the proxy is trusted",
+ "Hörwerk liest „X-Forwarded-Proto“ nur von Proxys in TRUSTED_PROXIES.": "Hörwerk reads “X-Forwarded-Proto” only from proxies in TRUSTED_PROXIES."
 }

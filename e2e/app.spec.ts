@@ -617,9 +617,11 @@ test("Entdecken: Genres eingeklappt, Haupt- und Unterkategorie wählen und wiede
   await expect(page.locator("#discoverList")).toContainText("Nichts passt zu den Filtern.");
   await page.getByRole("button", { name: "Filter zurücksetzen" }).click();
   await expect(cards).toHaveCount(2);
-  // Nach Genre: no genre yet – it asks, the panel opens; the genre picks the list from the server
+  // Nach Genre without a genre: the list across all genres (never an empty page); a genre picks its own list
   await page.locator("#discoverSections button[data-section=genre]").click();
-  await expect(page.locator("#discoverList")).toContainText("Genre wählen.");
+  await expect(cards.locator(".s-title")).toHaveText([/^Buch aus\s*$/]);
+  await expect(page.locator("#discoverList")).not.toContainText("Genre wählen");
+  await page.locator("#genreToggle").click();
   await expect(panel).toBeVisible();
   await panel.getByRole("button", { name: /^Geschichte/ }).click();
   await expect(cards).toContainText("Buch aus 1");
@@ -627,10 +629,11 @@ test("Entdecken: Genres eingeklappt, Haupt- und Unterkategorie wählen und wiede
   await panel.getByRole("button", { name: "Antike" }).click();
   await expect(cards).toContainText("Buch aus 11");
   await page.locator("#genreToggle").click();
-  await expect(panel.getByRole("button", { name: "Alle Genres" })).toHaveCount(0);   // one genre at a time here
-  await page.locator("#genreClear").click();
-  await expect(page.locator("#discoverList")).toContainText("Genre wählen.");
-  expect(asked).not.toContain("");
+  await panel.getByRole("button", { name: "Alle Genres" }).click();                   // back to all genres
+  await expect(panel).toBeHidden();
+  await expect(page.locator("#genreLabel")).toHaveText("Alle");
+  await expect(cards.locator(".s-title")).toHaveText([/^Buch aus\s*$/]);
+  expect(asked[0]).toBe("");                                                            // asked for all genres first
   expect(errors).toEqual([]);
 });
 

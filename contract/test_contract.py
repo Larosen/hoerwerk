@@ -532,6 +532,12 @@ class System(ContractTest):
                              ["detail", "group", "hint", "id", "status", "title"])
             self.assertIn(c["status"], ("ok", "warn", "error", "info"))
         self.assertEqual(sorted(d["services"]), ["abs", "indexers", "plex", "sab"])
+        # behind an untrusted proxy the HTTPS line points at the proxy error instead of a second warning
+        behind = self.admin.call("GET", "/api/diagnostics", headers={"X-Forwarded-For": "203.0.113.9",
+                                                                    "X-Forwarded-Proto": "https"})
+        by = {c["id"]: c for c in behind["checks"]}
+        self.assertEqual((by["proxy"]["status"], by["proxy"]["hint"]), ("error", "TRUSTED_PROXIES=127.0.0.1"))
+        self.assertEqual((by["https"]["status"], by["https"]["hint"]), ("info", ""))
         self.assertEqual(d["version"], self.admin.get("/api/health")["version"])
         sysinfo = self.admin.get("/api/system")
         self.assertEqual(sorted(sysinfo), ["commit", "ffmpeg", "queues", "sandbox", "version"])
@@ -600,13 +606,15 @@ class System(ContractTest):
             os.rmdir(os.path.join(inbox, "#recycle"))
 
     def test_discover_refuses_odd_requests(self):
-        """Entdecken: only its three sections, only store genres (digits) – nothing is looked up for the rest."""
+        """Entdecken: only its three sections, only store genres (digits) – nothing is looked up for the rest.
+        No genre at all on "Nach Genre" is the list across the whole catalogue."""
         fam = self.family()
         self.assertEqual(fam.call("GET", "/api/discover?section=everything", expect=None)[0], 400)
         self.assertEqual(fam.get("/api/discover?section=genre&genre=abc"),
                          {"items": [], "updated": None, "error": None, "running": False})
-        self.assertEqual(fam.get("/api/discover?section=genre"),
-                         {"items": [], "updated": None, "error": None, "running": False})
+        everything = fam.get("/api/discover?section=genre")
+        self.assertIsInstance(everything["items"], list)
+        self.assertIn("running", everything)
         self.assertEqual(self.admin.call("POST", "/api/discover/refresh", {"section": "nope"}, expect=None)[0], 400)
         self.assertEqual(self.admin.call("POST", "/api/discover/refresh", {"section": "genre", "genre": "../1"},
                                          expect=None)[0], 400)

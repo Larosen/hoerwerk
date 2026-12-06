@@ -709,7 +709,8 @@ pub fn refresh(env: &Arc<dyn Env>, section: &str, genre: &str, wait: bool, uid: 
 }
 
 fn refresh_with(env: &Arc<dyn Env>, section: &str, genre: &str, wait: bool, seeds: Option<Vec<Value>>, key: &str) {
-    if !SECTIONS.contains(&section) || (section == "genre" && (genre.is_empty() || !known_genre(env, genre))) {
+    // "Nach Genre" without a genre is the list across all genres
+    if !SECTIONS.contains(&section) || (section == "genre" && !genre.is_empty() && !known_genre(env, genre)) {
         return;
     }
     let key = if key.is_empty() {
@@ -961,9 +962,11 @@ fn genre_names(env: &dyn Env, region: &str, genre: &str) -> HashSet<String> {
 }
 
 /// Best sellers, best rated and new releases of a genre; small genres are filled up with books rated just as
-/// well by fewer listeners.
+/// well by fewer listeners. No genre: the same across the whole catalogue, with the rules of "Für dich" (no
+/// children's books, non-fiction only from recognised authors) – a picked genre shows all of its kind.
 fn genre_list(env: &dyn Env, genre: &str) -> Result<Vec<Value>, AudibleError> {
     let region = region(env);
+    let chosen = !genre.is_empty();
     let (mut strict, mut loose): (Vec<Value>, Vec<Value>) = (Vec::new(), Vec::new());
     let fetches = [
         ("BestSellers", 1),
@@ -988,9 +991,9 @@ fn genre_list(env: &dyn Env, genre: &str) -> Result<Vec<Value>, AudibleError> {
             if strict.iter().chain(loose.iter()).any(|x| s(x, "asin") == asin) {
                 continue;
             }
-            if good(env, &b, true, true, false) {
+            if good(env, &b, true, chosen, false) {
                 strict.push(item(&b, json!({"source": "audible", "list": sort})));
-            } else if good(env, &b, true, true, true) {
+            } else if good(env, &b, true, chosen, true) {
                 loose.push(item(&b, json!({"source": "audible", "list": sort, "loose": true})));
             }
         }
@@ -1433,6 +1436,11 @@ fn warm(env: &Arc<dyn Env>, tree: Vec<Value>) {
     let lang = text::language();
     let _ = std::thread::Builder::new().name("discover-warm".into()).spawn(move || {
         text::set_language(&lang);
+        let all = entry(&*env, &key_of("genre", ""));
+        if all.is_empty() || now() - all.get("time").map_or(0.0, num) >= MAX_AGE {
+            refresh_with(&env, "genre", "", true, None, "");
+            std::thread::sleep(WARM_PAUSE);
+        }
         for g in &tree {
             let ids = std::iter::once(s(g, "id").to_string()).chain(
                 g["children"]
@@ -1823,7 +1831,10 @@ mod tests {
         assert_eq!(asins(&items(&f, "genre", "1")), ["G1", "G2", "G6", "G4"]);
         let e: Arc<dyn Env> = f.clone();
         assert_eq!(get(&e, "genre", "1", None)["items"][3]["loose"], json!(true));
-        assert_eq!(get(&e, "genre", "", None)["items"], json!([]));
+        // no genre: the whole catalogue (asked without a category), with the rules of "Für dich"
+        lock(&f.asked).clear();
+        assert_eq!(asins(&items(&f, "genre", "")), ["G1", "G2", "G6", "G4"]);
+        assert!(lock(&f.asked).iter().all(|(g, _, _)| g.is_empty()));
         lock(&f.owned_titles).insert("Eins".into()); // owned later: gone from the cached list
         assert_eq!(
             asins(get(&e, "genre", "1", None)["items"].as_array().unwrap()),
