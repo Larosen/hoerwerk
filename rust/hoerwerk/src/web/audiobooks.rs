@@ -314,7 +314,10 @@ pub async fn correct(app: Arc<App>, req: Req, _: Params) -> Reply {
     if !folder.is_dir() || crate::media::collect_audio(&folder).is_empty() {
         return error(404, t("In diesem Ordner liegt kein Hörbuch mehr", &[]));
     }
-    let slot = app.pipeline.correct(&app, &folder);
+    // several at once: what is recognised for sure is taken right away (and left alone when it is filed so already)
+    let slot = app
+        .pipeline
+        .correct(&app, &folder, req.get("auto") == &Value::Bool(true));
     app.audit(&req.user_name(), &req.ip, "library_correct", &rel);
     out(&slot)
 }
@@ -338,6 +341,7 @@ pub async fn choose(app: Arc<App>, req: Req, p: Params) -> Reply {
     } else {
         r
     };
+    keep_cover(&app, &req, &p);
     let (a, id) = (app.clone(), p["job_id"].clone());
     let keep = req.get("keep") == &Value::Bool(true);
     match blocking(move || {
@@ -371,6 +375,7 @@ pub async fn manual(app: Arc<App>, req: Req, p: Params) -> Reply {
     if let Err(r) = job_or_404(&app, &p) {
         return r;
     }
+    keep_cover(&app, &req, &p);
     let data = if req.body.is_object() {
         req.body.clone()
     } else {
@@ -386,6 +391,25 @@ pub async fn manual(app: Arc<App>, req: Req, p: Params) -> Reply {
         Ok(slot) => out(&slot),
         Err(e) => pipe_error(e, 400, 500),
     }
+}
+
+/// "Eigenes Cover behalten" as ticked beside the pick or in the own data (left as it is when not sent).
+fn keep_cover(app: &App, req: &Req, p: &Params) {
+    if let Some(keep) = req.get("keep_cover").as_bool() {
+        let _ = app.pipeline.set_keep_cover(&p["job_id"], keep);
+    }
+}
+
+/// The cover the job's files came with: shown beside the choices, kept when "Eigenes Cover behalten" is ticked.
+pub async fn own_cover(app: Arc<App>, _: Req, p: Params) -> Reply {
+    if let Err(r) = job_or_404(&app, &p) {
+        return r;
+    }
+    let (a, id) = (app.clone(), p["job_id"].clone());
+    blocking(move || a.pipeline.own_cover(&id))
+        .await
+        .and_then(super::library::image)
+        .unwrap_or_else(|| error(404, t("Kein Cover", &[])))
 }
 
 pub async fn retry(app: Arc<App>, _: Req, p: Params) -> Reply {

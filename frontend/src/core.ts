@@ -91,7 +91,7 @@ function editionNote(b: { other_edition?: OtherEdition | null; owned?: unknown }
       : t("Andere Fassung in der Bibliothek: „{title}“", { title: e.title }))
       : who ? t("Andere Fassung in der Bibliothek (gelesen von {names})", { names: who }) : t("Andere Fassung in der Bibliothek"));
 }
-interface Hints { query?: string; title?: string; author?: string; narrator?: string; folder?: string; request_id?: number; request_conflict?: string }
+interface Hints { query?: string; title?: string; author?: string; narrator?: string; folder?: string; request_id?: number; request_conflict?: string; keep_cover?: boolean }
 interface Quality { kbps: number; duration: number; size: number; files: number }
 interface Duplicate {
   path: string; title: string; authors: string[]; asin: string | null; format: string; why: string;
@@ -107,7 +107,7 @@ interface AudiobookJob {
   message: string; progress: number; files: string[]; duration: number; hints: Hints; candidates: Book[];
   match: Book | null; region: string | null; dest: string | null; error: string | null;
   converted_info: { bitrate?: string; chapters?: number; copied?: boolean }; duplicate: Duplicate | null;
-  log?: string[];
+  log?: string[]; cover?: string | null;
 }
 interface QueueStat { workers: number; running: number; waiting: number }
 interface AudiobooksStatus {

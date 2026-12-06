@@ -82,10 +82,8 @@
  "Hörbücher": "Audiobooks",
  "Cover": "Cover",
  "Cover aus dem Shop übersprungen (keine öffentliche Adresse oder kein JPEG/PNG)": "Store cover skipped (no public address or not JPEG/PNG)",
- "Cover, ASIN und Kapitel kommen von dort, alles hier Eingetragene gilt.": "Cover, ASIN and chapters come from there; everything entered here wins.",
  "Cover-Download fehlgeschlagen: {error}": "Cover download failed: {error}",
  "Danach Papierkorb der Mediathek leeren": "Then empty the library's trash",
- "Das Cover kommt von dort, alles hier Eingetragene gilt.": "The cover comes from there; everything entered here wins.",
  "Datei": "File",
  "Dateien": "Files",
  "Dateiname": "File name",
@@ -2038,7 +2036,6 @@
  "1 Hörbuch neu zuordnen? Es wird neu erkannt und wartet unter „Zu prüfen“ auf deine Wahl. Die alte Ablage bleibt, bis das korrigierte Hörbuch abgelegt ist.": "Match 1 audiobook again? It is recognised again and waits under “To review” for your choice. The old files stay until the corrected audiobook is filed.",
  "1 Hörbuch wird neu erkannt": "1 audiobook is being recognised again",
  "Die ausgewählten Hörbücher neu erkennen lassen – sie warten danach unter „Zu prüfen“ nacheinander auf deine Wahl": "Recognise the selected audiobooks again – they then wait one after another under “To review” for your choice",
- "{n} Hörbücher neu zuordnen? Sie werden neu erkannt und warten unter „Zu prüfen“ auf deine Wahl. Die alte Ablage bleibt, bis das korrigierte Hörbuch abgelegt ist.": "Match {n} audiobooks again? They are recognised again and wait under “To review” for your choice. The old files stay until the corrected audiobook is filed.",
  "{n} Hörbücher werden neu erkannt": "{n} audiobooks are being recognised again",
  "Laufzeit doppelt so lang ({have} statt {want} min) – liegt das Buch zweimal im Ordner?": "Twice as long ({have} instead of {want} min) – is the book in the folder twice?",
  "1 Buch ohne Zuordnung": "1 book without a match",
@@ -2047,5 +2044,12 @@
  "Die Neuerkennung läuft schon": "Recognition is already running",
  "Sucht für alle Bücher ohne Zuordnung neu – was jetzt sicher erkannt wird, läuft von selbst weiter": "Searches again for every book without a match – whatever is recognised for sure now carries on by itself",
  "{n} Bücher ohne Zuordnung": "{n} books without a match",
- "{n} Bücher werden neu erkannt": "Recognising {n} books again"
+ "{n} Bücher werden neu erkannt": "Recognising {n} books again",
+ "ASIN und Kapitel kommen von dort, das Cover auch, wenn du das eigene nicht behältst. Alles hier Eingetragene gilt.": "ASIN and chapters come from there, and so does the cover unless you keep your own. Everything entered here counts.",
+ "Das Cover kommt von dort, wenn du das eigene nicht behältst. Alles hier Eingetragene gilt.": "The cover comes from there unless you keep your own. Everything entered here counts.",
+ "Das bisherige Cover bleibt – auch wenn eine Vorlage ein anderes hat": "The current cover stays – even if a template has another one",
+ "Eigenes Cover behalten": "Keep own cover",
+ "Gilt für „Übernehmen“ und „Selbst eintragen“ – ohne Haken kommt das Cover vom Treffer": "Applies to “Take” and “Enter yourself” – unticked, the cover comes from the match",
+ "Unverändert: „{title}“ ist schon richtig zugeordnet": "Unchanged: “{title}” is already matched correctly",
+ "{n} Hörbücher neu zuordnen? Was sicher erkannt wird, wird gleich übernommen (ist es schon richtig, bleibt alles, wie es ist), der Rest wartet unter „Zu prüfen“ auf deine Wahl. Eigene Cover bleiben.": "Match {n} audiobooks again? Whatever is recognised for sure is taken right away (if it is already right, everything stays as it is), the rest waits under “To review” for your choice. Own covers stay."
 }

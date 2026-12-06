@@ -201,8 +201,10 @@ test("Bibliothek: mehrere ausgewählte Bücher auf einmal neu zuordnen", async (
     format: "m4b", files: 1, findings: ["no_asin"] });
   await page.route("**/api/library/books?*", (r) => r.fulfill({ json: { total: 3, offset: 0, books: [mk(1), mk(2), mk(3)] } }));
   const corrected: string[] = [];
+  const auto: boolean[] = [];
   await page.route("**/api/library/correct", async (r) => {
     corrected.push(r.request().postDataJSON().path);
+    auto.push(r.request().postDataJSON().auto);
     await r.fulfill({ json: { id: corrected.length, name: "x", status: "queued" } });
   });
   await page.locator("nav.tabs").getByRole("link", { name: /Hörbücher/ }).click();
@@ -212,8 +214,10 @@ test("Bibliothek: mehrere ausgewählte Bücher auf einmal neu zuordnen", async (
   await rows.nth(2).check();
   await page.locator("#libBar").getByRole("button", { name: "Neu zuordnen" }).click();
   await expect(page.locator("#confirmText")).toContainText("2 Hörbücher neu zuordnen?");
+  await expect(page.locator("#confirmText")).toContainText("Was sicher erkannt wird, wird gleich übernommen");
   await page.locator("#confirmOk").click();
   await expect.poll(() => corrected).toEqual(["A/Buch 1", "A/Buch 3"]);              // one after another, only the ticked ones
+  expect(auto).toEqual([true, true]);                                                // in bulk: what is sure is taken
   await expect(page.locator("#bookFilter").getByRole("button", { name: /Zu prüfen/ })).toHaveClass(/\bon\b/);
   expect(errors).toEqual([]);
 });
@@ -1576,6 +1580,50 @@ test("Prüfen: ein anderes Buch als angefragt wird nicht einfach abgelegt – l�
   await expect.poll(() => wrong).toBe(1);
   expect(chosen).toBe(1);
   expect(errors.filter((e) => !e.includes("409") && !e.includes("ERR_FAILED"))).toEqual([]);
+});
+
+test("Prüfen: das eigene Cover bleibt – abwählbar, und beim Eintragen eines ganz anderen Titels nicht mehr angehakt", async ({ page }) => {
+  const job = { id: "job7", source: "/audiobooks/Klara Klang/Erste Fassung", rel: "Klara Klang/Erste Fassung", name: "Erste Fassung", origin: "library",
+    status: "review", stage: "convert", message: "Zur Korrektur", progress: 0, files: ["a.m4b"], duration: 3600, hints: { title: "Erste Fassung" },
+    candidates: [{ id: "c1", asin: null, title: "Erste Fassung", authors: ["Klara Klang"], region: "de", source: "dnb", match: { score: 0.7 } }],
+    match: null, region: "de", dest: null, error: null, converted_info: {}, duplicate: null, cover: "/data/work/job7/local-cover.png" };
+  await page.route(/\/api\/audiobooks(\?.*)?$/, (r) => r.fulfill({ json: { enabled: true, inbox: "/inbox", library: "/audiobooks", inbox_ok: true, library_ok: true,
+    last_scan: 1, scan_note: "", waiting: [], jobs: [job], review: 1 } }));
+  await page.route("**/api/events*", (r) => r.abort());
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+  let coverAsked = 0;
+  await page.route("**/api/audiobooks/job7/cover", (r) => { coverAsked++; return r.fulfill({ body: png, contentType: "image/png" }); });
+  const chosen: Record<string, unknown>[] = [];
+  const manual: Record<string, unknown>[] = [];
+  await page.route("**/api/audiobooks/job7/choose", (r) => { chosen.push(r.request().postDataJSON()); return r.fulfill({ json: job }); });
+  await page.route("**/api/audiobooks/job7/manual", (r) => { manual.push(r.request().postDataJSON()); return r.fulfill({ json: job }); });
+  const errors = watchErrors(page);
+  expect((await page.request.post("/api/auth/login", { headers: OWN, data: { ...ADMIN, remember: false } })).status()).toBe(200);
+  await page.goto("/books");
+  await page.locator("#bookFilter").getByRole("button", { name: /Zu prüfen/ }).click();
+  const card = page.locator("#bookList .book.review");
+  await expect(card.locator(".book-head img.thumb")).toHaveAttribute("src", "/api/audiobooks/job7/cover");   // the cover it came with
+  const keep = card.locator("label.keep-cover input");
+  await expect(keep).toBeChecked();                                                  // a book of the library keeps its cover
+  // "Selbst eintragen": ticked – until the title becomes another book altogether
+  await card.getByRole("button", { name: "Selbst eintragen …" }).click();
+  await expect(page.locator("#manualKeepRow")).toBeVisible();
+  await expect(page.locator("#manualKeepCover")).toBeChecked();
+  await page.locator("#manualForm input[name=title]").fill("Zweite Fassung");
+  await expect(page.locator("#manualKeepCover")).toBeChecked();
+  await page.locator("#manualForm input[name=title]").fill("Ein ganz neues Buch");
+  await expect(page.locator("#manualKeepCover")).not.toBeChecked();
+  await page.locator("#manualForm input[name=title]").fill("Erste Fassung, neu");
+  await page.locator("#manualForm button[value=save]").click();
+  await expect.poll(() => manual.length).toBe(1);
+  expect(manual[0].keep_cover).toBe(true);
+  // unticked beside the choices: the pick brings its own cover
+  await keep.uncheck();
+  await card.getByRole("button", { name: "Übernehmen" }).click();
+  await expect.poll(() => chosen.length).toBe(1);
+  expect(chosen[0].keep_cover).toBe(false);
+  expect(coverAsked).toBeGreaterThan(0);
+  expect(errors.filter((e) => !e.includes("ERR_FAILED"))).toEqual([]);
 });
 
 test("Prüfen: alle Bücher ohne Zuordnung auf einmal neu erkennen – Duplikate und unpassende Anfragen zählen nicht mit", async ({ page }) => {

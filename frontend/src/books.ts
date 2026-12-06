@@ -47,6 +47,7 @@ const books = {
   data: null as AudiobooksStatus | null,
   filter: store.get<BookFilter>("bookFilter", "all"),
   open: new Set<string>(),                   // expanded cards
+  keepCover: new Map<string, boolean>(),      // "Eigenes Cover behalten" as ticked per job (unticked: the match's cover)
   focus: "",                                 // a job to show (picked on the Werkbank): scrolled to once it is drawn
   queries: {} as Record<string, string>,     // search box contents per job (survive re-renders)
   timer: undefined as number | undefined,
@@ -676,13 +677,32 @@ function jobCoverText(j: AudiobookJob): [string, string] {
   return rest.length ? [rest.join(" - "), first] : [first, ""];
 }
 
+/** The cover the job's files came with (their folder or embedded) – shown while it waits, kept when wanted. */
+function ownCoverUrl(j: AudiobookJob): string | null {
+  return j.cover ? `/api/audiobooks/${encodeURIComponent(j.id)}/cover` : null;
+}
+
+/** Ticked "Eigenes Cover behalten"? As chosen for this job – else a book of the library keeps its cover. */
+function keepsCover(j: AudiobookJob): boolean {
+  const chosen = books.keepCover.get(j.id) ?? j.hints?.keep_cover;
+  return typeof chosen === "boolean" ? chosen : j.origin === "library";
+}
+
+/** Two titles without a word in common: another book (its old cover would show the wrong one). */
+function otherTitle(a: string, b: string): boolean {
+  const words = (x: string): string[] => x.toLowerCase().split(/[^\p{L}\p{N}]+/u).filter((w) => w.length > 2);
+  const [wa, wb] = [words(a), words(b)];
+  return wa.length > 0 && wb.length > 0 && !wa.some((w) => wb.includes(w));
+}
+
 function bookCard(j: AudiobookJob): HTMLLIElement {
   const pct = Math.round((j.progress || 0) * 100);
   const isOpen = books.open.has(j.id) || j.status === "review";
   const li = el("li", { class: "book " + j.status, "data-job": j.id });
   const m = j.match;
+  const own = j.status === "review" || !m?.cover_url ? ownCoverUrl(j) : null;
   const head = el("div", { class: "book-head" },
-    m?.cover_url ? coverFor(m.cover_url, ...jobCoverText(j)) : coverArt(...jobCoverText(j)),
+    own ? coverFor(own, ...jobCoverText(j)) : m?.cover_url ? coverFor(m.cover_url, ...jobCoverText(j)) : coverArt(...jobCoverText(j)),
     el("div", { class: "book-main" },
       el("div", { class: "book-title" },
         el("span", { class: "name", title: j.source }, m?.title ? m.title : j.rel),
@@ -767,6 +787,14 @@ function bookDetails(j: AudiobookJob): HTMLDivElement {
 
   if (j.status === "review" || (j.candidates?.length && j.status !== "done")) {
     box.append(searchForm(j));
+    const own = ownCoverUrl(j);
+    if (own) {
+      const box2 = el("input", { type: "checkbox" }) as HTMLInputElement;
+      box2.checked = keepsCover(j);
+      box2.addEventListener("change", () => books.keepCover.set(j.id, box2.checked));
+      box.append(el("label", { class: "check keep-cover", title: t("Gilt für „Übernehmen“ und „Selbst eintragen“ – ohne Haken kommt das Cover vom Treffer") },
+        box2, coverFor(own, ...jobCoverText(j), "thumb mini"), el("span", {}, t("Eigenes Cover behalten"))));
+    }
     if (j.candidates?.length) {
       box.append(el("ul", { class: "cands" }, j.candidates.map((c, i) => candidate(j, c, i === 0))));
     } else {
@@ -930,7 +958,8 @@ async function decideConflict(j: AudiobookJob, what: "wrong-release" | "keep"): 
 
 async function chooseBook(j: AudiobookJob, c: Book, keep = false): Promise<void> {
   try {
-    await api("POST", `/api/audiobooks/${j.id}/choose`, { id: c.id || c.asin, asin: c.asin, region: c.region, keep });
+    const cover = books.keepCover.has(j.id) ? { keep_cover: books.keepCover.get(j.id) } : {};
+    await api("POST", `/api/audiobooks/${j.id}/choose`, { id: c.id || c.asin, asin: c.asin, region: c.region, keep, ...cover });
     follow(j.id, c.title);
     toast(t("„{title}“ wird abgelegt", { title: c.title }), "info");
     pollBooks(true);
@@ -960,8 +989,8 @@ function fillManual(c: Book): void {
     ...(c.cover_url ? [coverFor(c.cover_url, c.title, (c.authors || [])[0])] : []),
     el("span", {}, t("Vorlage: {source}", { source: SOURCE_NAMES[c.source || "audible"] || "Audible" })
       + (c.runtime_min ? " · " + fmtDuration(c.runtime_min * 60) : "") + " – "
-      + (c.asin ? t("Cover, ASIN und Kapitel kommen von dort, alles hier Eingetragene gilt.")
-        : t("Das Cover kommt von dort, alles hier Eingetragene gilt."))));
+      + (c.asin ? t("ASIN und Kapitel kommen von dort, das Cover auch, wenn du das eigene nicht behältst. Alles hier Eingetragene gilt.")
+        : t("Das Cover kommt von dort, wenn du das eigene nicht behältst. Alles hier Eingetragene gilt."))));
   source.hidden = false;
 }
 
@@ -979,6 +1008,19 @@ function manualBook(j: AudiobookJob, c: Book | null = null): void {
     field(f, "authors").value = j.hints?.author || "";
     field(f, "narrators").value = j.hints?.narrator || "";
   }
+  // the cover the files came with: kept (ticked) unless the title becomes another one altogether
+  const own = ownCoverUrl(j);
+  const keep = $<HTMLInputElement>("#manualKeepCover");
+  $("#manualKeepRow").hidden = !own;
+  $("#manualKeepThumb").replaceChildren(...(own ? [coverFor(own, ...jobCoverText(j), "thumb mini")] : []));
+  const before = j.hints?.title || jobCoverText(j)[0];
+  const title = field<HTMLInputElement>(f, "title");
+  let touched = books.keepCover.has(j.id);
+  const follow = (): void => { if (!touched) keep.checked = keepsCover(j) && !otherTitle(before, title.value); };
+  follow();
+  keep.onchange = () => { touched = true; };
+  title.oninput = follow;
+  d.dataset.keepShown = own ? "1" : "";
   d.showModal();
 }
 
@@ -1002,8 +1044,10 @@ async function saveManual(): Promise<void> {
   const data: Record<string, FormDataEntryValue> = Object.fromEntries(new FormData($<HTMLFormElement>("#manualForm")).entries());
   delete data.link;
   data.base_id = d.dataset.baseId || "";
+  const body: Record<string, unknown> = { ...data };
+  if (d.dataset.keepShown) body.keep_cover = $<HTMLInputElement>("#manualKeepCover").checked;
   try {
-    await api("POST", `/api/audiobooks/${d.dataset.jobId}/manual`, data);
+    await api("POST", `/api/audiobooks/${d.dataset.jobId}/manual`, body);
     follow(d.dataset.jobId, String(data.title || ""));
     toast(t("Wird mit deinen Angaben abgelegt"), "info");
     pollBooks(true);
@@ -1192,13 +1236,13 @@ async function correctSelected(): Promise<void> {
   if (!paths.length) return;
   const question = plural(paths.length,
     t("1 Hörbuch neu zuordnen? Es wird neu erkannt und wartet unter „Zu prüfen“ auf deine Wahl. Die alte Ablage bleibt, bis das korrigierte Hörbuch abgelegt ist."),
-    t("{n} Hörbücher neu zuordnen? Sie werden neu erkannt und warten unter „Zu prüfen“ auf deine Wahl. Die alte Ablage bleibt, bis das korrigierte Hörbuch abgelegt ist.", { n: paths.length }));
+    t("{n} Hörbücher neu zuordnen? Was sicher erkannt wird, wird gleich übernommen (ist es schon richtig, bleibt alles, wie es ist), der Rest wartet unter „Zu prüfen“ auf deine Wahl. Eigene Cover bleiben.", { n: paths.length }));
   if (!(await confirmBox(question, t("Korrigieren")))) return;
   let done = 0;
   const failed: string[] = [];
   for (const path of paths) {
     try {
-      await api("POST", "/api/library/correct", { path });
+      await api("POST", "/api/library/correct", { path, auto: paths.length > 1 });
       done++;
       books.libPicked.delete(path);
     } catch (e) { failed.push(`${path.split("/").pop() || path}: ${errMsg(e)}`); }

@@ -1702,6 +1702,10 @@ pub fn from_dnb(rec: roxmltree::Node) -> Option<Value> {
             "narrators": narrators.into_iter().take(6).collect::<Vec<_>>(), "publisher": opt_str(&publisher),
             "release_date": year, "runtime_min": marc_minutes(&extent), "format_type": format_type, "language": language,
             "description": first("520", "a"), "isbn": isbn,
+            // the German National Library has no pictures itself – its cover service (from the book trade) knows
+            // the ISBN, for audio books too
+            "cover_url": isbn.as_ref().filter(|i| i.len() == 13 || i.len() == 10)
+                .map(|i| format!("https://portal.dnb.de/opac/mvb/cover?isbn={i}")),
             "url": if idn.is_empty() { Value::Null } else { json!(format!("https://d-nb.info/{idn}")) },
         }),
     ))
