@@ -98,6 +98,17 @@ pub async fn detail(app: Arc<App>, _: Req, p: Params) -> Reply {
     }
 }
 
+/// Everything under "Zu prüfen" that waits for a match is recognised again in the background with the current rules.
+pub async fn rematch(app: Arc<App>, req: Req, _: Params) -> Reply {
+    match app.pipeline.rematch_waiting(&app) {
+        Some(n) => {
+            app.audit(&req.user_name(), &req.ip, "rematch", &n.to_string());
+            json_reply(json!({"count": n}))
+        }
+        None => error(409, t("Die Neuerkennung läuft schon", &[])),
+    }
+}
+
 pub async fn search(app: Arc<App>, req: Req, p: Params) -> Reply {
     if let Err(r) = job_or_404(&app, &p) {
         return r;

@@ -3,6 +3,11 @@
 What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`), a GitHub release and an image
 (`ghcr.io/larosen/hoerwerk:1.0.0`); `latest` is always the newest one.
 
+## 1.2.6 – 2026-12-06
+
+### Added
+- "Recognise all again" under "Zu prüfen": every book still waiting for a match is looked up again in the background with the current rules, one after another. Whatever is recognised for sure now is filed by itself; the others get fresh candidates. Duplicates and books that do not fit their request are left alone; a correction gets fresh candidates but always waits for a person. Admins only (`POST /api/audiobooks/rematch`).
+
 ## 1.2.5 – 2026-12-06
 
 - **Podcast seasons are recognised:** Audible lists the seasons of its podcasts ("Wahre Verbrechen. Der

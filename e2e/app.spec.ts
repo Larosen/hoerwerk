@@ -1578,6 +1578,36 @@ test("Prüfen: ein anderes Buch als angefragt wird nicht einfach abgelegt – l�
   expect(errors.filter((e) => !e.includes("409") && !e.includes("ERR_FAILED"))).toEqual([]);
 });
 
+test("Prüfen: alle Bücher ohne Zuordnung auf einmal neu erkennen – Duplikate und unpassende Anfragen zählen nicht mit", async ({ page }) => {
+  const base = { source: "/inbox/x", rel: "x", origin: "inbox", status: "review", stage: "convert", message: "Bitte Treffer auswählen", progress: 0,
+    files: ["01.mp3"], duration: 3600, hints: {}, candidates: [], match: null, region: "de", dest: null, error: null, converted_info: {}, duplicate: null };
+  const jobs = [
+    { ...base, id: "a", name: "Stenkelfeld 1" },
+    { ...base, id: "b", name: "Stenkelfeld 2" },
+    { ...base, id: "c", name: "Wahre Verbrechen 3" },
+    { ...base, id: "d", name: "Doppelt", duplicate: { path: "X/Doppelt", why: "title", quality: {} } },
+    { ...base, id: "e", name: "Andere Fassung", hints: { request_id: 1, request_conflict: "Die Länge passt nicht" } },
+  ];
+  await page.route(/\/api\/audiobooks(\?.*)?$/, (r) => r.fulfill({ json: { enabled: true, inbox: "/inbox", library: "/library", inbox_ok: true, library_ok: true,
+    last_scan: 1, scan_note: "", waiting: [], jobs, review: jobs.length } }));
+  await page.route("**/api/events*", (r) => r.abort());
+  let calls = 0;
+  await page.route("**/api/audiobooks/rematch", (r) => { calls++; return calls === 1 ? r.fulfill({ json: { count: 3 } })
+    : r.fulfill({ status: 409, json: { error: "Die Neuerkennung läuft schon" } }); });
+  const errors = watchErrors(page);
+  expect((await page.request.post("/api/auth/login", { headers: OWN, data: { ...ADMIN, remember: false } })).status()).toBe(200);
+  await page.goto("/books");
+  await page.locator("#bookFilter").getByRole("button", { name: /Zu prüfen/ }).click();
+  const bar = page.locator("#bookList .uc-bar");
+  await expect(bar).toContainText("3 Bücher ohne Zuordnung");
+  await bar.getByRole("button", { name: "Alle neu erkennen" }).click();
+  await expect(page.locator("#toast")).toContainText("3 Bücher werden neu erkannt");
+  expect(calls).toBe(1);
+  await page.locator("#bookList .uc-bar").getByRole("button", { name: "Alle neu erkennen" }).click();   // drawn afresh: usable again
+  await expect(page.locator("#toast")).toContainText("Die Neuerkennung läuft schon");
+  expect(errors.filter((e) => !e.includes("409") && !e.includes("ERR_FAILED"))).toEqual([]);
+});
+
 test("Fassungen: das Releases-Fenster zeigt die anderen Aufnahmen, ein unpassender Download fragt – verwerfen oder behalten", async ({ page }) => {
   await page.route("**/api/events*", (r) => r.abort());
   const request = { id: 9, book: { title: "Odyssee", authors: ["Homer"], narrators: ["Manfred Schradi"], release_date: "2013-05-01", runtime_min: 735 },

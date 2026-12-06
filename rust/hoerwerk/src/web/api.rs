@@ -117,6 +117,7 @@ fn handler_for(method: &str, path: &str) -> Handler {
         ("DELETE", "/api/audiobooks") => h!(super::audiobooks::clear),
         ("GET", "/api/audiobooks/paths") => h!(super::audiobooks::paths),
         ("POST", "/api/audiobooks/scan") => h!(super::audiobooks::scan),
+        ("POST", "/api/audiobooks/rematch") => h!(super::audiobooks::rematch),
         ("GET", "/api/audiobooks/{job_id}") => h!(super::audiobooks::detail),
         ("DELETE", "/api/audiobooks/{job_id}") => h!(super::audiobooks::remove),
         ("POST", "/api/audiobooks/{job_id}/search") => h!(super::audiobooks::search),

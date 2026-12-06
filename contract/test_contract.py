@@ -1223,6 +1223,24 @@ class Processing(ContractTest):
         books = self.admin.get("/api/library/books?q=richtig")["books"]
         self.assertEqual([b["title"] for b in books], ["Neuer Titel"])
 
+    def test_everything_waiting_for_a_match_is_recognised_again(self):
+        """ "Alle neu erkennen": the books under review without a match are looked up again in the background –
+        what is sure now goes on by itself; family members may not start it."""
+        self.book("Rita Rasch - Nochmal", "Nochmal")
+        job = self.job("Rita Rasch - Nochmal")
+        self.assertEqual(job["status"], "done", job)
+        back = self.admin.call("POST", f'/api/audiobooks/{job["id"]}/reopen')
+        self.assertEqual((back["status"], back["match"]), ("review", None))
+        self.assertEqual(self.family().call("POST", "/api/audiobooks/rematch", expect=None)[0], 403)
+        out = self.admin.call("POST", "/api/audiobooks/rematch")
+        self.assertGreaterEqual(out["count"], 1)   # other tests on this server may leave books under review too
+        again = self.job("Rita Rasch - Nochmal", until=("done", "failed"))
+        self.assertEqual(again["status"], "done", again)
+        self.assertTrue(os.path.isfile(again["dest"]))
+        # a book that is filed is not among the waiting ones any more: a second round leaves it where it is
+        self.admin.wait(lambda: self.admin.call("POST", "/api/audiobooks/rematch", expect=None)[0] == 200, 60, what="round over")
+        self.assertEqual(self.job("Rita Rasch - Nochmal")["dest"], again["dest"])
+
     def test_any_library_book_can_be_corrected(self):
         """Correcting works without the job that filed the book; a missing file says where it was looked for;
         "wrong edition" brings a filed book back for a new assignment."""

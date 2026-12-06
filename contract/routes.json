@@ -26,6 +26,12 @@
    "raw_body": false
   },
   {
+   "method": "POST",
+   "path": "/api/audiobooks/rematch",
+   "access": "admin",
+   "raw_body": false
+  },
+  {
    "method": "DELETE",
    "path": "/api/audiobooks/{job_id}",
    "access": "admin",

@@ -1451,6 +1451,66 @@ impl Pipeline {
         book.ok_or(PipeError::NotFound)
     }
 
+    /// The jobs under "Zu prüfen" that wait for a match to be chosen: recognised again one after another in the
+    /// background with the current rules – what is sure now goes on by itself, the others get fresh candidates (a
+    /// correction always waits for its person). None while a round is running already; else how many are waiting.
+    pub fn rematch_waiting(&self, app: &Arc<App>) -> Option<usize> {
+        static RUNNING: AtomicBool = AtomicBool::new(false);
+        let waiting: Vec<JobRef> = self
+            .list()
+            .iter()
+            .filter(|x| Self::waits_for_match(x))
+            .cloned()
+            .collect();
+        if waiting.is_empty() {
+            return Some(0);
+        }
+        if RUNNING.swap(true, Ordering::SeqCst) {
+            return None;
+        }
+        let n = waiting.len();
+        let app = app.clone();
+        std::thread::spawn(move || {
+            let p = &app.pipeline;
+            for slot in waiting {
+                if p.stopping.load(Ordering::SeqCst) {
+                    break;
+                }
+                {
+                    // chosen, cancelled or removed in the meantime: left alone
+                    if !Self::waits_for_match(&slot) || !p.list().iter().any(|x| Arc::ptr_eq(x, &slot)) {
+                        continue;
+                    }
+                    let mut j = slot.lock();
+                    j.status = "matching".into();
+                    j.candidates.clear();
+                }
+                p.save(&app);
+                p.do_match(&app, &slot);
+                let sure = {
+                    let mut j = slot.lock();
+                    if j.status == "matching" {
+                        j.status = "review".into();
+                    }
+                    j.matched.is_some()
+                };
+                if sure {
+                    p.requeue_if_waiting(&app, &slot);
+                } else {
+                    p.save(&app);
+                }
+            }
+            RUNNING.store(false, Ordering::SeqCst);
+        });
+        Some(n)
+    }
+
+    /// Under "Zu prüfen" because nobody has chosen a match yet (not a duplicate or a request that does not fit).
+    fn waits_for_match(slot: &JobRef) -> bool {
+        let j = slot.lock();
+        j.status == "review" && j.matched.is_none() && j.hints["request_conflict"].is_null() && j.duplicate.is_none()
+    }
+
     pub fn choose(&self, app: &Arc<App>, id: &str, cand_id: &str, asin: &str, region: &str) -> Res<JobRef> {
         let book = self.candidate(app, id, cand_id, asin, region)?;
         let slot = self.need(id)?;

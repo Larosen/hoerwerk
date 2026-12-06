@@ -207,6 +207,14 @@ function renderBooks(): void {
       el("button", { type: "button", class: "btn small ghost", title: t("Nimmt alle Einträge aus der Liste – Dateien und Bibliothek bleiben unberührt"),
         onclick: () => { void clearTrouble(jobs); } }, icon("check"), t("Alle als erledigt abhaken"))));
   }
+  // waiting for a match: all of them searched again at once with the current rules (what is sure now goes on by itself)
+  const unmatched = books.filter === "review" ? jobs.filter((j) => !j.match && !j.duplicate && !j.hints?.request_conflict) : [];
+  if (unmatched.length > 1) {
+    list.append(el("li", { class: "uc-bar" },
+      el("span", { class: "muted small" }, plural(unmatched.length, t("1 Buch ohne Zuordnung"), t("{n} Bücher ohne Zuordnung", { n: unmatched.length }))),
+      el("button", { type: "button", class: "btn small ghost", title: t("Sucht für alle Bücher ohne Zuordnung neu – was jetzt sicher erkannt wird, läuft von selbst weiter"),
+        onclick: (e: Event) => { void rematchAll(e.currentTarget as HTMLButtonElement); } }, icon("refresh"), t("Alle neu erkennen"))));
+  }
   for (const j of jobs) list.append(bookCard(j));
   if (wanted) setTimeout(() => spotlight(list.querySelector(`[data-job="${CSS.escape(wanted.id)}"]`)), 0);
 }
@@ -214,6 +222,19 @@ function renderBooks(): void {
 /** Open "Hörbücher" at one job (from the Werkbank). */
 function showJob(id: string): void {
   books.focus = id;                          // the page change loads the list afresh and draws it with this job in view
+}
+
+/** Every book under "Zu prüfen" without a match: recognised again in the background, one after another. */
+async function rematchAll(btn: HTMLButtonElement): Promise<void> {
+  btn.disabled = true;
+  try {
+    const r = await api<{ count: number }>("POST", "/api/audiobooks/rematch");
+    toast(plural(r.count, t("1 Buch wird neu erkannt"), t("{n} Bücher werden neu erkannt", { n: r.count })));
+    pollBooks(true);
+  } catch (e) {
+    toast(errMsg(e), "error");
+    btn.disabled = false;
+  }
 }
 
 /** All shown errors off the list (the jobs only: files in the inbox and books in the library stay). */
