@@ -1315,8 +1315,10 @@ class Processing(ContractTest):
             rel = os.path.relpath(os.path.dirname(self.job("Anna Autorin - Ungesehen")["dest"]), self.server.library)
             paths = self.admin.get("/api/library/books?ids=1")["paths"]
             self.assertIn(rel, paths)
-            item = lambda p: {"id": "li-" + p, "relPath": p, "path": "/audiobooks/" + p,
-                              "media": {"duration": 60, "metadata": {"title": p, "authorName": "A"}}}
+
+            def item(p):
+                return {"id": "li-" + p, "relPath": p, "path": "/audiobooks/" + p,
+                        "media": {"duration": 60, "metadata": {"title": p, "authorName": "A"}}}
             fake.extra_items[:] = [item(p) for p in paths if p != rel]
             res = self.admin.get("/api/abs/orphans")
             self.assertEqual(([u["path"] for u in res["unseen"]], res["orphans"], res["note"]), ([rel], [], None), res)
