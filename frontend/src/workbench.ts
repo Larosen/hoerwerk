@@ -4,7 +4,7 @@
 // it is. In the sidebar on wide screens (the free space under the menu); on the phone a slim bar above the tab bar,
 // only while something is on the bench. Admins see every job, family accounts their own requests.
 // ------------------------------------------------------------------------- //
-interface BenchItem { key: string; title: string; step: string; pct: number | null; href: string }
+interface BenchItem { key: string; title: string; step: string; pct: number | null; href: string; request?: number; job?: string }
 
 const bench = { timer: undefined as number | undefined, items: [] as BenchItem[], requests: [] as BookRequest[] };
 
@@ -22,7 +22,7 @@ function benchFromRequests(list: BookRequest[]): BenchItem[] {
       step = IMPORT_STATE[l.state]?.() || l.state;
       if (l.state === "converting") pct = Math.round(Math.min(1, l.progress || 0) * 100);
     }
-    return { key: `r${r.id}`, title: r.book.title, step, pct, href: "/requests" };
+    return { key: `r${r.id}`, title: r.book.title, step, pct, href: "/requests", request: r.id };
   });
 }
 
@@ -30,7 +30,7 @@ function benchFromJobs(jobs: AudiobookJob[], fromRequests: BenchItem[]): BenchIt
   const titles = new Set(fromRequests.map((b) => b.title.toLowerCase()));
   return jobs.filter((j) => ACTIVE_STATES.includes(j.status))
     .map((j) => ({ key: `j${j.id}`, title: j.match?.title || j.hints?.title || j.name, step: BOOK_STATUS[j.status] || j.status,
-      pct: j.status === "converting" ? Math.round((j.progress || 0) * 100) : null, href: "/books" }))
+      pct: j.status === "converting" ? Math.round((j.progress || 0) * 100) : null, href: "/books", job: j.id }))
     .filter((b) => !titles.has(b.title.toLowerCase()));       // a request being imported is shown once, as the request
 }
 
@@ -52,7 +52,7 @@ function renderBench(): void {
   }
   const shown = items.slice(0, BENCH_MAX);
   $("#workbenchList").replaceChildren(...shown.map((b, i) => el("li", {},
-    el("a", { href: b.href, class: "wb-item", title: `${b.title} – ${b.step}` },
+    el("a", { href: b.href, class: "wb-item", title: `${b.title} – ${b.step}`, onclick: () => { if (b.request) showRequest(b.request); else if (b.job) showJob(b.job); } },
       el("span", { class: "wb-title" }, b.title),
       el("span", { class: "wb-step" }, b.pct !== null ? `${b.step} · ${b.pct} %` : b.step,
         i === 0 && items.length > 1 ? el("span", { class: "wb-plus" }, ` · +${items.length - 1}`) : null),

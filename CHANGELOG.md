@@ -24,6 +24,8 @@ What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`)
   are fixed (huge dates from an indexer, overlong file names from a template, a huge padding in a template). Moving a
   folder to another disk is atomic, and links in a download are copied as links.
 - **Automatic · OLED** theme: light by day, true black at night.
+- **Werkbank:** tapping an entry goes straight to that request or job – a series card unfolds at that volume and the
+  entry lights up for a moment – instead of only to the top of the page.
 - **Second factor:** *Open in the app* opens the authenticator app again.
 - **Documentation:** a README written for people, a section on quantum computers in `SECURITY.md`, and the roadmap now
   says which further free sources were checked and why none of them allows what Hörwerk does.

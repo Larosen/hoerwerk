@@ -244,6 +244,17 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Attrs = {}, ..
   return n;
 }
 
+/** Bring an entry into view and let it light up for a moment – where a link to it (e.g. from the Werkbank) led. */
+function spotlight(node: Element | null): void {
+  if (!node) return;
+  const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  node.scrollIntoView({ block: "center", behavior: calm ? "auto" : "smooth" });
+  node.classList.remove("spotlight");
+  void (node as HTMLElement).offsetWidth;              // restart the glow when it is asked for again
+  node.classList.add("spotlight");
+  setTimeout(() => node.classList.remove("spotlight"), 2400);
+}
+
 /** An icon from the sprite in index.html (``<symbol id="i-…">``). */
 function icon(name: string, label?: string): SVGSVGElement {
   const NS = "http://www.w3.org/2000/svg";

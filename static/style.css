@@ -297,8 +297,13 @@ legend { font-weight: 620; font-size: 14px; padding: 0 10px 0 0; color: var(--te
 }
 [aria-busy="true"]:not(button):not(.btn) { cursor: progress; }
 
+/* where a link led (spotlight() in core.ts): a short glow around the entry */
+.spotlight { animation: spotlight 2.4s ease-out; border-radius: var(--radius-sm); }
+@keyframes spotlight { 0%, 35% { box-shadow: 0 0 0 2px var(--accent); background-color: var(--accent-soft); } }
+
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }
+  .spotlight { animation-duration: 4s; }
   .toast-item, .did-fail, .skeleton .sk-thumb, .skeleton .sk-line { animation: none !important; }
   .spinner { animation-duration: 2s; }     /* still turns – it is the only sign that something runs */
 }
