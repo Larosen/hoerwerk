@@ -1233,11 +1233,13 @@ class Processing(ContractTest):
         self.assertEqual((back["status"], back["match"]), ("review", None))
         self.assertEqual(self.family().call("POST", "/api/audiobooks/rematch", expect=None)[0], 403)
         out = self.admin.call("POST", "/api/audiobooks/rematch")
-        self.assertEqual(out["count"], 1)
+        self.assertGreaterEqual(out["count"], 1)   # other tests on this server may leave books under review too
         again = self.job("Rita Rasch - Nochmal", until=("done", "failed"))
         self.assertEqual(again["status"], "done", again)
         self.assertTrue(os.path.isfile(again["dest"]))
-        self.assertEqual(self.admin.call("POST", "/api/audiobooks/rematch")["count"], 0)   # nothing waits any more
+        # a book that is filed is not among the waiting ones any more: a second round leaves it where it is
+        self.admin.wait(lambda: self.admin.call("POST", "/api/audiobooks/rematch", expect=None)[0] == 200, 60, what="round over")
+        self.assertEqual(self.job("Rita Rasch - Nochmal")["dest"], again["dest"])
 
     def test_any_library_book_can_be_corrected(self):
         """Correcting works without the job that filed the book; a missing file says where it was looked for;
