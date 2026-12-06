@@ -584,15 +584,31 @@ pub async fn delete_books(app: Arc<App>, req: Req, _: HashMap<String, String>) -
     json_reply(json!({"deleted": deleted.len(), "failed": failed}))
 }
 
-/// Audiobookshelf entries whose folder is gone (shown as "missing" there), each with the book that replaced it.
+/// The reconciliation with Audiobookshelf: its entries whose folder is gone (shown as "missing" there), each with
+/// the book that replaced it, and the books of the library it does not show at all.
 pub async fn abs_orphans(app: Arc<App>, _: Req, _: HashMap<String, String>) -> Reply {
     let a = app.clone();
-    let res = tokio::task::spawn_blocking(move || a.abs.orphans(&a.library.root, &a.library.entries()))
+    let res = tokio::task::spawn_blocking(move || a.abs.reconcile(&a.library.root, &a.library.entries()))
         .await
         .expect("worker thread");
     match res {
-        Ok(list) => json_reply(json!({"orphans": list})),
+        Ok(v) => json_reply(v),
         Err(e) => error(502, e.message),
+    }
+}
+
+/// Have Audiobookshelf read its library again now (instead of waiting for its own schedule).
+pub async fn abs_scan(app: Arc<App>, _: Req, _: HashMap<String, String>) -> Reply {
+    if !app.abs.configured() {
+        return error(400, t("Audiobookshelf ist noch nicht eingerichtet", &[]));
+    }
+    let a = app.clone();
+    match tokio::task::spawn_blocking(move || a.abs.scan_now())
+        .await
+        .expect("worker thread")
+    {
+        None => json_reply(json!({"ok": true})),
+        Some(e) => error(502, e),
     }
 }
 

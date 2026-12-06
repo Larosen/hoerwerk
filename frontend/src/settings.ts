@@ -200,21 +200,30 @@ interface AbsOrphan {
   id: string; path: string; title: string; author: string; asin: string | null;
   replaced_by: string | null; replaced_in: "abs" | "library" | null;
 }
+interface AbsUnseen { path: string; title: string; author: string }
+interface AbsReconcile { orphans: AbsOrphan[]; unseen: AbsUnseen[]; items: number; books: number; note: string | null }
 
-/** Audiobookshelf entries whose folder is gone: the replaced ones ticked (the book is there under another folder),
- *  the rest to tick by hand. Only the entries go – Audiobookshelf deletes no file for it. */
+/** The reconciliation with Audiobookshelf, both ways. Entries whose folder is gone: the replaced ones ticked (the
+ *  book is there under another folder), the rest to tick by hand – only the entries go, Audiobookshelf deletes no
+ *  file for it. And the books of the library Audiobookshelf does not show at all, with a button that has it read
+ *  the library in again. */
 async function checkAbsOrphans(): Promise<void> {
-  let list: AbsOrphan[];
-  try { list = (await api<{ orphans: AbsOrphan[] }>("GET", "/api/abs/orphans")).orphans; }
+  let res: AbsReconcile;
+  try { res = await api<AbsReconcile>("GET", "/api/abs/orphans"); }
   catch (e) { toast(errMsg(e), true); return; }
-  if (!list.length) { toast(t("Audiobookshelf hat keine verwaisten Einträge")); return; }
+  const { orphans: list, unseen } = res;
+  if (!list.length && !unseen.length && !res.note) {
+    toast(t("Audiobookshelf und Bibliothek stimmen überein ({n} Bücher)", { n: res.books }));
+    return;
+  }
   const boxes = new Map<string, HTMLInputElement>();
   const ok = el("button", { type: "button", class: "btn primary danger" });
-  const cancel = el("button", { type: "button", class: "btn ghost" }, t("Abbrechen"));
+  const cancel = el("button", { type: "button", class: "btn ghost" }, t("Schließen"));
   const count = (): void => {
     const n = [...boxes.values()].filter((b) => b.checked).length;
     ok.textContent = t("Entfernen ({n})", { n });
     ok.disabled = !n;
+    ok.hidden = !list.length;
   };
   const rows = list.map((o) => {
     const box = el("input", { type: "checkbox", checked: !!o.replaced_by, onchange: count });
@@ -228,10 +237,30 @@ async function checkAbsOrphans(): Promise<void> {
         : t("Ordner fehlt, kein Ersatz in der Bibliothek: {path}", { path: o.path }))));
   });
   const replaced = list.filter((o) => o.replaced_by).length;
+  const scan = el("button", { type: "button", class: "btn small" }, t("Audiobookshelf jetzt einlesen lassen"));
+  scan.addEventListener("click", async () => {
+    scan.disabled = true;
+    try {
+      await api("POST", "/api/abs/scan", {});
+      toast(t("Audiobookshelf liest die Bibliothek ein – danach noch einmal abgleichen"));
+    } catch (e) { scan.disabled = false; toast(errMsg(e), true); }
+  });
   const d = el("dialog", { class: "wide" }, el("div", { class: "dialog-body" },
-    el("h2", {}, t("Verwaiste Einträge in Audiobookshelf")),
-    el("p", { class: "muted small" }, t("{n} Einträge, deren Ordner es nicht mehr gibt – {r} davon liegen fehlerfrei in einem anderen Ordner (in Audiobookshelf oder in der Bibliothek). Entfernt wird nur der Eintrag in Audiobookshelf.", { n: list.length, r: replaced })),
-    el("div", { class: "chap-preview" }, rows),
+    el("h2", {}, t("Abgleich mit Audiobookshelf")),
+    res.note ? el("p", { class: "abs-note" }, res.note) : "",
+    list.length ? [
+      el("h3", {}, t("Verwaiste Einträge")),
+      el("p", { class: "muted small" }, t("{n} Einträge, deren Ordner es nicht mehr gibt – {r} davon liegen fehlerfrei in einem anderen Ordner (in Audiobookshelf oder in der Bibliothek). Entfernt wird nur der Eintrag in Audiobookshelf.", { n: list.length, r: replaced })),
+      el("div", { class: "chap-preview" }, rows),
+    ] : "",
+    unseen.length ? [
+      el("h3", {}, t("In Audiobookshelf nicht zu sehen")),
+      el("p", { class: "muted small" }, t("{n} Bücher liegen in der Bibliothek, aber Audiobookshelf zeigt sie nicht. Meist ist es noch nicht eingelesen; sonst fehlen Leserechte auf den Ordner, oder Audiobookshelf ignoriert ihn (z. B. eine .ignore-Datei).", { n: unseen.length })),
+      el("div", { class: "chap-preview" }, unseen.map((u) => el("div", { class: "abs-orphan" },
+        el("b", {}, u.title || u.path), " ", el("span", { class: "muted small" }, u.author),
+        el("span", { class: "muted small sub" }, u.path)))),
+    ] : "",
+    unseen.length || res.note ? el("div", { class: "row gap wrap" }, scan) : "",
     el("div", { class: "dialog-actions" }, cancel, ok)));
   const close = (): void => { if (d.open) d.close(); d.remove(); };
   cancel.addEventListener("click", close);
@@ -240,8 +269,8 @@ async function checkAbsOrphans(): Promise<void> {
     const ids = [...boxes.entries()].filter(([, b]) => b.checked).map(([id]) => id);
     ok.disabled = true;
     try {
-      const res = await api<{ removed: number }>("POST", "/api/abs/orphans", { ids });
-      toast(plural(res.removed, t("1 Eintrag aus Audiobookshelf entfernt"), t("{n} Einträge aus Audiobookshelf entfernt", { n: res.removed })));
+      const r = await api<{ removed: number }>("POST", "/api/abs/orphans", { ids });
+      toast(plural(r.removed, t("1 Eintrag aus Audiobookshelf entfernt"), t("{n} Einträge aus Audiobookshelf entfernt", { n: r.removed })));
       close();
     } catch (e) { ok.disabled = false; toast(errMsg(e), true); }
   });

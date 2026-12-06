@@ -328,6 +328,8 @@ class Accounts(ContractTest):
         self.assertIn("Audiobookshelf", data["error"])
         self.assertEqual(self.admin.call("POST", "/api/abs/orphans", {"ids": []}, expect=None)[0], 400)
         self.assertEqual(self.family().call("GET", "/api/abs/orphans", expect=None)[0], 403)
+        self.assertEqual(self.admin.call("POST", "/api/abs/scan", {}, expect=None)[0], 400)
+        self.assertEqual(self.family().call("POST", "/api/abs/scan", {}, expect=None)[0], 403)
 
     def test_last_admin_stays(self):
         me = self.admin.get("/api/auth/me")
@@ -1302,6 +1304,36 @@ class Processing(ContractTest):
             self.assertFalse(moved["abs"]["token_set"])
         finally:
             self.admin.call("PUT", "/api/sources", {"abs": {"url": ""}, "plex": {"url": ""}})
+            fake.close()
+
+    def test_reconciliation_shows_books_audiobookshelf_does_not_know(self):
+        """Both ways: a filed book Audiobookshelf has no item for is listed, and goes from the list once it has."""
+        fake = FakeMediaServers()
+        try:
+            self.admin.call("PUT", "/api/sources", {"abs": {"url": fake.url, "token": "abs-geheim-123", "library": "lib-books"}})
+            self.book("Anna Autorin - Ungesehen", "Ungesehen")
+            rel = os.path.relpath(os.path.dirname(self.job("Anna Autorin - Ungesehen")["dest"]), self.server.library)
+            paths = self.admin.get("/api/library/books?ids=1")["paths"]
+            self.assertIn(rel, paths)
+
+            def item(p):
+                return {"id": "li-" + p, "relPath": p, "path": "/audiobooks/" + p,
+                        "media": {"duration": 60, "metadata": {"title": p, "authorName": "A"}}}
+            fake.extra_items[:] = [item(p) for p in paths if p != rel]
+            res = self.admin.get("/api/abs/orphans")
+            self.assertEqual(([u["path"] for u in res["unseen"]], res["orphans"], res["note"]), ([rel], [], None), res)
+            fake.extra_items.append(item(rel))
+            self.assertEqual(self.admin.get("/api/abs/orphans")["unseen"], [])
+            # Audiobookshelf knows nearly nothing: said once, instead of every book listed
+            if len(paths) > 5:
+                fake.extra_items.clear()
+                res = self.admin.get("/api/abs/orphans")
+                self.assertEqual(res["unseen"], [])
+                self.assertIn("Audiobookshelf", res["note"])
+            self.assertEqual(self.admin.call("POST", "/api/abs/scan", {}), {"ok": True})
+            self.assertIn(("POST", "/api/libraries/lib-books/scan"), [c[:2] for c in fake.calls])
+        finally:
+            self.admin.call("PUT", "/api/sources", {"abs": {"url": ""}})
             fake.close()
 
     def test_family_links_audiobookshelf_and_sees_what_they_heard(self):

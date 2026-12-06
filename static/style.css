@@ -1485,6 +1485,7 @@ table.users input.quota { width: 56px; }
 .enrich-current { display: block; margin-top: 2px; }
 .abs-orphan { align-items: flex-start; padding: 6px 0; }
 .abs-orphan .sub { display: block; overflow-wrap: anywhere; }
+.abs-note { border: 1px solid var(--warn-border); background: var(--warn-soft); border-radius: 8px; padding: 10px; font-size: 13px; }
 
 /* "Erste Schritte": the admin's checklist on the start page until the setup is done */
 .setup-card { margin: 0 0 16px; padding: 16px 18px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--panel); box-shadow: var(--shadow); }

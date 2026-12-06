@@ -806,6 +806,12 @@
    "raw_body": false
   },
   {
+   "method": "POST",
+   "path": "/api/abs/scan",
+   "access": "admin",
+   "raw_body": false
+  },
+  {
    "method": "GET",
    "path": "/api/users/{uid}/purge",
    "access": "admin",
