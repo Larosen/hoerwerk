@@ -452,6 +452,14 @@ pub fn tidy_title(title: &str) -> String {
             "",
         );
         t = sub(rx!(r"(?i)\s*\[[^\]]*\b(?:edition|ausgabe)\b[^\]]*\]\s*\d*\s*$"), &t, "");
+        // "Yoko (German Edition)": a language or Kindle edition in round brackets – "(Full-Cast Edition)" stays
+        t = sub(
+            rx!(
+                r"(?i)\s*\(\s*(?:german|english|french|spanish|italian|dutch|deutsche|englische|kindle)\s+(?:edition|ausgabe)\s*\)\s*\d*\s*$"
+            ),
+            &t,
+            "",
+        );
         t = sub(rx!(r"\s*\(Ein [^()]*(?:Krimi|Thriller|Roman|Fall)[^()]*\)\s*$"), &t, "");
         if t == before {
             break;
@@ -1089,6 +1097,9 @@ pub fn score(book: &Value, hints: &Value) -> Value {
     });
     let mut total = match d_score {
         Some(d) => t_score * 0.55 + a_score * 0.25 + d * 0.20,
+        // the files have a runtime, the candidate has none: unknown counts half – a library record without runtime
+        // and cover must not rank above a shop edition whose runtime fits
+        None if dur != 0.0 => t_score * 0.55 + a_score * 0.25 + 0.5 * 0.20,
         None => t_score * 0.65 + a_score * 0.35,
     };
     if n_score > 0.8 {
@@ -1110,12 +1121,14 @@ pub fn rank(books: &[Value], hints: &Value) -> Vec<Value> {
             b
         })
         .collect();
-    // ties: unabridged before abridged/dramatised editions
+    // ties: unabridged before abridged/dramatised editions, then the one with a cover
+    let coverless = |b: &Value| b["cover_url"].as_str().is_none_or(str::is_empty);
     out.sort_by(|a, b| {
         sc(b)
             .partial_cmp(&sc(a))
             .unwrap_or(std::cmp::Ordering::Equal)
             .then((a["format_type"] != "unabridged").cmp(&(b["format_type"] != "unabridged")))
+            .then(coverless(a).cmp(&coverless(b)))
     });
     out
 }
@@ -2272,6 +2285,12 @@ mod tests {
         assert_eq!(super::tidy_title("VIEWS (Ungekürzt)"), "VIEWS");
         assert_eq!(super::tidy_title("Messer (Ein Harry-Hole-Krimi 14)"), "Messer");
         assert_eq!(super::tidy_title("Reihe [German Edition] 1"), "Reihe");
+        assert_eq!(super::tidy_title("Yoko (German Edition)"), "Yoko");
+        assert_eq!(super::tidy_title("Der Insasse (Deutsche Ausgabe)"), "Der Insasse");
+        assert_eq!(
+            super::tidy_title("Harry Potter and the Sorcerer's Stone (Full-Cast Edition)"),
+            "Harry Potter and the Sorcerer's Stone (Full-Cast Edition)"
+        );
         assert_eq!(super::tidy_title("Der Schimmelreiter"), "Der Schimmelreiter");
     }
 
@@ -2422,6 +2441,30 @@ mod tests {
         assert!(auto_match(&ranked, 0.85).is_none());
         // switched off: nothing is asked
         assert!(providers.lookup(&hints, "de", false).0.is_empty());
+    }
+
+    #[test]
+    fn a_library_record_without_runtime_does_not_beat_the_shop_edition_that_fits() {
+        // "Yoko" (6 h 55 min): the National Library knows title and author only, Audible calls it "(German Edition)"
+        let hints = json!({"title": "Yoko", "author": "Bernhard Aichner", "duration": 24900.0,
+                           "query": "Yoko Bernhard Aichner"});
+        let dnb = json!({"source": "dnb", "title": "Yoko", "authors": ["Bernhard Aichner"], "cover_url": null});
+        let shop = normalize_product(
+            &json!({"asin": "B0D8BWYDH9", "title": "Yoko (German Edition)", "runtime_length_min": 414,
+                    "authors": [{"name": "Bernhard Aichner"}], "narrators": [{"name": "Vera Teltz"}],
+                    "series": [{"title": "Die Rache-Reihe", "sequence": "1"}],
+                    "product_images": {"500": "https://c.example/yoko.jpg"}}),
+            "de",
+        );
+        let ranked = rank(&[dnb, shop], &hints);
+        assert_eq!(s(&ranked[0], "title"), "Yoko");
+        assert_eq!(s(&ranked[0], "source"), "audible", "{ranked:?}");
+        assert!(sc(&ranked[0]) >= 0.95, "{ranked:?}");
+        assert!(sc(&ranked[1]) <= 0.9, "unknown runtime counts half: {ranked:?}");
+        assert_eq!(
+            auto_match(&ranked, 0.8).map(|b| b["asin"].clone()),
+            Some(json!("B0D8BWYDH9"))
+        );
     }
 
     #[test]

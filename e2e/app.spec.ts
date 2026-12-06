@@ -176,6 +176,29 @@ test("Zuordnung: die Liste sagt, warum ein Buch drinsteht, und „So belassen“
   expect(errors).toEqual([]);
 });
 
+test("Bibliothek: mehrere ausgewählte Bücher auf einmal neu zuordnen", async ({ page }) => {
+  const errors = await open(page);
+  const mk = (n: number) => ({ path: `A/Buch ${n}`, title: `Buch ${n}`, authors: ["A"], series: null, series_position: null, asin: null,
+    format: "m4b", files: 1, findings: ["no_asin"] });
+  await page.route("**/api/library/books?*", (r) => r.fulfill({ json: { total: 3, offset: 0, books: [mk(1), mk(2), mk(3)] } }));
+  const corrected: string[] = [];
+  await page.route("**/api/library/correct", async (r) => {
+    corrected.push(r.request().postDataJSON().path);
+    await r.fulfill({ json: { id: corrected.length, name: "x", status: "queued" } });
+  });
+  await page.locator("nav.tabs").getByRole("link", { name: /Hörbücher/ }).click();
+  await page.locator("#bookFilter").getByRole("button", { name: /Bibliothek/ }).click();
+  const rows = page.locator(".lib-row .lib-check input");
+  await rows.nth(0).check();
+  await rows.nth(2).check();
+  await page.locator("#libBar").getByRole("button", { name: "Neu zuordnen" }).click();
+  await expect(page.locator("#confirmText")).toContainText("2 Hörbücher neu zuordnen?");
+  await page.locator("#confirmOk").click();
+  await expect.poll(() => corrected).toEqual(["A/Buch 1", "A/Buch 3"]);              // one after another, only the ticked ones
+  await expect(page.locator("#bookFilter").getByRole("button", { name: /Zu prüfen/ })).toHaveClass(/\bon\b/);
+  expect(errors).toEqual([]);
+});
+
 test("Bibliothek: alle auswählen (auch die noch nicht geladenen) – dann ist Löschen gesperrt; viele löschen nur mit einem Wort", async ({ page }) => {
   const errors = await open(page);
   const mk = (n: number) => ({ path: `A/Buch ${n}`, title: `Buch ${n}`, authors: ["A"], series: null, series_position: null, asin: null, format: "m4b", files: 1 });

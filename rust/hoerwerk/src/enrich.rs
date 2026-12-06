@@ -126,11 +126,13 @@ fn lookup_hints(entry: &Value, book: &Value, dur: f64) -> Value {
     let isbn = crate::isbn::find_in(&[s(book, "isbn"), s(entry, "isbn")])
         .or_else(|| crate::isbn::in_asin(s(entry, "asin")))
         .map_or(Value::Null, |i| json!(i));
+    // "Frühling der Revolution (Ungekürzt)": compared without the clutter the shop titles are cleaned of as well
+    let title = audible::tidy_title(s(entry, "title"));
     json!({
         // no ASIN: the lookup is to find the edition by title and length (a linked one may be the wrong one)
         "isbn": isbn,
-        "title": entry["title"], "author": entry["authors"].as_array().and_then(|a| a.first()).cloned().unwrap_or(Value::Null),
-        "duration": dur, "query": format!("{} {}", entry["title"].as_str().unwrap_or(""), book["authors"].as_array().and_then(|a| a.first()).and_then(Value::as_str).unwrap_or("")),
+        "title": title, "author": entry["authors"].as_array().and_then(|a| a.first()).cloned().unwrap_or(Value::Null),
+        "duration": dur, "query": format!("{title} {}", book["authors"].as_array().and_then(|a| a.first()).and_then(Value::as_str).unwrap_or("")),
     })
 }
 

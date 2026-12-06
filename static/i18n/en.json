@@ -2034,5 +2034,10 @@
  "{name} ist gerade nicht erreichbar": "{name} cannot be reached right now",
  "{name} nicht erreichbar: {reason}": "{name} not reachable: {reason}",
  "HTTPS wird geprüft, sobald der Proxy vertrauenswürdig ist": "HTTPS is checked once the proxy is trusted",
- "Hörwerk liest „X-Forwarded-Proto“ nur von Proxys in TRUSTED_PROXIES.": "Hörwerk reads “X-Forwarded-Proto” only from proxies in TRUSTED_PROXIES."
+ "Hörwerk liest „X-Forwarded-Proto“ nur von Proxys in TRUSTED_PROXIES.": "Hörwerk reads “X-Forwarded-Proto” only from proxies in TRUSTED_PROXIES.",
+ "1 Hörbuch neu zuordnen? Es wird neu erkannt und wartet unter „Zu prüfen“ auf deine Wahl. Die alte Ablage bleibt, bis das korrigierte Hörbuch abgelegt ist.": "Match 1 audiobook again? It is recognised again and waits under “To review” for your choice. The old files stay until the corrected audiobook is filed.",
+ "1 Hörbuch wird neu erkannt": "1 audiobook is being recognised again",
+ "Die ausgewählten Hörbücher neu erkennen lassen – sie warten danach unter „Zu prüfen“ nacheinander auf deine Wahl": "Recognise the selected audiobooks again – they then wait one after another under “To review” for your choice",
+ "{n} Hörbücher neu zuordnen? Sie werden neu erkannt und warten unter „Zu prüfen“ auf deine Wahl. Die alte Ablage bleibt, bis das korrigierte Hörbuch abgelegt ist.": "Match {n} audiobooks again? They are recognised again and wait under “To review” for your choice. The old files stay until the corrected audiobook is filed.",
+ "{n} Hörbücher werden neu erkannt": "{n} audiobooks are being recognised again"
 }

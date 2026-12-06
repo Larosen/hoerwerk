@@ -3,6 +3,18 @@
 What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`), a GitHub release and an image
 (`ghcr.io/larosen/hoerwerk:1.0.0`); `latest` is always the newest one.
 
+## 1.2.3 – 2026-12-06
+
+- **Library books keep their right edition when matched again:** Audible.de names many books "Yoko (German
+  Edition)". That suffix is now removed like "(Ungekürzt)" already was, so the shop edition is no longer scored
+  far too low (67 % instead of 100 %). A record without runtime (such as one from the German National Library)
+  can no longer reach 100 % against a book whose length is known: an unknown runtime counts half. On equal scores
+  the candidate with a cover comes first. Together this lets *Tidy up → Match all* link far more books by itself,
+  and *Match again* proposes the edition with cover, narrator and series instead of the bare library record.
+- **Match several books again at once:** tick books in the library and choose *Match again* in the selection
+  bar; they are recognised one after another and wait under *To review*.
+- Library titles are compared without "(Ungekürzt)" and similar clutter when Hörwerk looks for their edition.
+
 ## 1.2.2 – 2026-12-06
 
 - **No more empty start page:** *Discover → By genre* without a chosen genre used to show nothing but "pick a
