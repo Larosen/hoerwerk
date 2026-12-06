@@ -3,6 +3,8 @@
 //! book always stays inside the library. Seeded: a failure names its round and repeats the same way.
 //! More rounds: HOERWERK_FUZZ_ROUNDS=20000 cargo test robust
 
+#![cfg(test)]
+
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Component, Path};
 use std::time::{Duration, Instant};
