@@ -231,7 +231,7 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Attrs = {}, ..
     if (k === "class") n.className = String(v);
     else if (k.startsWith("on")) n.addEventListener(k.slice(2), v as EventListener);
     else if (k === "html") n.innerHTML = String(v);   // only ever used with our own static texts
-    else if ((k === "href" || k === "src") && !/^(https?:\/\/|#|\/|blob:)/i.test(String(v ?? ""))) continue;   // no javascript:/data: from foreign data
+    else if ((k === "href" || k === "src") && !/^(https?:\/\/|#|\/|blob:|otpauth:\/\/totp\/)/i.test(String(v ?? ""))) continue;   // no javascript:/data: from foreign data; otpauth: opens the authenticator app
     else if (v !== false && v != null) n.setAttribute(k, v === true ? "" : String(v));
   }
   const add = (c: Child): void => {

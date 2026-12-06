@@ -1048,6 +1048,8 @@ test("Zweitfaktor: einrichten, dann Anmeldung nur mit Code", async ({ page, brow
   await ole.locator("#accountBtn").click();
   await ole.locator("#totpBox").getByRole("button", { name: "Einrichten" }).click();
   const secret = (await ole.locator("code.secret").innerText()).replace(/\s/g, "");
+  // the link opens the authenticator app (otpauth://), with the same secret
+  await expect(ole.locator("#totpBox a", { hasText: "In der App öffnen" })).toHaveAttribute("href", new RegExp(`^otpauth://totp/.*secret=${secret}`));
   await ole.locator("#totpBox input.code").fill(totp(secret));
   await ole.locator("#totpBox").getByRole("button", { name: "Bestätigen" }).click();
   await expect(ole.locator("#totpBox")).toContainText("Aktiv");
