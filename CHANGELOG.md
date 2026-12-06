@@ -3,6 +3,17 @@
 What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`), a GitHub release and an image
 (`ghcr.io/larosen/hoerwerk:1.0.0`); `latest` is always the newest one.
 
+## 1.2.7 – 2026-12-06
+
+### Changed
+- Corrections asked for in bulk ("Neu zuordnen" for several library books, "Alle neu erkennen") take a sure match right away instead of waiting under "Zu prüfen". When the sure match is the book that is filed already, nothing is touched at all ("Unverändert"). A single correction still waits for your pick.
+- A re-filed library book keeps its folder: the old files step aside inside it and the folder is renamed when the new data asks for another place, instead of a new folder being made. Audiobookshelf recognises it as the same book (no new entry under "recently added"); when the path stays the same, Plex keeps it too.
+- Covers: a book of the library keeps its own cover when it is corrected – also when the chosen match brings another one – unless the title changes to another book altogether. "Eigenes Cover behalten" beside the choices and in "Selbst eintragen" shows the current cover and lets you decide; it unticks itself when you type a completely different title.
+
+### Added
+- Matches from the German National Library get a cover from its cover service (by ISBN).
+- The cover a book under review came with is shown on its card (`GET /api/audiobooks/{job_id}/cover`).
+
 ## 1.2.6 – 2026-12-06
 
 ### Added

@@ -1522,3 +1522,8 @@ table.users input.quota { width: 56px; }
 .bin-box label.inline-setting { display: inline-flex; flex-direction: row; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0; white-space: normal; }
 .bin-box input[type=number] { width: 5em; }
 .bin-box p { margin: 0; }
+
+/* "Eigenes Cover behalten": the cover the files came with, beside the choice to keep it */
+label.check.keep-cover { margin: 8px 0; white-space: normal; }
+label.check.keep-cover .thumb.mini { width: 32px; height: 32px; border-radius: 4px; object-fit: cover; flex: none; font-size: 9px; }
+label.check.keep-cover small { display: block; color: var(--muted); font-size: 12px; }

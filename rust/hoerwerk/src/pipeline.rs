@@ -190,6 +190,10 @@ pub struct Job {
     /// taken back for a correction: never filed automatically, a person picks the right book
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub review_first: bool,
+    /// a correction asked for in bulk ("Neu zuordnen" for several books, "Alle neu erkennen"): a sure match is
+    /// taken without asking – and one that is the book already filed leaves the files alone
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_sure: bool,
     #[serde(default)]
     pub filing: Option<Value>,
 }
@@ -257,6 +261,7 @@ impl Job {
             pack: None,
             gentle: false,
             review_first: false,
+            auto_sure: false,
             filing: None,
         }
     }
@@ -507,6 +512,26 @@ fn real(p: &Path) -> PathBuf {
 
 fn visible(name: &str) -> bool {
     !(name.starts_with('_') || crate::trash::system_folder(name))
+}
+
+/// Everything inside a folder goes, the folder stays.
+fn clear_dir(dir: &Path) {
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            let _ = if p.is_dir() && !p.is_symlink() {
+                std::fs::remove_dir_all(&p)
+            } else {
+                std::fs::remove_file(&p)
+            };
+        }
+    }
+}
+
+/// Two titles without a word in common: another book, not a spelling of the same one.
+pub fn other_title(old: &str, new: &str) -> bool {
+    let (a, b) = (crate::words::title_words(old), crate::words::title_words(new));
+    !a.is_empty() && !b.is_empty() && !a.iter().any(|w| b.contains(w))
 }
 
 fn settle_secs(s: &Map<String, Value>) -> i64 {
@@ -1216,8 +1241,8 @@ impl Pipeline {
     /// A book of the library back for a correction – whatever happened to the job that filed it: it is read
     /// and looked up like a new book, then waits for a person to pick the right one; the old files step aside
     /// only when the corrected book is filed.
-    pub fn correct(&self, app: &Arc<App>, folder: &Path) -> JobRef {
-        self.add_job(app, folder, "library", None, false, None, true, false)
+    pub fn correct(&self, app: &Arc<App>, folder: &Path, auto_sure: bool) -> JobRef {
+        self.add_job_with(app, folder, "library", None, false, None, true, false, auto_sure)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1231,6 +1256,32 @@ impl Pipeline {
         pack: Option<Value>,
         review_first: bool,
         gentle: bool,
+    ) -> JobRef {
+        self.add_job_with(
+            app,
+            source,
+            origin,
+            chapter_names,
+            rename,
+            pack,
+            review_first,
+            gentle,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn add_job_with(
+        &self,
+        app: &Arc<App>,
+        source: &Path,
+        origin: &str,
+        chapter_names: Option<Vec<String>>,
+        rename: bool,
+        pack: Option<Value>,
+        review_first: bool,
+        gentle: bool,
+        auto_sure: bool,
     ) -> JobRef {
         let source = real(source).display().to_string();
         let slot = {
@@ -1251,6 +1302,7 @@ impl Pipeline {
             job.rename_files = rename;
             job.pack = pack;
             job.review_first = review_first;
+            job.auto_sure = auto_sure;
             job.gentle = gentle;
             let slot = Slot::new(job);
             list.push(slot.clone());
@@ -1313,6 +1365,27 @@ impl Pipeline {
             app.engine
                 .submit(stage_queue(&stage), &id, Box::new(move || a.pipeline.step(&a, &s)));
         }
+    }
+
+    /// The picture in the book's folder – else the one inside its first file – copied into the job's work
+    /// folder (the source may go away before the book is filed).
+    fn copy_own_cover(&self, id: &str, folder: &Path, dir: bool, first: Option<&String>) -> Option<String> {
+        let work = self.job_work(id);
+        std::fs::create_dir_all(&work).ok()?;
+        if dir && let Some(c) = encoder::find_cover(folder) {
+            let ext = c
+                .extension()
+                .map(|e| format!(".{}", e.to_string_lossy().to_lowercase()))
+                .unwrap_or_default();
+            let dst = work.join(format!("local-cover{ext}"));
+            std::fs::copy(&c, &dst).ok()?;
+            return Some(dst.display().to_string());
+        }
+        let data = media::embedded_cover(&folder.join(first?))?;
+        let ext = if data.starts_with(b"\x89PNG") { "png" } else { "jpg" };
+        let dst = work.join(format!("local-cover.{ext}"));
+        std::fs::write(&dst, &data).ok()?;
+        Some(dst.display().to_string())
     }
 
     fn job_work(&self, id: &str) -> PathBuf {
@@ -1484,6 +1557,7 @@ impl Pipeline {
                     let mut j = slot.lock();
                     j.status = "matching".into();
                     j.candidates.clear();
+                    j.auto_sure = true; // asked for all at once: what is sure now is taken, a correction too
                 }
                 p.save(&app);
                 p.do_match(&app, &slot);
@@ -1503,6 +1577,82 @@ impl Pipeline {
             RUNNING.store(false, Ordering::SeqCst);
         });
         Some(n)
+    }
+
+    /// Does the book keep the cover it came with? As the person chose ("Eigenes Cover behalten") – else a book of
+    /// the library does, unless it became another title altogether (its old cover shows another book then).
+    fn keeps_cover(&self, app: &Arc<App>, slot: &JobRef, book: &Value) -> bool {
+        let (choice, origin, source, tag_title) = {
+            let j = slot.lock();
+            (
+                j.hints["keep_cover"].as_bool(),
+                j.origin.clone(),
+                j.source.clone(),
+                j.hint("title"),
+            )
+        };
+        if let Some(keep) = choice {
+            return keep;
+        }
+        if origin != "library" {
+            return false;
+        }
+        let rel = rel_to(&source, &self.library);
+        let old = app
+            .library
+            .entries()
+            .into_iter()
+            .find(|e| s(e, "path") == rel)
+            .map(|e| s(&e, "title").to_string())
+            .filter(|t| !t.is_empty())
+            .unwrap_or(tag_title);
+        !other_title(&old, s(book, "title"))
+    }
+
+    /// "Eigenes Cover behalten" for a job (sent with the pick or the own data).
+    pub fn set_keep_cover(&self, id: &str, keep: bool) -> Res<()> {
+        let slot = self.need(id)?;
+        slot.lock().hints["keep_cover"] = json!(keep);
+        Ok(())
+    }
+
+    /// The cover the job's files came with (from their folder or embedded), if there is one.
+    pub fn own_cover(&self, id: &str) -> Option<Vec<u8>> {
+        let slot = self.need(id).ok()?;
+        let path = slot.lock().cover.clone()?;
+        std::fs::read(path).ok()
+    }
+
+    /// The sure match of a correction is the book that is filed in that folder already: the same ASIN – or, for a
+    /// book without one, the same title and author.
+    fn same_as_filed(&self, app: &Arc<App>, slot: &JobRef, best: &Value) -> bool {
+        let (origin, source) = {
+            let j = slot.lock();
+            (j.origin.clone(), j.source.clone())
+        };
+        if origin != "library" {
+            return false;
+        }
+        let rel = rel_to(&source, &self.library);
+        let Some(entry) = app.library.entries().into_iter().find(|e| s(e, "path") == rel) else {
+            return false;
+        };
+        let (old, new) = (s(&entry, "asin").to_uppercase(), s(best, "asin").to_uppercase());
+        if !old.is_empty() || !new.is_empty() {
+            return old == new;
+        }
+        let key = |b: &Value| {
+            let first = b["authors"]
+                .as_array()
+                .and_then(|a| a.first())
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            (
+                crate::words::title_words(s(b, "title")).join(" "),
+                crate::words::surname(first),
+            )
+        };
+        key(&entry) == key(best) && !key(best).0.is_empty()
     }
 
     /// Under "Zu prüfen" because nobody has chosen a match yet (not a duplicate or a request that does not fit).
@@ -1695,7 +1845,7 @@ impl Pipeline {
                     .map(|e| self.library.join(s(&e, "path")))
                     .filter(|p| p.is_dir());
                 return match found {
-                    Some(folder) => Ok(self.correct(app, &folder)),
+                    Some(folder) => Ok(self.correct(app, &folder, false)),
                     None => Err(PipeError::Refused(t(
                         "Die Datei liegt nicht mehr unter {path}, und in der Bibliothek ist das Hörbuch nicht zu finden. Korrigieren geht auch direkt in der Bibliothek beim Hörbuch.",
                         &[("path", &was)],
@@ -2272,6 +2422,9 @@ impl Pipeline {
                 if slot.lock().matched.is_none() {
                     self.do_match(app, slot);
                 }
+                if slot.lock().status == "done" {
+                    return Ok(()); // a correction that changes nothing: the files stay where they are
+                }
                 if slot.cancel.load(Ordering::SeqCst) {
                     return Err(PipeError::Cancelled); // stopped (or a wrong download) while it was being recognised
                 }
@@ -2531,7 +2684,13 @@ impl Pipeline {
         } else {
             None
         };
+        // the cover the files came with: shown beside the choices, kept when wanted ("Eigenes Cover behalten")
+        let id = slot.lock().id.clone();
+        let own_cover = self.copy_own_cover(&id, &folder, source.is_dir(), files.first());
         let mut j = slot.lock();
+        if own_cover.is_some() {
+            j.cover = own_cover;
+        }
         j.files = files;
         if !suspicious.is_empty() {
             let mut list = suspicious.iter().take(5).cloned().collect::<Vec<_>>().join(", ");
@@ -2682,7 +2841,33 @@ impl Pipeline {
             slot.say(&t("Bitte prüfen: {why}", &[("why", why)]));
             best = None;
         }
-        if slot.lock().review_first {
+        let (review_first, auto_sure) = {
+            let j = slot.lock();
+            (j.review_first, j.auto_sure)
+        };
+        if review_first
+            && auto_sure
+            && let Some(b) = &best
+            && self.same_as_filed(app, slot, b)
+        {
+            // corrected in bulk, and the sure match is the book that is filed already: nothing to do – the files
+            // stay as they are (no new folder, nothing new for Audiobookshelf or Plex)
+            let mut j = slot.lock();
+            j.matched = None;
+            j.candidates.clear();
+            j.status = "done".into();
+            j.stage = "finish".into();
+            j.dest = None;
+            j.info(&t(
+                "Unverändert: „{title}“ ist schon richtig zugeordnet",
+                &[("title", s(b, "title"))],
+            ));
+            self.cleanup_work(&j.id);
+            drop(j);
+            self.save(app);
+            return;
+        }
+        if review_first && !auto_sure {
             // taken back for a correction: the person who asked for it picks
             if best.is_some() {
                 slot.say(&t("Zur Korrektur: bitte den richtigen Treffer wählen", &[]));
@@ -3511,9 +3696,24 @@ impl Pipeline {
             j.status = "tagging".into();
             j.say(&t("Schreibe Tags …", &[]), Some(1.0), "info");
         }
-        // cover: shop (full resolution) > image in the folder > embedded
-        let mut cover: Option<Vec<u8>> = None;
-        if !s(&book, "cover_url").is_empty() && sval(&s_, "ab_cover_source", "audible") == "audible" {
+        // cover: the book's own one where it stays (a book of the library keeps its cover) > shop (full
+        // resolution) > image in the folder > embedded
+        let own_cover = || {
+            slot.lock()
+                .cover
+                .clone()
+                .filter(|c| Path::new(c).exists())
+                .and_then(|c| std::fs::read(c).ok())
+                .or_else(|| tagger::read_cover(&m4b_path))
+        };
+        let mut cover: Option<Vec<u8>> = if self.keeps_cover(app, slot, &book) {
+            own_cover()
+        } else {
+            None
+        };
+        if cover.is_some() {
+            slot.say(&t("Eigenes Cover behalten", &[]));
+        } else if !s(&book, "cover_url").is_empty() && sval(&s_, "ab_cover_source", "audible") == "audible" {
             match audible::fetch_image(s(&book, "cover_url")) {
                 Ok(Some(c)) => cover = Some(c),
                 Ok(None) => slot.say(&t(
@@ -3577,7 +3777,35 @@ impl Pipeline {
             }
         }
         // existing author/series folders win, even when spelled a little differently
-        let folder = filing::unique_folder(&filing::reuse_existing(&root, &folder));
+        let wanted = filing::reuse_existing(&root, &folder);
+        // the folder of the book that is replaced stays the book's folder – renamed when the new data asks for
+        // another place, never made anew: Audiobookshelf knows a book by its folder (it stays the same book, not
+        // a new one under "recently added"), and Plex keeps it when the path stays
+        let kept: Vec<PathBuf> = parked
+            .iter()
+            .flatten()
+            .filter(|(_, o, m)| m.starts_with("in:") && o.is_dir())
+            .map(|(_, o, _)| o.clone())
+            .collect();
+        let mut moved_from: Option<PathBuf> = None;
+        let folder = if let Some(old) = kept.iter().find(|o| **o == wanted) {
+            old.clone()
+        } else if let Some(old) = kept.last().filter(|o| !wanted.exists() && !wanted.starts_with(o)) {
+            self.journal(app, slot, &parked, Some((&wanted, &filename)));
+            let renamed = wanted
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::rename(old, &wanted));
+            if renamed.is_ok() {
+                moved_from = Some(old.clone());
+                wanted
+            } else {
+                filing::unique_folder(&wanted)
+            }
+        } else {
+            filing::unique_folder(&wanted)
+        };
+        let reused = moved_from.is_some() || kept.contains(&folder);
         let created = (!folder.exists()).then(|| folder.clone());
         let placed = (|| -> Res<PathBuf> {
             std::fs::create_dir_all(&folder)?;
@@ -3590,6 +3818,12 @@ impl Pipeline {
             Err(e) => {
                 if let Some(c) = created.filter(|c| c.is_dir()) {
                     let _ = std::fs::remove_dir_all(c); // half-made new folder (cover, desc.txt) goes again …
+                }
+                if reused {
+                    clear_dir(&folder); // … or what was put into the old one …
+                }
+                if let Some(old) = &moved_from {
+                    let _ = std::fs::rename(&folder, old);
                 }
                 for p in parked.iter().rev() {
                     Self::unpark(p); // … and the old copy comes back
@@ -3752,7 +3986,21 @@ impl Pipeline {
                 "info",
             );
         } else {
+            let target = f["folder"].as_str().filter(|x| !x.is_empty()).map(PathBuf::from);
             for p in parked.iter().rev() {
+                if let Some((_, old, mode)) = p
+                    && mode.starts_with("in:")
+                    && let Some(target) = &target
+                {
+                    // the old folder itself was kept (and maybe renamed): what is in it now is the new, unfinished
+                    // copy – it goes, the folder gets its name back
+                    if !old.exists() && target.is_dir() {
+                        clear_dir(target);
+                        let _ = std::fs::rename(target, old);
+                    } else if old == target {
+                        clear_dir(old);
+                    }
+                }
                 Self::unpark(p);
             }
             if !parked.is_empty() {
@@ -3762,7 +4010,9 @@ impl Pipeline {
         slot.lock().filing = None;
     }
 
-    /// Put an old book folder aside (hidden, same parent folder – a rename, no copy).
+    /// Put the files of an old book aside (into a hidden folder beside it – renames, no copies). The folder
+    /// itself stays: the new copy goes into it (or it is renamed), so media servers keep the book as it was.
+    /// The mode is marked "in:" – the hidden folder holds the contents, not the folder.
     fn park(&self, app: &App, id: &str, rel: &str, mode: &str) -> Res<Option<(PathBuf, PathBuf, String)>> {
         let old = real(&self.library.join(rel));
         if !old.starts_with(&self.library) || old == self.library || !old.is_dir() {
@@ -3773,17 +4023,41 @@ impl Pipeline {
                 .unwrap_or(Path::new(""))
                 .join(format!(".br-alt-{id}-{}", base_name(&old.display().to_string()))),
         );
-        std::fs::rename(&old, &hidden)?;
+        std::fs::create_dir(&hidden)?;
+        let mut moved: Vec<std::ffi::OsString> = Vec::new();
+        for entry in std::fs::read_dir(&old)?.flatten() {
+            let name = entry.file_name();
+            if let Err(e) = std::fs::rename(entry.path(), hidden.join(&name)) {
+                for n in &moved {
+                    let _ = std::fs::rename(hidden.join(n), old.join(n)); // half way: everything back
+                }
+                let _ = std::fs::remove_dir(&hidden);
+                return Err(e.into());
+            }
+            moved.push(name);
+        }
         app.library.remove(&old.join("x"));
-        Ok(Some((hidden, old, mode.to_string())))
+        Ok(Some((hidden, old, format!("in:{mode}"))))
     }
 
     fn unpark(parked: &Option<(PathBuf, PathBuf, String)>) {
-        if let Some((hidden, old, _)) = parked
-            && hidden.is_dir()
-            && !old.exists()
-        {
-            let _ = std::fs::rename(hidden, old);
+        let Some((hidden, old, mode)) = parked else { return };
+        if !hidden.is_dir() {
+            return;
+        }
+        if mode.starts_with("in:") && old.is_dir() {
+            // the folder is still there: its files go back into it
+            if let Ok(rd) = std::fs::read_dir(hidden) {
+                for e in rd.flatten() {
+                    let dst = old.join(e.file_name());
+                    if !dst.exists() {
+                        let _ = std::fs::rename(e.path(), dst);
+                    }
+                }
+            }
+            let _ = std::fs::remove_dir(hidden);
+        } else if !old.exists() {
+            let _ = std::fs::rename(hidden, old); // the folder itself was put aside (or is gone): it comes back
         }
     }
 
@@ -3791,6 +4065,7 @@ impl Pipeline {
     fn settle(&self, slot: &JobRef, parked: &Option<(PathBuf, PathBuf, String)>) {
         let Some((hidden, old, mode)) = parked else { return };
         let rel = rel_to(&old.display().to_string(), &self.library);
+        let mode = mode.trim_start_matches("in:");
         if mode == "delete" {
             let _ = std::fs::remove_dir_all(hidden);
             slot.say(&t("Alte Dateien gelöscht: {path}", &[("path", &rel)]));
@@ -3800,6 +4075,7 @@ impl Pipeline {
                 &[("path", &target.display().to_string())],
             ));
         }
+        let _ = std::fs::remove_dir(old); // emptied, and the new copy went elsewhere: the folder goes (only if empty)
         remove_empty_parents(old.parent().unwrap_or(Path::new("")), &self.library);
     }
 
@@ -4349,5 +4625,19 @@ mod tests {
         assert!(bad.unwrap().contains("Kapitel 2.mp3"));
         // without track numbers nothing can be said
         assert_eq!(order_doubt(&one, &[json!({"tags": {}}), info("1", "")]), None);
+    }
+
+    #[test]
+    fn another_title_only_without_a_shared_word() {
+        assert!(!super::other_title("Erste Fassung", "Zweite Fassung"));
+        assert!(!super::other_title(
+            "Das Schweigen des Wassers",
+            "Das Schweigen des Wassers – Kriminalroman"
+        ));
+        assert!(super::other_title("Der Schimmelreiter", "Immensee"));
+        assert!(
+            !super::other_title("", "Immensee"),
+            "nothing known before: nothing to compare"
+        );
     }
 }

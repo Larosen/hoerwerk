@@ -118,7 +118,7 @@ pub async fn books(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply
     reply(v)
 }
 
-fn image(data: Vec<u8>) -> Option<Reply> {
+pub(super) fn image(data: Vec<u8>) -> Option<Reply> {
     let ctype = media::image_type(&data)?;
     Some(Reply::Raw(
         StatusCode::OK,

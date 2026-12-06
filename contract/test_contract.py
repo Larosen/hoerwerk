@@ -1259,6 +1259,10 @@ class Processing(ContractTest):
         # the job is gone from the list – the book can still be corrected from the library
         self.admin.call("DELETE", f'/api/audiobooks/{job["id"]}')
         rel = os.path.relpath(os.path.dirname(old), self.server.library)
+        png = b"\x89PNG\r\n\x1a\n" + b"\0" * 64
+        with open(os.path.join(os.path.dirname(old), "cover.png"), "wb") as f:
+            f.write(png)                                                       # the book's own cover
+        ino = os.stat(os.path.dirname(old)).st_ino
         fix = self.admin.call("POST", "/api/library/correct", {"path": rel})
 
         def waiting():
@@ -1266,7 +1270,11 @@ class Processing(ContractTest):
             return j if j and j["status"] in ("review", "done", "failed") else None
         self.assertEqual(self.admin.wait(waiting, 60, what="correction in review")["status"], "review")
         self.assertTrue(os.path.isfile(old), "the old files stay until the corrected book is filed")
-        self.admin.call("POST", f'/api/audiobooks/{fix["id"]}/manual', {"title": "Zweite Fassung"})
+        # the cover the book came with is shown beside the choices
+        self.assertEqual(self.admin.call("GET", f'/api/audiobooks/{fix["id"]}/cover', expect=None)[0], 200)
+        self.assertEqual(self.family().call("GET", f'/api/audiobooks/{fix["id"]}/cover', expect=None)[0], 403)
+        self.assertEqual(self.admin.call("GET", "/api/audiobooks/nichtda/cover", expect=None)[0], 404)
+        self.admin.call("POST", f'/api/audiobooks/{fix["id"]}/manual', {"title": "Zweite Fassung", "keep_cover": True})
 
         def filed():
             j = next((j for j in self.admin.get("/api/audiobooks")["jobs"] if j["id"] == fix["id"]), None)
@@ -1275,6 +1283,12 @@ class Processing(ContractTest):
         self.assertEqual(done["status"], "done", done)
         self.assertTrue(done["dest"].endswith(os.path.join("Zweite Fassung", "Zweite Fassung.m4b")), done["dest"])
         self.assertFalse(os.path.exists(old))
+        # renamed, not made anew: media servers know the book by its folder and keep it (nothing "new")
+        self.assertEqual(os.stat(os.path.dirname(done["dest"])).st_ino, ino)
+        with open(os.path.join(os.path.dirname(done["dest"]), "cover.png"), "rb") as f:
+            self.assertEqual(f.read(), png, "the own cover was kept")
+        archived = os.path.join(self.server.inbox, "_ersetzt", rel)
+        self.assertTrue(os.path.isfile(os.path.join(archived, "Erste Fassung.m4b")), os.listdir(os.path.dirname(archived)))
         self.assertEqual([b["title"] for b in self.admin.get("/api/library/books?q=fassung")["books"]], ["Zweite Fassung"])
         status, _ = self.admin.call("POST", "/api/library/correct", {"path": rel}, expect=None)
         self.assertEqual(status, 404)                                          # nothing left in the old folder

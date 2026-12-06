@@ -56,6 +56,12 @@
    "raw_body": false
   },
   {
+   "method": "GET",
+   "path": "/api/audiobooks/{job_id}/cover",
+   "access": "admin",
+   "raw_body": false
+  },
+  {
    "method": "POST",
    "path": "/api/audiobooks/{job_id}/delete-source",
    "access": "admin",
