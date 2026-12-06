@@ -97,9 +97,12 @@ SABnzbd, Audiobookshelf & Plex, discover & requests, notifications, accounts and
   Audiobookshelf entries whose folder is gone (shown as *missing* there) are cleared up: after every scan Hörwerk
   removes the entries whose book lies without a fault in another folder – the same ASIN, or the same author and title,
   first among Audiobookshelf's own healthy entries, then in Hörwerk's library – also when Hörwerk was restarted in
-  between. *Check orphaned entries* lists all of them, the replaced ones
+  between. *Reconcile with Audiobookshelf* lists all of them, the replaced ones
   ticked, the others (no replacement in the library) to tick by hand. Only the entry goes, never a file; when most of
   the library looks missing (a share not mounted, Audiobookshelf seeing other folders) nothing is removed.
+  The same check also works the other way: books in the library that Audiobookshelf does not show at all (not
+  scanned yet, no read access to the folder, an `.ignore` file), with a button that has Audiobookshelf scan now.
+  When it knows hardly any of them, it is told once that Audiobookshelf probably reads another folder.
 * **System:** version, ffmpeg and sandbox, queues, clock (matters for second-factor codes). If the sandbox is not
   active, the **?** below the hint says why – kernel without Landlock, Landlock not switched on at boot (with the
   steps for Unraid's Syslinux configuration or GRUB) or Docker forbidding it – and what to do.

@@ -2,7 +2,7 @@
 //! row), connection test, and what each account heard. Tokens stay on the server, never follow a changed address
 //! and never follow a redirect.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -254,6 +254,32 @@ impl Abs {
             message: m,
             timeout: false,
         })
+    }
+
+    /// Both directions at once: the orphaned entries (see `orphans`) and the books of the library Audiobookshelf
+    /// does not show at all (`unseen` – not read in yet, or a folder it cannot see). Where one side cannot be
+    /// trusted (the two look at different folders), its list stays empty and `note` says why. Blocking.
+    pub fn reconcile(&self, root: &std::path::Path, entries: &[Value]) -> Res<Value> {
+        if !self.configured() {
+            return fail(t("Audiobookshelf ist noch nicht eingerichtet", &[]));
+        }
+        if root.as_os_str().is_empty() || std::fs::read_dir(root).map_or(true, |mut d| d.next().is_none()) {
+            return fail(t("Die Bibliothek ist gerade nicht lesbar – nichts entfernt", &[]));
+        }
+        let items = self.all_items()?;
+        let mut notes: Vec<String> = Vec::new();
+        let orphans = orphans_of(&items, &|rel| root.join(rel).exists(), entries).unwrap_or_else(|m| {
+            notes.push(m);
+            Vec::new()
+        });
+        let unseen = unseen_of(&items, entries).unwrap_or_else(|m| {
+            notes.push(m);
+            Vec::new()
+        });
+        Ok(
+            json!({"orphans": orphans, "unseen": unseen, "items": items.len(), "books": entries.len(),
+                  "note": notes.first()}),
+        )
     }
 
     /// Remove the entries with these ids from Audiobookshelf – only those that are still orphaned (looked up again
@@ -950,6 +976,48 @@ fn orphans_of(items: &[Value], exists: &dyn Fn(&str) -> bool, entries: &[Value])
     Ok(out)
 }
 
+/// The books of the library (`entries`) that no Audiobookshelf item covers: none with the same folder, a folder
+/// inside it (a book in parts) or around it. Errs when most of the library is unseen – then Audiobookshelf looks at
+/// another folder (or has never read it in), and a list of nearly every book would only hide that.
+fn unseen_of(items: &[Value], entries: &[Value]) -> Result<Vec<Value>, String> {
+    let known: BTreeSet<String> = items
+        .iter()
+        .map(|i| text_of(&i["relPath"]).replace('\\', "/").trim_matches('/').to_string())
+        .filter(|r| !r.is_empty())
+        .collect();
+    let covered = |path: &str| {
+        known.contains(path)
+            || known
+                .range(format!("{path}/")..)
+                .next()
+                .is_some_and(|r| r.starts_with(&format!("{path}/")))
+            || path.match_indices('/').any(|(i, _)| known.contains(&path[..i]))
+    };
+    let mut out: Vec<Value> = entries
+        .iter()
+        .filter_map(|e| {
+            let path = text_of(&e["path"]).trim_matches('/').to_string();
+            if path.is_empty() || path == "." || covered(&path) {
+                return None;
+            }
+            let author = e["authors"]
+                .as_array()
+                .and_then(|a| a.first())
+                .map(text_of)
+                .unwrap_or_default();
+            Some(json!({"path": path, "title": text_of(&e["title"]), "author": author}))
+        })
+        .collect();
+    if out.len() > 5 && out.len() * 2 > entries.len() {
+        return Err(t(
+            "{n} von {total} Büchern fehlen in Audiobookshelf – es liest wohl einen anderen Ordner oder hat die Bibliothek noch nie eingelesen. Den Ordner der Bibliothek in Audiobookshelf prüfen.",
+            &[("n", &out.len().to_string()), ("total", &entries.len().to_string())],
+        ));
+    }
+    out.sort_by(|a, b| crate::words::natural_path_cmp(&text_of(&a["path"]), &text_of(&b["path"])));
+    Ok(out)
+}
+
 /// Media servers should look again after books were filed (each once things calm down, 30 s after the last).
 pub fn request_scans(app: &Arc<crate::app::App>) {
     if app.abs.configured() {
@@ -1064,5 +1132,30 @@ mod tests {
             items.push(item(&format!("x{n}"), &format!("Anders/{n}"), true, "t", "a", ""));
         }
         assert!(orphans_of(&items, &|_| false, &entries).is_err());
+    }
+
+    #[test]
+    fn books_audiobookshelf_does_not_show_are_found() {
+        let entry = |path: &str| json!({"path": path, "title": path, "authors": ["A"]});
+        let mut entries: Vec<Value> = ["A/Eins", "A/Zwei", "A/Drei (Teil)", "B/Vier", "B/Fünf", "C/Sechs"]
+            .iter()
+            .map(|p| entry(p))
+            .collect();
+        let items = vec![
+            item("1", "A/Eins", false, "t", "a", ""),
+            item("2", "A/Zwei/CD1", false, "t", "a", ""), // a book in parts: its parts are the items
+            item("3", "B", false, "t", "a", ""),          // a folder around the books
+            item("4", "C/Sechs", true, "t", "a", ""),     // missing there, but known
+        ];
+        let got = unseen_of(&items, &entries).unwrap();
+        let paths: Vec<String> = got.iter().map(|u| text_of(&u["path"])).collect();
+        assert_eq!(paths, ["A/Drei (Teil)"]);
+        // "A/Eins" must not cover "A/Eins und mehr"
+        entries.push(entry("A/Eins und mehr"));
+        assert_eq!(unseen_of(&items, &entries).unwrap().len(), 2);
+        // nearly nothing known: another folder – say so instead of listing every book
+        let many: Vec<Value> = (0..10).map(|n| entry(&format!("X/{n}"))).collect();
+        assert!(unseen_of(&items, &many).is_err());
+        assert!(unseen_of(&[], &many[..3]).unwrap().len() == 3);
     }
 }

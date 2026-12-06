@@ -53,6 +53,7 @@ fn handler_for(method: &str, path: &str) -> Handler {
         ("GET", "/api/users/{uid}/purge") => h!(users_purge_plan),
         ("GET", "/api/abs/orphans") => h!(super::library::abs_orphans),
         ("POST", "/api/abs/orphans") => h!(super::library::abs_orphans_remove),
+        ("POST", "/api/abs/scan") => h!(super::library::abs_scan),
         ("GET", "/api/audit") => h!(audit),
         ("GET", "/api/security/blocked") => h!(blocked_list),
         ("DELETE", "/api/security/blocked") => h!(blocked_lift),
