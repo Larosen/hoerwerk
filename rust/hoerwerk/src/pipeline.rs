@@ -514,6 +514,18 @@ fn visible(name: &str) -> bool {
     !(name.starts_with('_') || crate::trash::system_folder(name))
 }
 
+/// A candidate not worth showing: under 20 % – or an album from a music shop that does not fit the files.
+fn junk_candidate(c: &Value) -> bool {
+    if !c["request_id"].is_null() {
+        return false; // a requested book is always shown
+    }
+    let Some(score) = c["match"]["score"].as_f64() else {
+        return false; // not scored: nothing is known against it
+    };
+    let mismatch = !c["mismatch"].is_null() && c["mismatch"] != false;
+    score < 0.2 || (mismatch && matches!(s(c, "source"), "applemusic" | "musicbrainz"))
+}
+
 /// Everything inside a folder goes, the folder stays.
 fn clear_dir(dir: &Path) {
     if let Ok(rd) = std::fs::read_dir(dir) {
@@ -2561,6 +2573,15 @@ impl Pipeline {
             };
             j.info(&msg);
         }
+        // the same recording twice in the folder (a copy beside the original): taken once – merged, the book
+        // would play twice (and be twice as long as any shop's edition)
+        for (copy, orig) in media::copies(&folder, &files) {
+            files.retain(|f| *f != copy);
+            slot.lock().info(&t(
+                "Doppelte Datei übersprungen: {copy} (gleich wie {orig})",
+                &[("copy", &copy), ("orig", &orig)],
+            ));
+        }
         let suspicious = suspicious_files(&source);
         let infos: Vec<Value> = files.iter().map(|f| probe_cached(&folder.join(f))).collect();
         let duration: f64 = infos.iter().map(|i| i["duration"].as_f64().unwrap_or(0.0)).sum();
@@ -2620,6 +2641,19 @@ impl Pipeline {
             "isbn": crate::isbn::find_in(&[s(&tags, "isbn"), s(&tags, "barcode"), s(&tags, "upc"), s(&tags, "ean")])
                 .or_else(|| crate::isbn::in_asin(s(&tags, "asin"))),
         });
+        // one episode's tags ("S03E01 Der Killer von St. Pauli") on a folder that holds the whole season
+        // ("… Staffel 3"): the folder says what the book is
+        let spaced = rx::sub(rx!(r"_"), &folder_name, " ");
+        if rx::is_match(rx!(r"(?i)^\s*s\d{1,2}\s*e\d{1,3}\b"), &album)
+            && rx::is_match(rx!(r"(?i)\b(?:staffel|season)\s*\d+"), &spaced)
+        {
+            let season = audible::tidy_title(&spaced);
+            let query = audible::clean_query(&season);
+            if !query.is_empty() {
+                hints["title"] = json!(season.trim());
+                hints["query"] = json!(query);
+            }
+        }
         let mut notes: Vec<String> = Vec::new();
         if let Some(why) = order_doubt(&files, &infos) {
             // the files are merged in the order of their names – the tags say otherwise: a person looks first
@@ -2821,6 +2855,8 @@ impl Pipeline {
                 ));
             }
         }
+        // what hardly fits at all is no choice: other books at a few percent, music albums that do not fit
+        ranked.retain(|c| !junk_candidate(c));
         {
             let mut j = slot.lock();
             j.candidates = ranked.iter().take(12).cloned().collect();
@@ -4537,6 +4573,23 @@ fn book_event(app: &Arc<App>, slot: &JobRef) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hardly_fitting_candidates_are_no_choice() {
+        let c = |score: f64, source: &str, mismatch: Value| json!({"title": "X", "source": source, "match": {"score": score}, "mismatch": mismatch});
+        assert!(junk_candidate(&c(0.12, "audible", Value::Null)));
+        assert!(!junk_candidate(&c(0.45, "audible", Value::Null)));
+        // a music album that does not fit the files is no audiobook choice; a shop's book that does not fit stays
+        assert!(junk_candidate(&c(0.7, "applemusic", json!("Laufzeit passt nicht"))));
+        assert!(junk_candidate(&c(0.7, "musicbrainz", json!("Laufzeit passt nicht"))));
+        assert!(!junk_candidate(&c(0.7, "audible", json!("Laufzeit passt nicht"))));
+        assert!(!junk_candidate(&c(0.7, "applemusic", Value::Null)));
+        // a requested book is always shown, an unscored one is not judged
+        let mut r = c(0.05, "audible", Value::Null);
+        r["request_id"] = json!(3);
+        assert!(!junk_candidate(&r));
+        assert!(!junk_candidate(&json!({"title": "X"})));
+    }
 
     #[test]
     fn folders_move_whole_also_across_disks() {

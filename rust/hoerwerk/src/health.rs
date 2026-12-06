@@ -21,12 +21,14 @@ use crate::text::{self, t};
 
 const KEY: &str = "library_check";
 /// bump when the rules change: every book is looked at again
-const VERSION: i64 = 2;
+const VERSION: i64 = 3;
 /// A book longer than this without chapters is hard to navigate.
 const LONG_BOOK: f64 = 1800.0;
 
 /// (code, points lost) – the score is 100 minus these.
-const WEIGHTS: [(&str, i64); 9] = [
+const WEIGHTS: [(&str, i64); 11] = [
+    ("copies", 30),
+    ("leftovers", 5),
     ("chapters", 35),
     ("runtime_off", 25),
     ("chapters_part", 12),
@@ -45,6 +47,7 @@ pub fn group_of(code: &str) -> Option<&'static str> {
         "chapters" | "chapters_part" | "no_chapters" => Some("chapters"),
         "no_cover" | "no_year" | "no_narrator" => Some("details"),
         "no_asin" | "runtime_off" => Some("match"),
+        "copies" | "leftovers" => Some("duplicates"),
         _ => None,
     }
 }
@@ -134,6 +137,8 @@ struct Item {
     duration: f64,
     /// identified as an edition outside Audible (a CD): "no Audible link" is no finding for it
     other: bool,
+    /// the files the folder findings are about: copies ("copy|original") and leftovers
+    files: Vec<String>,
 }
 
 /// Audible lists another length than the file has: more than 8 % and 5 minutes apart – most likely another
@@ -183,6 +188,12 @@ impl Health {
                         asin: v["a"].as_str().unwrap_or("").to_string(),
                         duration: v["d"].as_f64().unwrap_or(0.0),
                         other: v["o"].as_bool().unwrap_or(false),
+                        files: v["f"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(|x| x.as_str().map(str::to_string))
+                            .collect(),
                         issues: v["i"]
                             .as_array()
                             .into_iter()
@@ -317,6 +328,30 @@ impl Health {
 
     /// Why a book is on the tidy-up lists: its open findings and, where the length is the reason, both lengths
     /// in minutes ({"findings": [...], "runtime": {"file": 312, "audible": 700} or null}).
+    /// What can go out of the books' folders without losing anything: the second copy of a recording and the
+    /// leftovers of tools – as paths relative to the library ("folder/file"), the ones an admin did not settle.
+    pub fn cleanup(&self, runtimes: &HashMap<String, i64>) -> Vec<String> {
+        let items = self.lock();
+        let mut out: Vec<String> = Vec::new();
+        for (rel, i) in items.iter() {
+            let (_, found) = i.effective(runtimes, &self.settled_codes(rel));
+            let (copies, left) = (
+                found.iter().any(|f| f == "copies"),
+                found.iter().any(|f| f == "leftovers"),
+            );
+            for f in &i.files {
+                let name = match f.split_once('|') {
+                    Some((copy, _)) if copies => copy,
+                    None if left => f.as_str(),
+                    _ => continue,
+                };
+                out.push(format!("{rel}/{name}"));
+            }
+        }
+        out.sort();
+        out
+    }
+
     pub fn why(&self, rel: &str, runtimes: &HashMap<String, i64>) -> Value {
         let items = self.lock();
         let Some(i) = items.get(rel) else {
@@ -328,7 +363,20 @@ impl Health {
         } else {
             Value::Null
         };
-        json!({"findings": findings, "runtime": runtime})
+        // copies: [copy, the file it copies]; leftovers: names – both relative to the book's folder
+        let copies: Vec<Value> = i
+            .files
+            .iter()
+            .filter_map(|f| f.split_once('|'))
+            .filter(|_| findings.iter().any(|f| f == "copies"))
+            .map(|(c, o)| json!([c, o]))
+            .collect();
+        let leftovers: Vec<&String> = i
+            .files
+            .iter()
+            .filter(|f| !f.contains('|') && findings.iter().any(|x| x == "leftovers"))
+            .collect();
+        json!({"findings": findings, "runtime": runtime, "copies": copies, "leftovers": leftovers})
     }
 
     pub fn is_empty(&self) -> bool {
@@ -385,7 +433,7 @@ impl Health {
             .map(|(p, i)| {
                 (
                     p.clone(),
-                    json!({"m": i.mtime, "s": i.score, "i": i.issues, "a": i.asin, "d": i.duration, "o": i.other}),
+                    json!({"m": i.mtime, "s": i.score, "i": i.issues, "a": i.asin, "d": i.duration, "o": i.other, "f": i.files}),
                 )
             })
             .collect();
@@ -403,6 +451,7 @@ impl Health {
             .collect();
         let runtimes = app.ratings.runtimes();
         let mut counts: HashMap<&str, usize> = HashMap::new();
+        let mut in_folder: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut n = 0;
         for (p, i) in items.iter().filter(|(p, _)| known.contains(*p)) {
             let settled = self.settled_codes(p);
@@ -413,7 +462,18 @@ impl Health {
                     *counts.entry(g).or_default() += 1;
                 }
             }
+            if in_group(&issues, "duplicates") {
+                in_folder.insert(p.clone());
+            }
         }
+        // twice in the library, or twice (or with leftovers) inside one folder
+        let dups = app
+            .library
+            .duplicates()
+            .into_keys()
+            .chain(in_folder)
+            .collect::<std::collections::HashSet<_>>()
+            .len();
         let rated = app.ratings.snapshot();
         let low = entries
             .iter()
@@ -430,11 +490,52 @@ impl Health {
             .map(|g| json!({"key": g, "count": counts.get(g).copied().unwrap_or(0)}))
             .chain([
                 json!({"key": "lowrated", "count": low}),
-                json!({"key": "duplicates", "count": app.library.duplicates().len()}),
+                json!({"key": "duplicates", "count": dups}),
             ])
             .collect();
         json!({"running": self.running.load(Ordering::SeqCst), "done": done, "total": total, "checked": n,
                "books": known.len(), "tiles": tiles, "autofix": app.autofix.status()})
+    }
+
+    /// The books that are there twice (in the library, or inside their own folder): the "Doppelt" tile.
+    fn duplicate_paths(&self, app: &App) -> std::collections::HashSet<String> {
+        let runtimes = app.ratings.runtimes();
+        let known: std::collections::HashSet<String> = app
+            .library
+            .entries()
+            .iter()
+            .filter_map(|e| e["path"].as_str().map(str::to_string))
+            .collect();
+        let in_folder: Vec<String> = self
+            .lock()
+            .iter()
+            .filter(|(p, i)| {
+                known.contains(*p) && in_group(&i.effective(&runtimes, &self.settled_codes(p)).1, "duplicates")
+            })
+            .map(|(p, _)| p.clone())
+            .collect();
+        app.library.duplicates().into_keys().chain(in_folder).collect()
+    }
+
+    /// After a check: tell the admins (ntfy) when more books are there twice than they were last told about.
+    fn tell_duplicates(&self, app: &App) {
+        const TOLD: &str = "library_duplicates_told";
+        let n = self.duplicate_paths(app).len();
+        let told = app.db.get(TOLD).and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+        if n != told {
+            let _ = app.db.put(TOLD, &json!(n));
+        }
+        if n > told {
+            app.notifier.send(
+                "library_duplicates",
+                &t("Doppelte Hörbücher in der Bibliothek", &[]),
+                &t(
+                    "{n} Hörbücher liegen doppelt vor (als zweiter Ordner oder als zweite Datei im selben Ordner). Unter Bibliothek → Doppelt steht, welche Kopie weg kann.",
+                    &[("n", &n.to_string())],
+                ),
+                None,
+            );
+        }
     }
 
     pub fn stop(&self) {
@@ -509,6 +610,7 @@ impl Health {
         let (done, total) = *self.progress.lock().unwrap_or_else(|p| p.into_inner());
         // now it is known what is missing: the library tries to settle that by itself
         app.autofix.start(app);
+        self.tell_duplicates(app);
         text::info(
             "Bibliothek",
             &t(
@@ -535,7 +637,19 @@ fn check_entry(app: &App, entry: &Value) -> Item {
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let issues = judge(entry, &book, &chapters, duration, &name);
+    let mut issues = judge(entry, &book, &chapters, duration, &name);
+    // inside the folder: the same recording twice, and what tools left behind
+    let mut files: Vec<String> = Vec::new();
+    let copies = media::copies(&folder, &media::collect_audio(&folder));
+    if !copies.is_empty() {
+        issues.push("copies".into());
+        files.extend(copies.into_iter().map(|(c, o)| format!("{c}|{o}")));
+    }
+    let left = media::leftovers(&folder);
+    if !left.is_empty() {
+        issues.push("leftovers".into());
+        files.extend(left);
+    }
     Item {
         mtime: entry["mtime"].as_f64().unwrap_or(0.0),
         score: score_of(&issues),
@@ -543,6 +657,7 @@ fn check_entry(app: &App, entry: &Value) -> Item {
         asin: entry["asin"].as_str().unwrap_or("").to_string(),
         duration,
         other: false,
+        files,
     }
 }
 
@@ -607,6 +722,7 @@ mod tests {
             asin: String::new(),
             duration: 3600.0,
             other: false,
+            files: Vec::new(),
         };
         assert_eq!(item.effective(&HashMap::new(), &[]).1, ["no_asin", "no_cover"]);
         item.other = true; // found at the national library or Apple Music: not an Audible book
@@ -622,6 +738,7 @@ mod tests {
             asin: String::new(),
             duration: 3600.0,
             other: false,
+            files: Vec::new(),
         };
         // "fine as it is": the match and the details are settled, the chapters are another task
         let settled: Vec<String> = SETTLEABLE.iter().map(|c| c.to_string()).collect();
@@ -677,6 +794,7 @@ mod tests {
             asin: "B1".into(),
             duration: 21_600.0,
             other: false,
+            files: Vec::new(),
         };
         let runtimes: HashMap<String, i64> = [("B1".to_string(), 600)].into();
         assert_eq!(item.effective(&runtimes, &[]), (75, vec!["runtime_off".to_string()]));

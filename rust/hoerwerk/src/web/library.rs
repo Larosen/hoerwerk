@@ -107,12 +107,20 @@ pub async fn books(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply
             settled: &app.health.settled_by_hand(),
         },
     );
+    // "Doppelt": also what can go out of the folders (second copies, leftovers), for one "tidy up" click
+    if req.is_admin() && issue == "duplicates" && !ids_only {
+        v["cleanup"] = json!(app.health.cleanup(&runtimes));
+    }
     // a tidy-up list says of every book why it is on it (admins only, like the list itself)
     if req.is_admin() && !issue.is_empty() && !ids_only {
         for b in v["books"].as_array_mut().into_iter().flatten() {
             let why = app.health.why(b["path"].as_str().unwrap_or(""), &runtimes);
             b["findings"] = why["findings"].clone();
             b["runtime"] = why["runtime"].clone();
+            if issue == "duplicates" {
+                b["file_copies"] = why["copies"].clone();
+                b["leftovers"] = why["leftovers"].clone();
+            }
         }
     }
     reply(v)
@@ -573,6 +581,16 @@ pub async fn delete_books(app: Arc<App>, req: Req, _: HashMap<String, String>) -
         }
         if !deleted.is_empty() {
             let _ = a.library.scan();
+            // files out of a book's folder (a copy, leftovers): the book is looked at again at once
+            let mut folders: Vec<String> = deleted
+                .iter()
+                .filter_map(|d: &String| d.rsplit_once('/').map(|(f, _)| f.to_string()))
+                .filter(|f| a.library.entry(f).is_some())
+                .collect();
+            folders.dedup();
+            for f in folders {
+                a.health.recheck(&a, &f);
+            }
         }
         (deleted, failed)
     })

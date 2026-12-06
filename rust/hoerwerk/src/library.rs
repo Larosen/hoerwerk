@@ -379,6 +379,7 @@ impl LibraryIndex {
                     }
                 } else if !name.starts_with('.')
                     && AUDIO_EXTS.iter().any(|x| name.to_lowercase().ends_with(x))
+                    && !media::is_leftover(&name)
                     && path.is_file()
                 {
                     audio.push(name);
@@ -811,7 +812,11 @@ impl LibraryIndex {
         if !issue.is_empty() {
             entries.retain(|e| {
                 if issue == "duplicates" {
-                    return copies.contains_key(s(e, "path"));
+                    // twice in the library – or twice (or with leftovers) inside its own folder
+                    return copies.contains_key(s(e, "path"))
+                        || health
+                            .get(s(e, "path"))
+                            .is_some_and(|(_, found)| crate::health::in_group(found, "duplicates"));
                 }
                 if issue == "lowrated" {
                     return ratings
@@ -883,6 +888,39 @@ impl LibraryIndex {
                 }
             }
         }
+        // of the books that are there twice, the ones to let go: each keeps its best copy (one M4B, linked to
+        // Audible, with a cover, in better condition, the newer one) – a suggestion an admin ticks off, never automatic
+        let spares: BTreeSet<String> = if issue == "duplicates" {
+            let st = self.lock();
+            let rank = |p: &str| {
+                let e = st.entries.get(p);
+                let e = e.unwrap_or(&Value::Null);
+                (
+                    s(e, "format") == "m4b",
+                    !s(e, "asin").is_empty(),
+                    e["cover"].as_bool().unwrap_or(false),
+                    health.get(p).map_or(0, |(score, _)| *score),
+                    (e["mtime"].as_f64().unwrap_or(0.0) * 1000.0) as i64,
+                    std::cmp::Reverse(p.to_string()),
+                )
+            };
+            entries
+                .iter()
+                .map(|e| s(e, "path"))
+                .filter(|p| {
+                    copies.get(*p).is_some_and(|other| {
+                        let mine = rank(p);
+                        // only for the sure reasons: the same ASIN, the same author and title
+                        other
+                            .iter()
+                            .any(|(o, why)| *why != "series" && st.entries.contains_key(o) && rank(o) > mine)
+                    })
+                })
+                .map(str::to_string)
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
         let total = entries.len();
         let books: Vec<Value> = entries
             .into_iter()
@@ -905,9 +943,15 @@ impl LibraryIndex {
                 if let Some(other) = copies.get(s(&e, "path")) {
                     b["copies"] = other.iter().map(|(p, why)| json!({"path": p, "why": why})).collect();
                 }
+                if spares.contains(s(&e, "path")) {
+                    b["spare"] = json!(true);
+                }
                 b
             })
             .collect();
+        if issue == "duplicates" {
+            return json!({"total": total, "offset": offset, "books": books, "spares": spares});
+        }
         json!({"total": total, "offset": offset, "books": books})
     }
 

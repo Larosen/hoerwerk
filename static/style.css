@@ -1527,3 +1527,6 @@ table.users input.quota { width: 56px; }
 label.check.keep-cover { margin: 8px 0; white-space: normal; }
 label.check.keep-cover .thumb.mini { width: 32px; height: 32px; border-radius: 4px; object-fit: cover; flex: none; font-size: 9px; }
 label.check.keep-cover small { display: block; color: var(--muted); font-size: 12px; }
+/* "Doppelt": Hörwerk's suggestion which copy can go, and the tidy-up of a folder */
+.lib-row .spare-hint { color: var(--warn); font-weight: 600; }
+.lib-row .lib-tidy { margin-top: 4px; align-self: flex-start; }

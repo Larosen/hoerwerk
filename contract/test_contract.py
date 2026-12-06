@@ -1097,6 +1097,73 @@ class Processing(ContractTest):
             self.assertTrue(self.admin.get(f"/api/library/books?sort={sort}&limit=5")["books"])
         self.family().call("POST", "/api/library/ratings", {"on": True}, expect=403)
 
+    def test_season_folder_is_searched_as_the_season(self):
+        """Tags of one episode ("S03E01 …") in a folder of a whole season: the folder name is what is looked for."""
+        name = "Wahre_Verbrechen_Der_Stern-Crime-Podcast_Staffel_3"
+        tags = {"artist": "Stern Crime", "album": "S03E01 Der Killer von St. Pauli", "genre": "Podcast"}
+        deliver(self.server.inbox, name, {f"{i + 1:02d}.mp3": {**tags, "title": f"Teil {i + 1}", "track": str(i + 1)} for i in range(2)})
+        job = self.job(name)
+        self.assertEqual(job["hints"].get("title"), "Wahre Verbrechen Der Stern-Crime-Podcast Staffel 3", job["hints"])
+        self.assertEqual(job["hints"].get("query"), "Wahre Verbrechen Der Stern Crime Podcast Staffel 3")
+
+    def test_library_check_finds_copies_and_suggests_one(self):
+        """A recording twice in its folder and the leftovers of tools are found by the library check (and offered for
+        tidying up); of a book twice in the library the weaker copy (MP3 beside an M4B) is suggested for deleting."""
+        tags = {"artist": "Ella Echo", "album_artist": "Ella Echo", "album": "Das Doppelbuch", "genre": "Hörbuch"}
+        deliver(self.server.inbox, "Ella Echo - Das Doppelbuch", {"01.mp3": {**tags, "title": "Eins", "track": "1"}})
+        job = self.job("Ella Echo - Das Doppelbuch")
+        self.assertEqual(job["status"], "done", job)
+        filed = os.path.relpath(os.path.dirname(job["dest"]), self.server.library)
+        # an old copy of it as MP3 elsewhere: the same file twice (a sync tool's "(1)"), and what tools left behind
+        old_rel = os.path.join("Alte Sammlung", "Ella Echo - Das Doppelbuch")
+        old = os.path.join(self.server.library, old_rel)
+        os.makedirs(old)
+        first = os.path.join(old, "Das Doppelbuch.mp3")
+        meta = [x for k, v in tags.items() for x in ("-metadata", f"{k}={v}")]
+        # big enough to count as a whole book (20 MB): noise at a high bit rate is written in a few seconds
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "anoisesrc=d=560:a=0.3",
+                        "-ar", "44100", "-ac", "2", "-b:a", "320k", *meta, first], check=True)
+        shutil.copyfile(first, os.path.join(old, "Das Doppelbuch (1).mp3"))
+        open(os.path.join(old, "accessTest"), "w").close()
+        with open(os.path.join(old, "Das Doppelbuch.tmp.m4b"), "wb") as f:
+            f.write(b"\0" * 1000)
+        self.admin.call("POST", "/api/library/scan")
+        self.admin.wait(lambda: any(b["path"] == old_rel for b in self.admin.get("/api/library/books?limit=2000")["books"]),
+                        30, what="old copy in the library")
+        self.admin.call("POST", "/api/library/check", {"on": True})
+
+        def listed():
+            res = self.admin.get("/api/library/books?issue=duplicates&limit=2000")
+            mine = {b["path"]: b for b in res["books"]}
+            return res if old_rel in mine and mine[old_rel].get("file_copies") else None
+        res = self.admin.wait(listed, 90, what="copies found by the library check")
+        mine = {b["path"]: b for b in res["books"]}
+        self.assertEqual(mine[old_rel]["file_copies"], [["Das Doppelbuch (1).mp3", "Das Doppelbuch.mp3"]])
+        self.assertEqual(sorted(mine[old_rel]["leftovers"]), ["Das Doppelbuch.tmp.m4b", "accessTest"])
+        # the MP3 folder is the weaker copy of the filed M4B: it is suggested, the M4B is not
+        self.assertIn(filed, mine)
+        self.assertTrue(mine[old_rel].get("spare"), mine[old_rel])
+        self.assertFalse(mine[filed].get("spare"), mine[filed])
+        self.assertIn(old_rel, res["spares"])
+        self.assertNotIn(filed, res["spares"])
+        want = sorted(os.path.join(old_rel, f) for f in ("Das Doppelbuch (1).mp3", "accessTest", "Das Doppelbuch.tmp.m4b"))
+        self.assertEqual(sorted(x for x in res["cleanup"] if x.startswith(old_rel)), want)
+        # the tile counts it; the second file is no part of the book (not counted, not converted)
+        tiles = {x["key"]: x["count"] for x in self.admin.get("/api/library/check")["tiles"]}
+        self.assertGreaterEqual(tiles["duplicates"], 2)
+        # tidying up takes the copy and the leftovers out of the folder – the book itself stays
+        out = self.admin.call("POST", "/api/library/delete", {"paths": want})
+        self.assertEqual((out["deleted"], out["failed"]), (3, []))
+        self.assertEqual(os.listdir(old), ["Das Doppelbuch.mp3"])
+        res = self.admin.get("/api/library/books?issue=duplicates&limit=2000")
+        again = {b["path"]: b for b in res["books"]}
+        self.assertFalse(again.get(old_rel, {}).get("file_copies"), again.get(old_rel))
+        self.assertFalse([x for x in res["cleanup"] if x.startswith(old_rel)])
+        # family accounts see none of it
+        plain = self.family().get("/api/library/books?issue=duplicates&limit=2000")
+        self.assertNotIn("spares", plain)
+        self.assertNotIn("cleanup", plain)
+
     def test_own_cover_for_a_library_book(self):
         """A cover uploaded for a book lands as cover.png beside it and inside the M4B; the book keeps its folder and
         file name, a non-image is refused, and only admins may."""
