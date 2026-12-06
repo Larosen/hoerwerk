@@ -308,9 +308,18 @@ pub fn parse_http_date(s: &str) -> Option<f64> {
         hms.get(1).copied().unwrap_or(0),
         hms.get(2).copied().unwrap_or(0),
     );
+    // a date from an indexer is text from outside: out of range is no date (and no overflow further down)
+    if !(1..=31).contains(&day)
+        || !(1900..=9999).contains(&year)
+        || !(0..=23).contains(&h)
+        || !(0..=59).contains(&m)
+        || !(0..=60).contains(&sec)
+    {
+        return None;
+    }
     let zone = parts.get(4).copied().unwrap_or("+0000");
     let offset = if let Some(z) = zone.strip_prefix('+').or_else(|| zone.strip_prefix('-')) {
-        let n: i64 = z.parse().ok()?;
+        let n: i64 = z.parse().ok().filter(|n| (0..=1800).contains(n))?;
         let secs = (n / 100) * 3600 + (n % 100) * 60;
         if zone.starts_with('-') { -secs } else { secs }
     } else {

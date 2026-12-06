@@ -35,6 +35,7 @@ mod quality;
 mod ratings;
 mod releases;
 mod requests;
+mod robust;
 mod rx;
 mod settings;
 mod stats;
