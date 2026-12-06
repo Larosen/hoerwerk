@@ -739,8 +739,11 @@ impl Client {
             ("image_sizes", "500".into()),
             ("num_results", limit.to_string()),
             ("products_sort_by", sort.to_string()),
-            ("category_id", genre_id.to_string()),
         ];
+        // no category = the whole catalogue (Audible answers an empty category_id with nothing at all)
+        if !genre_id.is_empty() {
+            params.push(("category_id", genre_id.to_string()));
+        }
         if page > 1 {
             params.push(("page", page.to_string()));
         }

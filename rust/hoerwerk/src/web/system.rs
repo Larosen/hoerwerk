@@ -426,7 +426,20 @@ pub async fn diagnostics(app: Arc<App>, req: Req, _: Params) -> Reply {
         );
     }
     if conn["proxied"] == true {
-        if req.https {
+        if conn["trusted"] != true {
+            // an untrusted proxy's X-Forwarded-Proto is ignored by design, so "kein HTTPS" would only repeat the error above
+            add(
+                "connection",
+                "info",
+                t("HTTPS wird geprüft, sobald der Proxy vertrauenswürdig ist", &[]),
+                t(
+                    "Hörwerk liest „X-Forwarded-Proto“ nur von Proxys in TRUSTED_PROXIES.",
+                    &[],
+                ),
+                none(),
+                "https",
+            );
+        } else if req.https {
             add(
                 "connection",
                 "ok",

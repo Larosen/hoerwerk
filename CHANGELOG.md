@@ -3,6 +3,15 @@
 What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`), a GitHub release and an image
 (`ghcr.io/larosen/hoerwerk:1.0.0`); `latest` is always the newest one.
 
+## 1.2.2 – 2026-12-06
+
+- **No more empty start page:** *Discover → By genre* without a chosen genre used to show nothing but "pick a
+  genre". It now lists the best sellers, best rated and new releases across the whole catalogue (with the same
+  rules as *For you*), and *All genres* in the genre panel goes back to exactly that list.
+- **Clearer health check behind a proxy:** while the reverse proxy is not in `TRUSTED_PROXIES`, the check no longer
+  adds a second warning "the proxy reports no HTTPS". Hörwerk ignores the forwarded headers of an untrusted proxy
+  by design, so the HTTPS line now says it will be checked once the proxy is trusted.
+
 ## 1.2.1 – 2026-12-06
 
 - **Post-quantum for outgoing connections too:** Hörwerk's own connections (shops, indexers, Audiobookshelf, Plex,

@@ -55,7 +55,7 @@ pub async fn suggestions(app: Arc<App>, req: Req, _: Params) -> Reply {
     let a = app.clone();
     let res = blocking(move || {
         let e = env(&a);
-        if sec == "genre" && !(digits(&genre) && discover::known_genre(&e, &genre)) {
+        if sec == "genre" && !genre.is_empty() && !(digits(&genre) && discover::known_genre(&e, &genre)) {
             return json!({"items": [], "updated": null, "error": null, "running": false});
         }
         let mut res = discover::get(&e, &sec, &genre, Some(uid));
@@ -114,7 +114,7 @@ pub async fn refresh(app: Arc<App>, req: Req, _: Params) -> Reply {
     let a = app.clone();
     let ok = blocking(move || {
         let e = env(&a);
-        if sec == "genre" && !(digits(&genre) && discover::known_genre(&e, &genre)) {
+        if sec == "genre" && !genre.is_empty() && !(digits(&genre) && discover::known_genre(&e, &genre)) {
             return false;
         }
         discover::refresh(&e, &sec, &genre, false, Some(uid));

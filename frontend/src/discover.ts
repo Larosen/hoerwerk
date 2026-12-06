@@ -129,7 +129,6 @@ function renderDiscover(res: DiscoverAnswer): void {
     ? t("Hier gibt es gerade keine passenden Hörbücher, die du noch nicht hast.")
     : t("Keine Vorschläge, die alle Qualitätsregeln erfüllen.");
   if (res.running) text = t("Vorschläge werden zusammengestellt – das dauert beim ersten Mal etwas.");
-  else if (discover.section === "genre" && !discover.genre) text = t("Genre wählen.");
   else if (discover.section === "foryou" && !res.updated) text = t("Noch keine Hörbücher mit ASIN in der Bibliothek.");
   list.replaceChildren(el("li", { class: "empty" }, text));
 }
@@ -147,15 +146,6 @@ async function loadDiscover(): Promise<void> {
     $("#discoverNote").hidden = $("#discoverPersonal").hidden = true;
     $("#discoverList").dataset.shows = "follows";
     await renderFollows();
-    return;
-  }
-  if (discover.section === "genre" && !discover.genre) {
-    $("#discoverState").textContent = "";
-    $("#discoverNote").hidden = $("#discoverPersonal").hidden = true;
-    $("#discoverList").dataset.shows = "";
-    discover.last = null;
-    $("#discoverList").replaceChildren(el("li", { class: "empty" }, t("Genre wählen.")));
-    if (!discover.panel) { discover.panel = true; renderGenreChips(); }
     return;
   }
   const params = new URLSearchParams({ section: discover.section, genre: discover.section === "genre" ? discover.genre : "" });
@@ -230,9 +220,8 @@ function renderGenreChips(): void {
   $("#yearFilter").classList.toggle("active", !!discover.year);
   if (panel.hidden) return;
   row.replaceChildren(
-    // "Nach Genre" is one genre at a time: there "Alle Genres" would only empty the list
-    discover.section === "genre" ? ""
-      : el("button", { type: "button", class: "chip", "aria-pressed": String(!top), onclick: () => { void selectGenre("", true); } }, t("Alle Genres")),
+    // on "Nach Genre", "Alle Genres" is the list across the whole catalogue
+    el("button", { type: "button", class: "chip", "aria-pressed": String(!top), onclick: () => { void selectGenre("", true); } }, t("Alle Genres")),
     ...discover.genres.map((x) => el("button", {
       type: "button", class: "chip", "aria-pressed": String(x === top),
       onclick: () => { void selectGenre(x === top ? "" : x.id, !x.children.length); },
@@ -250,7 +239,7 @@ async function selectGenre(id: string, close: boolean): Promise<void> {
   if (discover.genre !== id) closeDetail();
   discover.genre = id;
   store.set("discoverGenre", id);       // per browser, also for family accounts
-  if (close && id) discover.panel = false;
+  if (close) discover.panel = false;
   if (discover.section === "genre") await loadDiscover();
   else { renderGenreChips(); if (discover.last) renderDiscover(discover.last); }
 }
@@ -262,7 +251,6 @@ function resetFilters(): void {
 }
 
 async function refreshDiscover(): Promise<void> {
-  if (discover.section === "genre" && !discover.genre) return;
   try {
     await api("POST", "/api/discover/refresh", { section: discover.section, genre: discover.genre });
     await loadDiscover();
