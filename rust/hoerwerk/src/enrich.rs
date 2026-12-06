@@ -171,6 +171,7 @@ fn candidate(app: &App, entry: &Value, file: &Path, book: &Value, auto: bool) ->
         .filter(|x| *x != 0.0)
         .unwrap_or(0.8);
     let (ranked, _) = app.providers.lookup(&hints, &region, true);
+    let ranked = without_other_volumes(ranked, entry);
     // by itself (nobody looks at the result) only what is beyond doubt: a higher bar than for a book that waits for a look
     let threshold = if auto { threshold.max(AUTO_MIN_SCORE) } else { threshold };
     Ok(audible::auto_match(&ranked, threshold).filter(|m| !auto || sure(m)))
@@ -481,7 +482,22 @@ fn ranked_for(app: &App, entry: &Value, book: &Value, file: &Path) -> Vec<Value>
         .unwrap_or("de")
         .to_string();
     let dur = media::probe_cached(file)["duration"].as_f64().unwrap_or(0.0);
-    app.providers.lookup(&lookup_hints(entry, book, dur), &region, true).0
+    without_other_volumes(
+        app.providers.lookup(&lookup_hints(entry, book, dur), &region, true).0,
+        entry,
+    )
+}
+
+/// Leave out what the folder name rules out: another volume or season ("… Staffel 4" is not "…: Staffel 11"), another
+/// language, another kind of recording.
+fn without_other_volumes(ranked: Vec<Value>, entry: &Value) -> Vec<Value> {
+    let path = s(entry, "path");
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let name = format!("{name} {}", s(entry, "title"));
+    ranked
+        .into_iter()
+        .filter(|m| crate::releases::mismatch(&name, m, 0.0).is_none())
+        .collect()
 }
 
 /// The id a candidate is picked by: its ASIN, else the source's own id ("dnb:…", "apple:…").

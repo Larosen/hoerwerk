@@ -2039,5 +2039,6 @@
  "1 Hörbuch wird neu erkannt": "1 audiobook is being recognised again",
  "Die ausgewählten Hörbücher neu erkennen lassen – sie warten danach unter „Zu prüfen“ nacheinander auf deine Wahl": "Recognise the selected audiobooks again – they then wait one after another under “To review” for your choice",
  "{n} Hörbücher neu zuordnen? Sie werden neu erkannt und warten unter „Zu prüfen“ auf deine Wahl. Die alte Ablage bleibt, bis das korrigierte Hörbuch abgelegt ist.": "Match {n} audiobooks again? They are recognised again and wait under “To review” for your choice. The old files stay until the corrected audiobook is filed.",
- "{n} Hörbücher werden neu erkannt": "{n} audiobooks are being recognised again"
+ "{n} Hörbücher werden neu erkannt": "{n} audiobooks are being recognised again",
+ "Laufzeit doppelt so lang ({have} statt {want} min) – liegt das Buch zweimal im Ordner?": "Twice as long ({have} instead of {want} min) – is the book in the folder twice?"
 }

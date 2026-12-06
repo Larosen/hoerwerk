@@ -244,7 +244,14 @@ pub async fn books(app: Arc<App>, req: Req, _: Params) -> Reply {
     let (a, r, lang) = (app.clone(), region.clone(), language.clone());
     let found = blocking(move || {
         let (mut books, err) = match a.providers.search(&hints, &r, fallback) {
-            Ok(b) => (b.into_iter().take(8).collect::<Vec<_>>(), None),
+            // podcast seasons are candidates for files, not books to ask for
+            Ok(b) => (
+                b.into_iter()
+                    .filter(|x| x["podcast_season"] != true)
+                    .take(8)
+                    .collect::<Vec<_>>(),
+                None,
+            ),
             Err(e) => (Vec::new(), Some(e.0)),
         };
         // BookBeat as a second shop: only what Audible doesn't have (same title and author)
