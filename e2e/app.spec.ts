@@ -110,6 +110,25 @@ test("Bibliothek: Kapitel neu benennen – Vorschau mit Grund, Abbrechen schreib
   expect(errors).toEqual([]);
 });
 
+test("Kapitel-Vorschau: „… und 5 weitere“ zeigt auf Klick den Rest", async ({ page }) => {
+  const errors = await open(page);
+  const book = { path: "Aichner/Yoko", title: "Yoko", authors: ["Bernhard Aichner"], series: null, series_position: null, asin: null, format: "m4b", files: 1 };
+  await page.route("**/api/library/books?*", (r) => r.fulfill({ json: { total: 1, books: [book] } }));
+  const rows = Array.from({ length: 9 }, (_, i) => ({ from: `Yoko - 0${i + 1} - Kapitel ${i + 1}`, to: `0${i + 1} - Kapitel ${i + 1}`, why: "" }));
+  await page.route("**/api/library/chapters", (r) => r.fulfill({ json: { changed: 9, total: 9, rows } }));
+  await page.locator("nav.tabs").getByRole("link", { name: /Hörbücher/ }).click();
+  await page.locator("#bookFilter").getByRole("button", { name: /Bibliothek/ }).click();
+  await page.locator(".lib-row .lib-actions").getByRole("button", { name: "Weitere Aktionen" }).click();
+  await page.getByRole("menuitem", { name: "Kapitel neu benennen …" }).click();
+  const dialog = page.locator("#chaptersDialog");
+  await expect(dialog.locator(".chap-change")).toHaveCount(4);
+  await dialog.getByRole("button", { name: "… und 5 weitere" }).click();
+  await expect(dialog.locator(".chap-change")).toHaveCount(9);
+  await expect(dialog.locator(".chap-change .will").last()).toHaveText("09 - Kapitel 9");
+  await expect(dialog.getByRole("button", { name: /weitere/ })).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
 test("Bibliothek: eigenes Cover hochladen, Daten für die Auswahl ergänzen", async ({ page }) => {
   const errors = await open(page);
   const book = { path: "Fitzek/Der Federmann", title: "Der Federmann", authors: ["Sebastian Fitzek"], series: null, series_position: null, asin: "B01", format: "m4b", files: 1, cover: false };

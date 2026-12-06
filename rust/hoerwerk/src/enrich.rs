@@ -57,6 +57,67 @@ fn year(date: &str) -> String {
     date.chars().take(4).collect()
 }
 
+/// "Charlotte Link gelesen von Franziska Bronnen": author and narrator written into one author tag (and no narrator
+/// tag). Returns (authors, narrators) apart – None when no author names a reader or the book has narrators already.
+pub fn reader_in_author(book: &Value) -> Option<(Vec<String>, Vec<String>)> {
+    if !empty(&book["narrators"]) {
+        return None;
+    }
+    let (mut authors, mut narrators) = (Vec::new(), Vec::new());
+    for a in book["authors"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        let found = crate::rx::search(
+            crate::rx!(
+                r"(?i)^(.+?)[\s,;:–-]+(?:(?:vor)?gelesen|gesprochen|erzählt|read|narrated)\s+(?:von|by)\s+(.+)$"
+            ),
+            a,
+        );
+        match found {
+            Some(c) => {
+                let who = c.get(1).map_or("", |m| m.as_str()).trim();
+                if !who.is_empty() && !authors.iter().any(|x: &String| x == who) {
+                    authors.push(who.to_string());
+                }
+                for n in crate::rx::split(
+                    crate::rx!(r"\s*(?:,|&|\bund\b|\band\b)\s*"),
+                    c.get(2).map_or("", |m| m.as_str()),
+                ) {
+                    let n = n.trim().trim_end_matches(['.', ')']).trim();
+                    if !n.is_empty() && !narrators.iter().any(|x: &String| x == n) {
+                        narrators.push(n.to_string());
+                    }
+                }
+            }
+            None => {
+                if !authors.iter().any(|x: &String| x == a) {
+                    authors.push(a.to_string());
+                }
+            }
+        }
+    }
+    (!narrators.is_empty() && !authors.is_empty()).then_some((authors, narrators))
+}
+
+/// The reader taken out of the author tag (see `reader_in_author`), in `book` and in the library `entry` the lookup is
+/// given: the changes as (key, label, value) – empty when there is nothing to split. Sure by itself: the tag says so.
+fn split_reader(book: &mut Value, entry: &mut Value) -> Vec<(&'static str, String, Value)> {
+    let Some((authors, narrators)) = reader_in_author(book) else {
+        return Vec::new();
+    };
+    book["authors"] = json!(authors);
+    book["narrators"] = json!(narrators);
+    entry["authors"] = json!(authors);
+    entry["narrators"] = json!(narrators);
+    vec![
+        ("authors", t("Autor", &[]), json!(authors)),
+        ("narrators", t("Sprecher", &[]), json!(narrators)),
+    ]
+}
+
 /// What the matching edition `m` has that the book lacks: (key, label, value to write). Only gaps – what the book
 /// has is never in the list. The date is cut to its year (the shop's day may differ from the audiobook's).
 fn gaps(book: &Value, m: &Value) -> Vec<(&'static str, String, Value)> {
@@ -90,23 +151,18 @@ fn candidate(app: &App, entry: &Value, file: &Path, book: &Value, auto: bool) ->
     // an ISBN in the ASIN field is no Audible link: the book is looked up by its ISBN, title and length instead
     if !asin.is_empty() && crate::isbn::in_asin(asin).is_none() {
         // the edition is known: the book's own ASIN – unless the length says the file is another recording
-        return match app.providers.client.product(asin, &region) {
-            Ok(p) if crate::health::runtime_off(dur, p["runtime_min"].as_i64().unwrap_or(0)) => Ok(None),
-            Ok(p) => Ok(Some(p)),
-            // an "ASIN" the shop does not know (an ISBN in the tag, a book of its own): by itself that is no trouble
-            // with the net – there is just nothing to add, and several of these in a row must not end the whole run
-            Err(e)
-                if auto
-                    && e.0
-                        == t(
-                            "ASIN {asin} im Audible-Shop ({region}) nicht gefunden",
-                            &[("asin", asin), ("region", &region)],
-                        ) =>
-            {
-                Ok(None)
-            }
-            Err(e) => Err(e.0),
-        };
+        let gone = t(
+            "ASIN {asin} im Audible-Shop ({region}) nicht gefunden",
+            &[("asin", asin), ("region", &region)],
+        );
+        match app.providers.client.product(asin, &region) {
+            Ok(p) if crate::health::runtime_off(dur, p["runtime_min"].as_i64().unwrap_or(0)) => return Ok(None),
+            Ok(p) => return Ok(Some(p)),
+            // an ASIN the shop does not know (taken off the shop, another region, an ISBN in the tag): no trouble
+            // with the net – the edition is looked for by title, author and length like for a book without one
+            Err(e) if e.0 == gone => {}
+            Err(e) => return Err(e.0),
+        }
     }
     let hints = lookup_hints(entry, book, dur);
     let threshold = settings
@@ -227,7 +283,7 @@ pub fn sure(m: &Value) -> bool {
 
 /// What would be added to a book – and the matching edition. `apply` writes it.
 pub fn plan(app: &App, rel: &str) -> Result<Value, String> {
-    let entry = app.library.entry(rel).ok_or_else(|| t("Nicht gefunden", &[]))?;
+    let mut entry = app.library.entry(rel).ok_or_else(|| t("Nicht gefunden", &[]))?;
     let folder = app.cfg.library.join(rel);
     let audio = media::collect_audio(&folder);
     let [file] = audio.as_slice() else {
@@ -237,8 +293,19 @@ pub fn plan(app: &App, rel: &str) -> Result<Value, String> {
     if !file.to_string_lossy().to_lowercase().ends_with(".m4b") {
         return Ok(json!({"status": "no_m4b", "changes": []}));
     }
-    let book = media::read_book(&file);
+    let mut book = media::read_book(&file);
+    let local: Vec<Value> = split_reader(&mut book, &mut entry)
+        .into_iter()
+        .map(|(key, label, new)| json!({"field": key, "label": label, "to": show(&new)}))
+        .collect();
     let Some(m) = candidate(app, &entry, &file, &book, false)? else {
+        if !local.is_empty() {
+            // the reader stands in the author tag: that much is sure without any shop
+            return Ok(
+                json!({"status": "ready", "match": {"title": book["title"], "source": "tags", "asin": null},
+                             "changes": local}),
+            );
+        }
         // not sure: the best candidate is shown, the admin decides whether to take it over
         let proposal = proposal_of(&ranked_for(app, &entry, &book, &file));
         // what the book itself says, to compare with the proposal
@@ -248,10 +315,12 @@ pub fn plan(app: &App, rel: &str) -> Result<Value, String> {
                              "runtime_min": (dur / 60.0).round() as i64});
         return Ok(json!({"status": "unsure", "changes": [], "proposal": proposal, "current": current}));
     };
-    let mut changes: Vec<Value> = gaps(&book, &m)
-        .into_iter()
-        .map(|(key, label, new)| json!({"field": key, "label": label, "to": show(&new)}))
-        .collect();
+    let mut changes: Vec<Value> = local;
+    changes.extend(
+        gaps(&book, &m)
+            .into_iter()
+            .map(|(key, label, new)| json!({"field": key, "label": label, "to": show(&new)})),
+    );
     let cover_missing = entry["cover"] != true && !s(&m, "cover_url").is_empty();
     if cover_missing {
         changes.push(json!({"field": "cover", "label": t("Cover", &[]), "to": s(&m, "cover_url"), "image": true}));
@@ -302,7 +371,7 @@ pub fn auto(app: &Arc<App>, rel: &str) -> Result<Outcome, String> {
 }
 
 fn apply_inner(app: &Arc<App>, rel: &str, auto: bool) -> Result<Outcome, String> {
-    let entry = app.library.entry(rel).ok_or_else(|| t("Nicht gefunden", &[]))?;
+    let mut entry = app.library.entry(rel).ok_or_else(|| t("Nicht gefunden", &[]))?;
     let folder = app.cfg.library.join(rel);
     let audio = media::collect_audio(&folder);
     let [name] = audio.as_slice() else {
@@ -315,7 +384,8 @@ fn apply_inner(app: &Arc<App>, rel: &str, auto: bool) -> Result<Outcome, String>
     if !name.to_lowercase().ends_with(".m4b") {
         return Ok(Outcome::Skipped);
     }
-    let book = media::read_book(&file);
+    let mut book = media::read_book(&file);
+    let local = split_reader(&mut book, &mut entry).len();
     let (m, take_asin) = match candidate(app, &entry, &file, &book, auto)? {
         Some(m) => (m, false),
         None => {
@@ -329,11 +399,13 @@ fn apply_inner(app: &Arc<App>, rel: &str, auto: bool) -> Result<Outcome, String>
             };
             match top.filter(|m| takes_proposal(m, min)) {
                 Some(m) => (m, true),
+                // no edition – but the reader from the author tag is written all the same
+                None if local > 0 => (json!({"source": "tags"}), false),
                 None => return Ok(Outcome::Unsure),
             }
         }
     };
-    let (added, book) = fill_from(app, rel, &entry, &folder, &file, book, &m, take_asin)?;
+    let (added, book) = fill_from(app, rel, &entry, &folder, &file, book, &m, take_asin, local)?;
     if added == 0 {
         return Ok(Outcome::Complete {
             source: s(&m, "source").to_string(),
@@ -348,7 +420,8 @@ fn apply_inner(app: &Arc<App>, rel: &str, auto: bool) -> Result<Outcome, String>
 }
 
 /// Write what the edition `m` has and the book lacks (and a missing cover) into the book's M4B and metadata.json:
-/// (how many things were added, the book as written). `take_asin`: the admin chose this edition – its ASIN replaces
+/// (how many things were added, the book as written). `already`: changes made to `book` before (the reader split out of
+/// the author tag), counted and written along. `take_asin`: the admin chose this edition – its ASIN replaces
 /// the one the book had (a wrong link); otherwise an ASIN is only filled in where there is none.
 #[allow(clippy::too_many_arguments)]
 fn fill_from(
@@ -360,8 +433,9 @@ fn fill_from(
     mut book: Value,
     m: &Value,
     take_asin: bool,
+    already: usize,
 ) -> Result<(usize, Value), String> {
-    let mut added = 0;
+    let mut added = already;
     if take_asin && !s(m, "asin").is_empty() && !s(&book, "asin").eq_ignore_ascii_case(s(m, "asin")) {
         book["asin"] = json!(s(m, "asin"));
         added += 1;
@@ -423,14 +497,27 @@ fn pick_id(m: &Value) -> String {
 /// The best candidate for a book Hörwerk is not sure about – shown to the admin to take over or not (only when it
 /// is at least a plausible match).
 fn proposal_of(ranked: &[Value]) -> Option<Value> {
-    let m = ranked.first()?;
+    let m = ranked.iter().find(|m| plausible(m))?;
     let score = m["match"]["score"].as_f64().unwrap_or(0.0);
-    (score >= PROPOSAL_MIN && !pick_id(m).is_empty()).then(|| {
+    Some({
         json!({"id": pick_id(m), "duration_fit": m["match"]["duration"], "title": m["title"], "authors": m["authors"], "narrators": m["narrators"],
                "source": m["source"], "asin": m["asin"], "score": (score * 100.0).round(), "runtime_min": m["runtime_min"],
                "release_date": m["release_date"], "cover_url": m["cover_url"]})
     })
 }
+
+/// Worth showing at all: a fair score, the author fits (not "Joachim C. Fest" for "Adolf Hitler") and the length is
+/// not far off where both are known (not a 12-hour season for a one-hour episode).
+fn plausible(m: &Value) -> bool {
+    let x = &m["match"];
+    x["score"].as_f64().is_some_and(|s| s >= PROPOSAL_MIN)
+        && x["author"].as_f64().is_none_or(|a| a >= PROPOSAL_AUTHOR_MIN)
+        && x["duration"].as_f64().is_none_or(|d| d >= 0.5)
+        && !pick_id(m).is_empty()
+}
+
+/// Below this author fit a candidate is another person's book.
+const PROPOSAL_AUTHOR_MIN: f64 = 0.6;
 
 /// From which score (0–1) the background takes over a proposal by itself; 0: never (only what is beyond doubt).
 fn proposal_min(app: &App) -> f64 {
@@ -462,7 +549,7 @@ const PROPOSAL_MIN: f64 = 0.5;
 /// The admin took over a proposed edition (`pick` = its ASIN or id): it is written into the book like a sure match,
 /// its ASIN replacing a wrong one. Returns how many things were added.
 pub fn apply_pick(app: &Arc<App>, rel: &str, pick: &str) -> Result<usize, String> {
-    let entry = app.library.entry(rel).ok_or_else(|| t("Nicht gefunden", &[]))?;
+    let mut entry = app.library.entry(rel).ok_or_else(|| t("Nicht gefunden", &[]))?;
     let folder = app.cfg.library.join(rel);
     let audio = media::collect_audio(&folder);
     let [name] = audio.as_slice() else {
@@ -472,14 +559,15 @@ pub fn apply_pick(app: &Arc<App>, rel: &str, pick: &str) -> Result<usize, String
         return Err(t("Daten ergänzen geht nur bei einer einzelnen M4B", &[]));
     }
     let file = folder.join(name);
-    let book = media::read_book(&file);
+    let mut book = media::read_book(&file);
+    let local = split_reader(&mut book, &mut entry).len();
     let ranked = ranked_for(app, &entry, &book, &file);
     let m = ranked
         .iter()
         .find(|m| pick_id(m).eq_ignore_ascii_case(pick))
         .cloned()
         .ok_or_else(|| t("Der Vorschlag ist nicht mehr zu finden – bitte neu prüfen", &[]))?;
-    let (added, _) = fill_from(app, rel, &entry, &folder, &file, book, &m, true)?;
+    let (added, _) = fill_from(app, rel, &entry, &folder, &file, book, &m, true, local)?;
     // the admin chose this edition: what it does not have cannot be filled from it – the book leaves the tiles
     app.health.settle(
         &app.db,
@@ -496,6 +584,49 @@ pub fn apply_pick(app: &Arc<App>, rel: &str, pick: &str) -> Result<usize, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_reader_in_the_author_tag_becomes_the_narrator() {
+        let b = |a: &[&str], n: &[&str]| json!({"authors": a, "narrators": n});
+        assert_eq!(
+            reader_in_author(&b(&["Charlotte Link gelesen von Franziska Bronnen"], &[])),
+            Some((vec!["Charlotte Link".into()], vec!["Franziska Bronnen".into()]))
+        );
+        assert_eq!(
+            reader_in_author(&b(
+                &["Ernst H. Gombrich, gelesen von Christoph Waltz und Anna Thalbach"],
+                &[]
+            )),
+            Some((
+                vec!["Ernst H. Gombrich".into()],
+                vec!["Christoph Waltz".into(), "Anna Thalbach".into()]
+            ))
+        );
+        assert_eq!(
+            reader_in_author(&b(&["Stephen King - read by Will Patton"], &[])),
+            Some((vec!["Stephen King".into()], vec!["Will Patton".into()]))
+        );
+        // a narrator tag is there already, or nobody reads: nothing to split
+        assert_eq!(
+            reader_in_author(&b(&["Charlotte Link gelesen von Franziska Bronnen"], &["Jemand"])),
+            None
+        );
+        assert_eq!(reader_in_author(&b(&["Charlotte Link"], &[])), None);
+    }
+
+    #[test]
+    fn only_plausible_candidates_are_proposed() {
+        let m = |score: f64, author: f64, duration: Value| json!({"asin": "B0X", "match": {"score": score, "author": author, "duration": duration}});
+        assert!(plausible(&m(0.8, 1.0, json!(1.0))));
+        assert!(plausible(&m(0.8, 0.9, Value::Null))); // length unknown: may be shown
+        assert!(!plausible(&m(0.8, 0.2, json!(1.0)))); // another author's book
+        assert!(!plausible(&m(0.53, 1.0, json!(0.0)))); // a 12-hour season for a one-hour episode
+        assert!(!plausible(&m(0.4, 1.0, json!(1.0))));
+        // the first plausible one is proposed, not merely the first
+        let ranked = [m(0.8, 0.2, json!(1.0)), m(0.7, 1.0, json!(1.0))];
+        assert_eq!(proposal_of(&ranked).unwrap()["score"], json!(70.0));
+        assert!(proposal_of(&ranked[..1]).is_none());
+    }
 
     #[test]
     fn only_what_is_beyond_doubt_is_taken_over_by_itself() {

@@ -16,6 +16,7 @@
   --accent-text: #ffffff;
   --accent-soft: #DDEBE3;
   --ok: #40642A;
+  --ok-soft: #DDEBDD;
   --err: #A03B28;
   --err-soft: #F5DCD4;
   --mark: #F3E4BF;
@@ -58,7 +59,7 @@
   :root:not([data-theme]) {
     --bg: #1D1916; --panel: #27221F; --panel-2: #312B26; --hover: #3A332C; --border: #3B342D; --border-strong: #52493F;
     --text: #F1E9DB; --muted: #BBAE99; --faint: #9A8E7C; --accent: #63BDA6; --accent-hover: #7BCDB8; --accent-text: #0E1E19;
-    --accent-soft: #223630; --ok: #9CC16F; --err: #E88468; --on-err: #1d0d0b; --err-soft: #3C241D; --mark: #4d4219; --mark-text: #f6e2a0;
+    --accent-soft: #223630; --ok: #9CC16F; --ok-soft: #22301A; --err: #E88468; --on-err: #1d0d0b; --err-soft: #3C241D; --mark: #4d4219; --mark-text: #f6e2a0;
     --warn: #E8A04A; --warn-border: #8a6c2c; --warn-soft: #3A2B17; --brass: #E3AE55; --brass-soft: #3A2F1B; --backdrop: rgba(0, 0, 0, .6);
     --plank-a: #463C31; --plank-b: #3A3128; --plank-hi: rgba(255, 235, 200, .10);
     --cover-edge: rgba(255, 240, 215, .14); --cover-shadow: 0 1px 1px rgba(0, 0, 0, .5), 0 10px 16px -8px rgba(0, 0, 0, .75);
@@ -69,7 +70,7 @@
 :root[data-theme="dark"] {
   --bg: #1D1916; --panel: #27221F; --panel-2: #312B26; --hover: #3A332C; --border: #3B342D; --border-strong: #52493F;
   --text: #F1E9DB; --muted: #BBAE99; --faint: #9A8E7C; --accent: #63BDA6; --accent-hover: #7BCDB8; --accent-text: #0E1E19;
-  --accent-soft: #223630; --ok: #9CC16F; --err: #E88468; --on-err: #1d0d0b; --err-soft: #3C241D; --mark: #4d4219; --mark-text: #f6e2a0;
+  --accent-soft: #223630; --ok: #9CC16F; --ok-soft: #22301A; --err: #E88468; --on-err: #1d0d0b; --err-soft: #3C241D; --mark: #4d4219; --mark-text: #f6e2a0;
   --warn: #E8A04A; --warn-border: #8a6c2c; --warn-soft: #3A2B17; --brass: #E3AE55; --brass-soft: #3A2F1B; --backdrop: rgba(0, 0, 0, .6);
   --plank-a: #463C31; --plank-b: #3A3128; --plank-hi: rgba(255, 235, 200, .10);
   --cover-edge: rgba(255, 240, 215, .14); --cover-shadow: 0 1px 1px rgba(0, 0, 0, .5), 0 10px 16px -8px rgba(0, 0, 0, .75);
@@ -80,7 +81,7 @@
 :root[data-theme="oled"] {
   --bg: #000000; --panel: #0B0A09; --panel-2: #151311; --hover: #1D1A17; --border: #2A2520; --border-strong: #3D352D;
   --text: #EDE5D5; --muted: #A99D89; --faint: #8C806E; --accent: #6FCFB7; --accent-hover: #88DCC8; --accent-text: #04120E;
-  --accent-soft: #0C1F1A; --ok: #A6CB78; --err: #EE8C70; --on-err: #1d0d0b; --err-soft: #260F08; --mark: #3a3112; --mark-text: #f6e2a0;
+  --accent-soft: #0C1F1A; --ok: #A6CB78; --ok-soft: #13200C; --err: #EE8C70; --on-err: #1d0d0b; --err-soft: #260F08; --mark: #3a3112; --mark-text: #f6e2a0;
   --warn: #F0A94F; --warn-border: #7a5a1f; --warn-soft: #241705; --brass: #F0BC5E; --brass-soft: #241B0A; --backdrop: rgba(0, 0, 0, .75);
   --plank-a: #1F1A15; --plank-b: #17130F; --plank-hi: rgba(255, 235, 200, .12);
   --cover-edge: rgba(255, 240, 215, .20); --cover-shadow: 0 0 0 1px rgba(255, 240, 215, .06);
@@ -92,7 +93,7 @@
   :root[data-theme="auto-oled"] {
     --bg: #000000; --panel: #0B0A09; --panel-2: #151311; --hover: #1D1A17; --border: #2A2520; --border-strong: #3D352D;
     --text: #EDE5D5; --muted: #A99D89; --faint: #8C806E; --accent: #6FCFB7; --accent-hover: #88DCC8; --accent-text: #04120E;
-    --accent-soft: #0C1F1A; --ok: #A6CB78; --err: #EE8C70; --on-err: #1d0d0b; --err-soft: #260F08; --mark: #3a3112; --mark-text: #f6e2a0;
+    --accent-soft: #0C1F1A; --ok: #A6CB78; --ok-soft: #13200C; --err: #EE8C70; --on-err: #1d0d0b; --err-soft: #260F08; --mark: #3a3112; --mark-text: #f6e2a0;
     --warn: #F0A94F; --warn-border: #7a5a1f; --warn-soft: #241705; --brass: #F0BC5E; --brass-soft: #241B0A; --backdrop: rgba(0, 0, 0, .75);
     --plank-a: #1F1A15; --plank-b: #17130F; --plank-hi: rgba(255, 235, 200, .12);
     --cover-edge: rgba(255, 240, 215, .20); --cover-shadow: 0 0 0 1px rgba(255, 240, 215, .06);
@@ -1392,7 +1393,7 @@ a.person-card:hover { border-color: var(--accent); background: var(--panel-2); }
 .lib-check-bar .chip { border: 1px solid var(--border); background: var(--panel); color: var(--text); border-radius: 999px; padding: 4px 10px; font-size: 13px; cursor: pointer; }
 .lib-check-bar .chip.on { background: var(--accent); color: #fff; border-color: var(--accent); }
 .score { display: inline-block; margin-left: 8px; padding: 0 7px; border-radius: 999px; font-size: 12px; font-weight: 600; line-height: 18px; vertical-align: 1px; }
-.score.ok { background: var(--ok-soft, #DDEBDD); color: var(--ok); }
+.score.ok { background: var(--ok-soft); color: var(--ok); }
 .score.mid { background: #F4E7C8; color: var(--warn); }
 .score.bad { background: var(--err-soft); color: var(--err); }
 
@@ -1402,17 +1403,17 @@ a.person-card:hover { border-color: var(--accent); background: var(--panel-2); }
 .chap-legend { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 12px; }
 .was-chip, .will-chip { padding: 2px 10px; border-radius: 999px; font-size: 12px; font-weight: 600; }
 .was-chip { background: var(--err-soft); color: var(--err); text-decoration: line-through; }
-.will-chip { background: var(--ok-soft, #DDEBDD); color: var(--ok); }
+.will-chip { background: var(--ok-soft); color: var(--ok); }
 .chap-rows { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
 .chap-change { display: grid; gap: 4px; padding: 0; border: 0; }
 .chap-change .was, .chap-change .will { padding: 6px 10px; border-radius: 8px; overflow-wrap: anywhere; }
 .chap-change .was { background: var(--err-soft); color: var(--err); text-decoration: line-through; text-decoration-thickness: 1px; font-size: 14px; }
-.chap-change .will { background: var(--ok-soft, #DDEBDD); color: var(--ok); font-weight: 600; }
+.chap-change .will { background: var(--ok-soft); color: var(--ok); font-weight: 600; }
 .chap-kept { padding: 4px 2px; color: var(--muted); border: 0; overflow-wrap: anywhere; }
 .enrich-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .enrich-list li { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .enrich-label { color: var(--muted); min-width: 84px; font-size: 13px; }
-.enrich-list .plus { background: var(--ok-soft, #DDEBDD); color: var(--ok); border-radius: 8px; padding: 2px 10px; overflow-wrap: anywhere; }
+.enrich-list .plus { background: var(--ok-soft); color: var(--ok); border-radius: 8px; padding: 2px 10px; overflow-wrap: anywhere; }
 .enrich-cover { width: 56px; height: 56px; object-fit: cover; border-radius: 6px; }
 
 /* library: one slim row of sort keys (arrow = direction), view as two icons, findings as one scrolling row */

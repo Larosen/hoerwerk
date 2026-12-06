@@ -461,6 +461,7 @@ pub fn tidy_title(title: &str) -> String {
             "",
         );
         t = sub(rx!(r"\s*\(Ein [^()]*(?:Krimi|Thriller|Roman|Fall)[^()]*\)\s*$"), &t, "");
+        t = sub(rx!(r"(?i)\s*[\(\[]\s*a-?book\s*[\)\]]\s*$"), &t, "");
         if t == before {
             break;
         }
@@ -1492,6 +1493,8 @@ fn marc_clean(text: &str) -> String {
 fn marc_name(text: &str) -> String {
     let n = marc_clean(text);
     match n.split_once(',') {
+        // "Gerda Strehlow, Gerda": the whole name already stands before the comma
+        Some((last, first)) if last.split_whitespace().any(|w| w == first.trim()) => last.trim().to_string(),
         Some((last, first)) if !first.trim().is_empty() => format!("{} {}", first.trim(), last.trim()),
         _ => n,
     }
@@ -1565,19 +1568,25 @@ pub fn from_dnb(rec: roxmltree::Node) -> Option<Value> {
             list.push(name);
         }
     };
-    for f in fields("100") {
-        for a in subs(f, "a") {
-            add(&mut authors, marc_name(&a));
-        }
-    }
-    for f in fields("700") {
+    // the main entry (100) is the author – unless its role says otherwise ("Künstler", "Sprecher"): then it only
+    // counts when no other field names an author
+    let mut others: Vec<String> = vec![];
+    for f in fields("100").into_iter().chain(fields("700")) {
+        let main = f.attribute("tag") == Some("100");
         let role: Vec<String> = subs(f, "4").into_iter().chain(subs(f, "e")).collect();
         let has = |w: &[&str]| role.iter().any(|r| w.iter().any(|x| r.to_lowercase().contains(x)));
         let name = subs(f, "a").first().map(|a| marc_name(a)).unwrap_or_default();
         if has(&["spk", "nrt", "sprecher", "erzähler"]) {
             add(&mut narrators, name);
-        } else if has(&["aut", "verfasser"]) {
+        } else if has(&["aut", "verfasser"]) || (main && role.is_empty()) {
             add(&mut authors, name);
+        } else if main {
+            add(&mut others, name);
+        }
+    }
+    if authors.is_empty() {
+        for n in others {
+            add(&mut authors, n);
         }
     }
     if authors.is_empty() {
@@ -2246,11 +2255,11 @@ pub fn auto_match(ranked: &[Value], threshold: f64) -> Option<Value> {
     if let Some(b) = best_match(&only, threshold) {
         return Some(b);
     }
-    // A CD from the German National Library has runtime and often narrators too: only when title, author and
-    // runtime all fit closely and nothing from Audible competes
+    // A CD from the German National Library has runtime and often narrators too, an album on Apple Music the length
+    // of its tracks: only when title, author and runtime all fit closely and nothing from Audible competes
     let top = ranked.first()?;
     let m = &top["match"];
-    let strict = s(top, "source") == "dnb"
+    let strict = matches!(s(top, "source"), "dnb" | "applemusic")
         && m["title"].as_f64().unwrap_or(0.0) >= 0.9
         && m["author"].as_f64().unwrap_or(0.0) >= 0.8
         && m["duration"].as_f64().unwrap_or(0.0) >= 0.95;
@@ -2286,6 +2295,7 @@ mod tests {
         assert_eq!(super::tidy_title("Messer (Ein Harry-Hole-Krimi 14)"), "Messer");
         assert_eq!(super::tidy_title("Reihe [German Edition] 1"), "Reihe");
         assert_eq!(super::tidy_title("Yoko (German Edition)"), "Yoko");
+        assert_eq!(super::tidy_title("Engel Aus Eis (Abook)"), "Engel Aus Eis");
         assert_eq!(super::tidy_title("Der Insasse (Deutsche Ausgabe)"), "Der Insasse");
         assert_eq!(
             super::tidy_title("Harry Potter and the Sorcerer's Stone (Full-Cast Edition)"),
@@ -2465,6 +2475,26 @@ mod tests {
             auto_match(&ranked, 0.8).map(|b| b["asin"].clone()),
             Some(json!("B0D8BWYDH9"))
         );
+    }
+
+    #[test]
+    fn a_national_library_artist_entry_is_no_second_author() {
+        // the record of "Aneta und Borwin": main entry "Gerda Strehlow, Gerda" as "Künstler", the author in 700
+        let xml = r#"<record><datafield tag="100" ind1="1" ind2=" "><subfield code="a">Gerda Strehlow, Gerda</subfield><subfield code="e">Künstler</subfield><subfield code="4">art</subfield></datafield>
+<datafield tag="245" ind1="1" ind2="0"><subfield code="a">Aneta und Borwin</subfield><subfield code="c">Gerda Strehlow</subfield></datafield>
+<datafield tag="700" ind1="1" ind2=" "><subfield code="a">Strehlow, Gerda</subfield><subfield code="e">Verfasser</subfield><subfield code="4">aut</subfield></datafield>
+<datafield tag="700" ind1="1" ind2=" "><subfield code="a">Elevenlabs, David</subfield><subfield code="e">Erzähler</subfield><subfield code="4">nrt</subfield></datafield>
+<datafield tag="336" ind1=" " ind2=" "><subfield code="a">gesprochenes Wort</subfield><subfield code="b">spw</subfield></datafield>
+<datafield tag="300" ind1=" " ind2=" "><subfield code="a">Online-Ressource</subfield></datafield></record>"#;
+        let wrapped = format!(
+            "<searchRetrieveResponse><records><record><recordData>{xml}</recordData></record></records></searchRetrieveResponse>"
+        );
+        let books = parse_dnb(&wrapped).unwrap();
+        assert_eq!(books.len(), 1, "{books:?}");
+        assert_eq!(books[0]["authors"], json!(["Gerda Strehlow"]));
+        assert_eq!(books[0]["narrators"], json!(["David Elevenlabs"]));
+        assert_eq!(marc_name("Gerda Strehlow, Gerda"), "Gerda Strehlow");
+        assert_eq!(marc_name("Strehlow, Gerda"), "Gerda Strehlow");
     }
 
     #[test]

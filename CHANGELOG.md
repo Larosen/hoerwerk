@@ -3,6 +3,26 @@
 What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`), a GitHub release and an image
 (`ghcr.io/larosen/hoerwerk:1.0.0`); `latest` is always the newest one.
 
+## 1.2.4 – 2026-12-06
+
+- **Fill in details finds more and proposes less nonsense:**
+  - A reader written into the author tag ("Charlotte Link gelesen von Franziska Bronnen", "… read by …") becomes
+    the narrator, and the author is looked up without it. That is certain from the tag alone, so it is written
+    without asking, also by the background round.
+  - A book whose ASIN is no longer in the shop is looked up by title, author and length instead of stopping with
+    "ASIN … not found".
+  - A proposal must be by the same author and, where both lengths are known, roughly as long as the file: no more
+    "Hitler" by Joachim C. Fest for another book, or a 12-hour season for a one-hour episode. If the best hit is
+    implausible, the next plausible one is shown.
+  - An album on Apple Music whose title, artist and length all fit counts as sure, like a CD from the German
+    National Library.
+  - German National Library: a main entry with another role (such as "Künstler") is no longer an extra author, and
+    a name like "Gerda Strehlow, Gerda" no longer becomes "Gerda Gerda Strehlow". Narrators listed there are taken.
+  - "(Abook)" is removed from titles like "(Ungekürzt)".
+- **Chapter preview:** "… and 105 more" can be clicked to show all the changes.
+- **Readable "after" chapter names:** in the dark and OLED themes the new names were light green on a light
+  background; they now have a dark green background with enough contrast.
+
 ## 1.2.3 – 2026-12-06
 
 - **Library books keep their right edition when matched again:** Audible.de names many books "Yoko (German
