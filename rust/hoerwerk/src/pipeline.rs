@@ -797,31 +797,54 @@ fn remove_empty_parents(path: &Path, stop: &Path) {
     }
 }
 
+/// Move a file or folder. Another disk: a hidden copy next to the target, renamed when complete – the target only
+/// ever appears whole, and a failed copy leaves nothing behind (the source stays as it was).
 fn move_path(from: &Path, to: &Path) -> std::io::Result<()> {
     if let Some(p) = to.parent() {
         std::fs::create_dir_all(p)?;
     }
-    if std::fs::rename(from, to).is_ok() {
-        return Ok(());
+    match std::fs::rename(from, to) {
+        Ok(()) => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(e),
+        Err(_) => {} // another disk (EXDEV) or a share that cannot rename: copy
     }
-    // another disk: copy, then remove
-    copy_tree(from, to)?;
-    if from.is_dir() {
-        std::fs::remove_dir_all(from)
-    } else {
-        std::fs::remove_file(from)
+    let name = to
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let tmp = to.with_file_name(format!(".hw-part-{name}"));
+    let _ = remove_any(&tmp); // left by a crash during an earlier try
+    if let Err(e) = copy_tree(from, &tmp).and_then(|_| std::fs::rename(&tmp, to)) {
+        let _ = remove_any(&tmp);
+        return Err(e);
+    }
+    remove_any(from)
+}
+
+fn remove_any(path: &Path) -> std::io::Result<()> {
+    match path.symlink_metadata() {
+        Ok(m) if m.is_dir() => std::fs::remove_dir_all(path),
+        Ok(_) => std::fs::remove_file(path),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
     }
 }
 
+/// Copy a tree; links stay links (never followed – a link to "/" or a loop is no endless copy).
 fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
-    if from.is_dir() {
+    let meta = from.symlink_metadata()?;
+    if meta.file_type().is_symlink() {
+        std::os::unix::fs::symlink(std::fs::read_link(from)?, to)
+    } else if meta.is_dir() {
         std::fs::create_dir_all(to)?;
-        for e in std::fs::read_dir(from)?.flatten() {
+        for e in std::fs::read_dir(from)? {
+            let e = e?;
             copy_tree(&e.path(), &to.join(e.file_name()))?;
         }
         Ok(())
     } else {
-        std::fs::copy(from, to).map(|_| ())
+        std::fs::copy(from, to)?;
+        Ok(())
     }
 }
 
@@ -4145,6 +4168,42 @@ fn book_event(app: &Arc<App>, slot: &JobRef) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folders_move_whole_also_across_disks() {
+        use std::os::unix::fs::MetadataExt;
+        let disk = std::env::temp_dir().join(format!("hw-pmove-{}", std::process::id()));
+        let ram = Path::new("/dev/shm").join(format!("hw-pmove-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&disk);
+        let _ = std::fs::remove_dir_all(&ram);
+        let src = disk.join("Autor - Buch");
+        std::fs::create_dir_all(src.join("CD1")).unwrap();
+        std::fs::write(src.join("CD1/01.mp3"), vec![1u8; 1 << 20]).unwrap();
+        std::fs::write(src.join("cover.jpg"), b"jpg").unwrap();
+        std::os::unix::fs::symlink(".", src.join("loop")).unwrap(); // a loop must not be copied for ever
+        std::os::unix::fs::symlink("/nirgends", src.join("broken")).unwrap();
+        std::fs::create_dir_all(&ram).unwrap();
+        if std::fs::metadata(&disk).unwrap().dev() == std::fs::metadata(&ram).unwrap().dev() {
+            eprintln!("/dev/shm is on the same disk – only the rename is tested");
+        }
+        let to = ram.join("_fertig/Autor - Buch");
+        std::fs::create_dir_all(ram.join("_fertig/.hw-part-Autor - Buch/alt")).unwrap(); // from a crash before
+        move_path(&src, &to).unwrap();
+        assert!(!src.exists());
+        assert_eq!(std::fs::read(to.join("CD1/01.mp3")).unwrap().len(), 1 << 20);
+        assert_eq!(std::fs::read(to.join("cover.jpg")).unwrap(), b"jpg");
+        assert_eq!(std::fs::read_link(to.join("loop")).unwrap(), Path::new("."));
+        assert_eq!(std::fs::read_link(to.join("broken")).unwrap(), Path::new("/nirgends"));
+        let names: Vec<String> = std::fs::read_dir(ram.join("_fertig"))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["Autor - Buch"], "no partial copy is left");
+        assert!(move_path(&disk.join("gibt es nicht"), &ram.join("x")).is_err());
+        std::fs::remove_dir_all(&disk).unwrap();
+        std::fs::remove_dir_all(&ram).unwrap();
+    }
 
     #[test]
     fn track_numbers_that_contradict_the_file_order() {

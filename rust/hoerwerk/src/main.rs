@@ -35,6 +35,8 @@ mod quality;
 mod ratings;
 mod releases;
 mod requests;
+#[cfg(test)]
+mod robust;
 mod rx;
 mod settings;
 mod stats;

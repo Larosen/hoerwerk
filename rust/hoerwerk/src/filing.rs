@@ -61,6 +61,7 @@ pub fn fields(book: &Value, title: Option<&str>) -> HashMap<&'static str, String
 fn pad(value: &str, width: Option<&str>) -> String {
     let Some(w) = width
         .and_then(|w| w.parse::<usize>().ok())
+        .map(|w| w.min(6)) // "{series_position:99999999999}" pads to six digits, it does not crash
         .filter(|_| !value.is_empty())
     else {
         return value.to_string();
@@ -139,6 +140,14 @@ pub fn destination(
         folder
     };
     let name = render(if file_tpl.is_empty() { DEFAULT_FILE } else { file_tpl }, &values).replace('/', "-");
+    // a template with "/" joins several parts: still one name a file system takes (255 bytes with ".m4b")
+    let mut name = name;
+    if name.len() > 200 {
+        while name.len() > 200 {
+            name.pop();
+        }
+        name = name.trim_end_matches([' ', '.', '-']).to_string();
+    }
     let name = if name.is_empty() { t("Hörbuch", &[]) } else { name };
     (root.join(folder), format!("{name}.m4b"))
 }
