@@ -147,6 +147,7 @@ const requests = {
   person: store.get<string>("requestPerson", ""), // only this person's requests ("" = everyone)
   seenBefore: store.get<number>("requestsSeen", 0), // last visit: what arrived after it is "Neu"
   marked: false,
+  focus: 0,                                 // a request to show (picked on the Werkbank): scrolled to once it is drawn
 };
 
 /** Same key as the server (bookrequests.book_key): ASIN, else title words + author surname. */
@@ -271,7 +272,7 @@ function isNew(r: BookRequest): boolean {
 function compactCard(r: BookRequest): HTMLLIElement {
   const b = r.book;
   const author = (b.authors || [])[0] || "";
-  return el("li", { class: "request req-compact tint-card req-available" },
+  return el("li", { class: "request req-compact tint-card req-available", "data-req": r.id },
     coverFor(b.cover_url, b.title, author, "cover"),
     el("div", { class: "s-body" },
       el("b", { class: "s-title", title: b.title }, isNew(r) ? el("span", { class: "rtag req-new" }, t("Neu")) : null, b.title),
@@ -307,7 +308,7 @@ function requestCard(r: BookRequest): HTMLLIElement {
       checked: plural(r.seen || 0, t("1 Release geprüft"), t("{n} Releases geprüft", { n: r.seen || 0 })) }) + (r.resting?.length ? " · " + restingText(r.resting) : "")
       : r.status === "downloading" && r.release ? r.release
         : r.error || (last ? last.text : "");
-  return el("li", { class: `request tint-card req-${r.status}` },
+  return el("li", { class: `request tint-card req-${r.status}`, "data-req": r.id },
     coverFor(b.cover_url, b.title, author, "cover"),
     el("div", { class: "s-body" },
       el("b", { class: "s-title", title: b.title }, b.title),
@@ -420,7 +421,7 @@ function volumeRow(r: BookRequest): HTMLLIElement {
   const detail = r.status === "declined" && r.reason ? r.reason : r.status === "downloading" && r.release ? r.release
     : r.error || (r.status === "searching" && r.resting?.length ? restingText(r.resting)
       : !r.live && ["processing", "searching"].includes(r.status) && last ? last.text : "");
-  return el("li", { class: "group-vol" },
+  return el("li", { class: "group-vol", "data-req": r.id },
     el("span", { class: "group-vol-text" },
       el("span", { title: b.title }, [volumeLabel(b), b.title].filter(Boolean).join(" · ")),
       detail ? el("span", { class: "muted small", title: detail }, detail) : null,
@@ -443,6 +444,14 @@ function renderRequests(): void {
   if (!requests.marked) { requests.marked = true; store.set("requestsSeen", Math.floor(Date.now() / 1000)); }
   const people = d.sees_all ? [...new Set(d.items.map((r) => r.user).filter((u): u is string => !!u))].sort() : [];
   if (requests.person && !people.includes(requests.person)) requests.person = "";
+  const wanted = requests.focus ? d.items.find((r) => r.id === requests.focus) : undefined;
+  if (wanted) {
+    // the picked request must be on the list: other person or filter → everyone, the filter that holds it; its series unfolds
+    if (requests.person && wanted.user !== requests.person) requests.person = "";
+    const states = REQ_FILTERS[requests.filter]?.[1] || [];
+    if (states.length && !states.includes(wanted.status)) requests.filter = REQ_FILTERS.open[1].includes(wanted.status) ? "open" : "all";
+    if (wanted.group?.id) requests.openGroups.add(wanted.group.id);
+  }
   const all = requests.person ? d.items.filter((r) => r.user === requests.person) : d.items;
   const chips = $("#requestFilter");
   chips.replaceChildren(...Object.entries(REQ_FILTERS).map(([key, [label, states]]) => {
@@ -477,6 +486,17 @@ function renderRequests(): void {
   $("#requestList").replaceChildren(...(items.length ? items
     : [el("li", { class: "empty" }, d.items.length ? t("Nichts in dieser Ansicht.")
       : t("Noch keine Anfragen. Such ein Hörbuch unter „Suchen“ oder stöbere in „Entdecken“."))]));
+  if (requests.focus && !$("#viewRequests").hidden) {
+    requests.focus = 0;
+    if (wanted) spotlight($("#requestList").querySelector(`[data-req="${wanted.id}"]`));
+  }
+}
+
+/** Open "Anfragen" at one request (from the Werkbank) – a series card unfolds to that volume. */
+function showRequest(id: number): void {
+  requests.focus = id;
+  // already on the page: draw it again once the page change (which scrolls to the top) is through
+  if (!$("#viewRequests").hidden && requests.data) setTimeout(renderRequests, 0);
 }
 
 /** Person filter (for those who see everyone) and "clear the finished ones". */

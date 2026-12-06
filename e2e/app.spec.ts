@@ -1048,6 +1048,8 @@ test("Zweitfaktor: einrichten, dann Anmeldung nur mit Code", async ({ page, brow
   await ole.locator("#accountBtn").click();
   await ole.locator("#totpBox").getByRole("button", { name: "Einrichten" }).click();
   const secret = (await ole.locator("code.secret").innerText()).replace(/\s/g, "");
+  // the link opens the authenticator app (otpauth://), with the same secret
+  await expect(ole.locator("#totpBox a", { hasText: "In der App öffnen" })).toHaveAttribute("href", new RegExp(`^otpauth://totp/.*secret=${secret}`));
   await ole.locator("#totpBox input.code").fill(totp(secret));
   await ole.locator("#totpBox").getByRole("button", { name: "Bestätigen" }).click();
   await expect(ole.locator("#totpBox")).toContainText("Aktiv");
@@ -1360,6 +1362,36 @@ test("Werkbank: links was gerade läuft, auf dem Handy eine Leiste über den Tab
   await expect(bench).toBeHidden();                                                  // phone: nothing on the bench, no bar
   await page.setViewportSize({ width: 1440, height: 900 });
   await expect(bench).toContainText("Gerade nichts in Arbeit");
+  expect(errors).toEqual([]);
+});
+
+test("Werkbank: ein Tipp auf den Eintrag springt zur Anfrage – auch zum Band in einer zugeklappten Reihe", async ({ page }) => {
+  const group = { id: "g1", title: "Glaswald-Chroniken" };
+  const req = (id: number, title: string, status: string, extra: object = {}) =>
+    ({ id, book: { title, authors: ["A"], series_position: String(id) }, status, created: 1, updated: 1, mine: true, ...extra });
+  const items = [
+    ...Array.from({ length: 8 }, (_, i) => req(10 + i, `Gesucht ${i}`, "searching")),
+    req(1, "Glaswald 1", "available", { group }), req(2, "Glaswald 2", "available", { group }),
+    req(3, "Sonnenuntergang", "processing", { group, live: { kind: "import", state: "converting", progress: 0.3 } })];
+  await page.route("**/api/requests", (r) => r.fulfill({ json: { items, may_search: true, pending: 0,
+    quota: { limit: null, used: 0, left: null, period: "month" } } }));
+  await page.setViewportSize({ width: 390, height: 844 });
+  const errors = await open(page);
+  await page.goto("/requests");
+  await page.getByRole("button", { name: /^Verfügbar/ }).click();                    // a view the running volume is not in
+  await page.locator("nav.tabs").getByRole("link", { name: "Entdecken" }).click();
+  await page.locator("#workbench .wb-item", { hasText: "Sonnenuntergang" }).click();
+  await expect(page).toHaveURL(/\/requests$/);
+  await expect(page.locator("#requestFilter .chip.on")).toContainText("Offen");
+  const card = page.locator("li.request-group", { hasText: "Glaswald-Chroniken" });
+  await expect(card.locator("details.group-vols")).toHaveAttribute("open", "");       // the series unfolded …
+  const vol = card.locator('.group-vol[data-req="3"]');
+  await expect(vol).toHaveClass(/spotlight/);                                         // … at that volume, lit up
+  await expect(vol).toBeInViewport();
+  await page.evaluate(() => window.scrollTo(0, 0));                                    // already on the page: still goes there
+  await expect(vol).not.toBeInViewport();
+  await page.locator("#workbench .wb-item", { hasText: "Sonnenuntergang" }).click();
+  await expect(vol).toBeInViewport();
   expect(errors).toEqual([]);
 });
 

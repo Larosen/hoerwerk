@@ -3,6 +3,33 @@
 What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`), a GitHub release and an image
 (`ghcr.io/larosen/hoerwerk:1.0.0`); `latest` is always the newest one.
 
+## 1.1.0 – 2026-12-06
+
+- **First steps:** after setup, a card on the start page shows what is done and what is open – folders, Audiobookshelf
+  or Plex, the first audiobook, a second factor, and optionally indexers with SABnzbd and the family – each with a
+  button to the page that does it. It goes by itself once the required steps are done.
+- **Recycle bin with a period:** `_fertig` and `_ersetzt` no longer grow for ever. What Hörwerk puts there is emptied
+  after a set number of days (30 for new installs; existing installs keep everything until a period is set). Size,
+  period and *Empty now* are under Settings → Inbox & library.
+- **The NAS's own recycle bin:** when the library sits on a share with a recycle bin (Synology `#recycle`, QNAP
+  `@Recycle`, Unraid `.Recycle.Bin`, TrueNAS/Samba `.recycle`), put-away files go there instead of into a second bin,
+  so nothing is kept twice (`BIN_USE_NAS=false` turns it off). Such system folders and `@eaDir` no longer show up as
+  books.
+- **Reconcile with Audiobookshelf both ways:** besides orphaned entries, the check now lists books that are in the
+  library but that Audiobookshelf does not show (not scanned yet, no read access, an `.ignore` file), says so once
+  when it reads another folder altogether, and can have Audiobookshelf scan right away.
+- **Faster with big libraries:** the library list is several times faster (about 11 ms per page for 3000 books), and a
+  library whose books all carry the same tags no longer makes the duplicate search take minutes and gigabytes.
+- **Robustness:** every parser of outside data is tested with thousands of broken inputs; three crashes found that way
+  are fixed (huge dates from an indexer, overlong file names from a template, a huge padding in a template). Moving a
+  folder to another disk is atomic, and links in a download are copied as links.
+- **Automatic · OLED** theme: light by day, true black at night.
+- **Werkbank:** tapping an entry goes straight to that request or job – a series card unfolds at that volume and the
+  entry lights up for a moment – instead of only to the top of the page.
+- **Second factor:** *Open in the app* opens the authenticator app again.
+- **Documentation:** a README written for people, a section on quantum computers in `SECURITY.md`, and the roadmap now
+  says which further free sources were checked and why none of them allows what Hörwerk does.
+
 ## 1.0.19 – 2026-12-03
 
 - **Library tidy-up, guided:** *Zuordnung* and *Angaben* check all their books in one round – sure matches are

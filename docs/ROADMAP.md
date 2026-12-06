@@ -7,9 +7,7 @@ What changed in each version: [CHANGELOG.md](../CHANGELOG.md).
 
 ## Next
 
-| | What | Why |
-|---|---|---|
-| 1 | **More free and legal sources** | ARD Audiothek (public-broadcaster audio dramas and readings, downloadable while online), Vorleser.net (classics read by professional speakers, free for private use), more public-domain collections of the Internet Archive with a clear licence. Each source only if its terms allow downloading. |
+No open item right now – ideas and votes are welcome as issues.
 
 ## Not planned
 
@@ -17,6 +15,12 @@ What changed in each version: [CHANGELOG.md](../CHANGELOG.md).
   book ends up in the same library. Kids' views would first need Audiobookshelf to recognise children's books by their
   tags and mark them – nothing Hörwerk can do on its own.
 
+- More free sources: none of the candidates allows what Hörwerk does with a book (download it automatically, join
+  the files into one M4B, write its tags). Checked in December 2026: **vorleser.net** forbids automated access, joining
+  files and changing tags (AGB § 6, § 7); **ARD Sounds** (formerly ARD Audiothek) needs written consent for copying,
+  changing or storing; **Project Gutenberg** allows no automated access to its website and has hardly any audiobooks;
+  the **Internet Archive** outside LibriVox has licences only as the uploader states them, and its German finds are
+  mostly machine-read chapters. LibriVox stays the free source: curated, public domain, built for exactly this.
 - Anything that removes copy protection (DRM).
 - Built-in torrent or download sources for copyrighted books. Hörwerk works with the downloader and indexers *you*
   configure; the only built-in sources are free and legal ones.

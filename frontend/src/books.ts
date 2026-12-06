@@ -47,6 +47,7 @@ const books = {
   data: null as AudiobooksStatus | null,
   filter: store.get<BookFilter>("bookFilter", "all"),
   open: new Set<string>(),                   // expanded cards
+  focus: "",                                 // a job to show (picked on the Werkbank): scrolled to once it is drawn
   queries: {} as Record<string, string>,     // search box contents per job (survive re-renders)
   timer: undefined as number | undefined,
   lastJson: "",
@@ -157,6 +158,12 @@ function renderBooks(): void {
     books.lastJson = "";   // render on the next update instead
     return;
   }
+  const wanted = books.focus ? d.jobs.find((j) => j.id === books.focus) : undefined;
+  books.focus = "";
+  if (wanted && !(books.filter === "all" && !(books.hideDone && wanted.status === "done"))
+    && !(books.filter === "active" && isActive(wanted.status)) && books.filter !== wanted.status) {
+    books.filter = isActive(wanted.status) ? "active" : "all";      // the picked job must be on the list
+  }
   renderInbox(d);
   if (!live.ok) loadLibraryStats();   // otherwise the live updates bring it
   renderFilter(d.jobs);
@@ -201,6 +208,12 @@ function renderBooks(): void {
         onclick: () => { void clearTrouble(jobs); } }, icon("check"), t("Alle als erledigt abhaken"))));
   }
   for (const j of jobs) list.append(bookCard(j));
+  if (wanted) setTimeout(() => spotlight(list.querySelector(`[data-job="${CSS.escape(wanted.id)}"]`)), 0);
+}
+
+/** Open "Hörbücher" at one job (from the Werkbank). */
+function showJob(id: string): void {
+  books.focus = id;                          // the page change loads the list afresh and draws it with this job in view
 }
 
 /** All shown errors off the list (the jobs only: files in the inbox and books in the library stay). */
@@ -645,7 +658,7 @@ function jobCoverText(j: AudiobookJob): [string, string] {
 function bookCard(j: AudiobookJob): HTMLLIElement {
   const pct = Math.round((j.progress || 0) * 100);
   const isOpen = books.open.has(j.id) || j.status === "review";
-  const li = el("li", { class: "book " + j.status });
+  const li = el("li", { class: "book " + j.status, "data-job": j.id });
   const m = j.match;
   const head = el("div", { class: "book-head" },
     m?.cover_url ? coverFor(m.cover_url, ...jobCoverText(j)) : coverArt(...jobCoverText(j)),

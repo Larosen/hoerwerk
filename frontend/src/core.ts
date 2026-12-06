@@ -231,7 +231,7 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Attrs = {}, ..
     if (k === "class") n.className = String(v);
     else if (k.startsWith("on")) n.addEventListener(k.slice(2), v as EventListener);
     else if (k === "html") n.innerHTML = String(v);   // only ever used with our own static texts
-    else if ((k === "href" || k === "src") && !/^(https?:\/\/|#|\/|blob:)/i.test(String(v ?? ""))) continue;   // no javascript:/data: from foreign data
+    else if ((k === "href" || k === "src") && !/^(https?:\/\/|#|\/|blob:|otpauth:\/\/totp\/)/i.test(String(v ?? ""))) continue;   // no javascript:/data: from foreign data; otpauth: opens the authenticator app
     else if (v !== false && v != null) n.setAttribute(k, v === true ? "" : String(v));
   }
   const add = (c: Child): void => {
@@ -242,6 +242,17 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Attrs = {}, ..
   // an icon-only button names itself for screen readers by its tooltip
   if (tag === "button" && n.title && !n.hasAttribute("aria-label") && !(n.textContent || "").trim()) n.setAttribute("aria-label", n.title);
   return n;
+}
+
+/** Bring an entry into view and let it light up for a moment – where a link to it (e.g. from the Werkbank) led. */
+function spotlight(node: Element | null): void {
+  if (!node) return;
+  const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  node.scrollIntoView({ block: "center", behavior: calm ? "auto" : "smooth" });
+  node.classList.remove("spotlight");
+  void (node as HTMLElement).offsetWidth;              // restart the glow when it is asked for again
+  node.classList.add("spotlight");
+  setTimeout(() => node.classList.remove("spotlight"), 2400);
 }
 
 /** An icon from the sprite in index.html (``<symbol id="i-…">``). */
