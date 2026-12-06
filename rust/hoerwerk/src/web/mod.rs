@@ -12,6 +12,7 @@ pub mod listening;
 pub mod metrics;
 pub mod requests;
 pub mod search;
+pub mod sso;
 pub mod system;
 pub mod transfer;
 pub mod upload;
@@ -124,6 +125,8 @@ pub struct Req {
     /// the token of an `Authorization: Bearer …` header (for the metrics page)
     pub bearer: String,
     pub conn: Value,
+    /// the Cookie header as sent (the sign-in at a provider keeps its own short-lived cookie)
+    pub cookies: String,
 }
 
 impl Req {
@@ -788,6 +791,7 @@ async fn handle(app: Arc<App>, peer: SocketAddr, req: Request) -> Response<Body>
             .trim()
             .to_string(),
         conn: conn_info,
+        cookies: header_str(h, "cookie").chars().take(8192).collect(),
     };
     let audit = route.access == "admin" && !reading;
     let user_name = request.user_name();

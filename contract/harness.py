@@ -339,3 +339,182 @@ class FakeMediaServers:
 
 def quote(path: str) -> str:
     return urllib.parse.quote(path, safe="")
+
+
+# -- Ed25519 (RFC 8032, section 6 – the reference code): the fake sign-in provider signs its ID tokens with it ----
+_P = 2 ** 255 - 19
+_Q = 2 ** 252 + 27742317777372353535851937790883648493
+_D = -121665 * pow(121666, _P - 2, _P) % _P
+_SQRT_M1 = pow(2, (_P - 1) // 4, _P)
+
+
+def _inv(x: int) -> int:
+    return pow(x, _P - 2, _P)
+
+
+def _add(a, b):
+    x1, x2 = (a[1] - a[0]) * (b[1] - b[0]) % _P, (a[1] + a[0]) * (b[1] + b[0]) % _P
+    c, d = 2 * a[3] * b[3] * _D % _P, 2 * a[2] * b[2] % _P
+    e, f, g, h = x2 - x1, d - c, d + c, x2 + x1
+    return (e * f, g * h, f * g, e * h)
+
+
+def _mul(s: int, point):
+    out = (0, 1, 1, 0)
+    while s > 0:
+        if s & 1:
+            out = _add(out, point)
+        point = _add(point, point)
+        s >>= 1
+    return out
+
+
+def _recover_x(y: int, sign: int) -> int:
+    x2 = (y * y - 1) * _inv(_D * y * y + 1)
+    x = pow(x2, (_P + 3) // 8, _P)
+    if (x * x - x2) % _P:
+        x = x * _SQRT_M1 % _P
+    return _P - x if (x & 1) != sign else x
+
+
+_GY = 4 * _inv(5) % _P
+_GX = _recover_x(_GY, 0)
+_G = (_GX, _GY, 1, _GX * _GY % _P)
+
+
+def _compress(point) -> bytes:
+    zi = _inv(point[2])
+    x, y = point[0] * zi % _P, point[1] * zi % _P
+    return int.to_bytes(y | ((x & 1) << 255), 32, "little")
+
+
+def _expand(secret: bytes):
+    import hashlib
+    h = hashlib.sha512(secret).digest()
+    a = int.from_bytes(h[:32], "little")
+    a &= (1 << 254) - 8
+    a |= 1 << 254
+    return a, h[32:]
+
+
+def ed25519_public(secret: bytes) -> bytes:
+    return _compress(_mul(_expand(secret)[0], _G))
+
+
+def ed25519_sign(secret: bytes, msg: bytes) -> bytes:
+    import hashlib
+    a, prefix = _expand(secret)
+    pub = _compress(_mul(a, _G))
+    r = int.from_bytes(hashlib.sha512(prefix + msg).digest(), "little") % _Q
+    big_r = _compress(_mul(r, _G))
+    h = int.from_bytes(hashlib.sha512(big_r + pub + msg).digest(), "little") % _Q
+    return big_r + int.to_bytes((r + h * a) % _Q, 32, "little")
+
+
+def b64url(data: bytes) -> str:
+    import base64
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+class FakeIdP:
+    """A sign-in provider (OpenID Connect) on this machine – http is allowed for 127.0.0.1 only.
+
+    Like Authelia: discovery, keys, token endpoint (checks client secret and PKCE), userinfo (name and groups only
+    there). ``authorize`` stands for the person signing in at the provider: it hands out a code for the request the
+    browser was sent with. ``forge`` makes the next ID token go wrong on purpose (another key, nonce, audience)."""
+
+    def __init__(self, client_id: str = "hoerwerk", secret: str = "geheim-1234") -> None:
+        import hashlib
+        import http.server
+        import threading
+        self.client_id, self.secret = client_id, secret
+        self.key = hashlib.sha256(b"fake idp key").digest()
+        self.codes: dict = {}
+        self.tokens: dict = {}
+        self.forge = ""
+        self.token_calls = []
+        fake = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def send(self, status: int, out: dict):
+                body = json.dumps(out).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def do_GET(self):
+                path = urllib.parse.urlparse(self.path).path
+                if path == "/.well-known/openid-configuration":
+                    u = fake.url
+                    self.send(200, {"issuer": fake.issuer, "authorization_endpoint": u + "/authorize",
+                                    "token_endpoint": u + "/token", "userinfo_endpoint": u + "/userinfo",
+                                    "jwks_uri": u + "/jwks", "response_types_supported": ["code"],
+                                    "code_challenge_methods_supported": ["S256"],
+                                    "id_token_signing_alg_values_supported": ["EdDSA"],
+                                    "authorization_response_iss_parameter_supported": True})
+                elif path == "/jwks":
+                    self.send(200, {"keys": [{"kty": "OKP", "crv": "Ed25519", "kid": "k1", "use": "sig",
+                                              "x": b64url(ed25519_public(fake.key))}]})
+                elif path == "/userinfo":
+                    claims = fake.tokens.get(self.headers.get("Authorization", "").removeprefix("Bearer "))
+                    self.send(200, claims["info"]) if claims else self.send(401, {"error": "invalid_token"})
+                else:
+                    self.send(404, {})
+
+            def do_POST(self):
+                import base64
+                form = dict(urllib.parse.parse_qsl(self.rfile.read(int(self.headers.get("Content-Length") or 0)).decode()))
+                fake.token_calls.append(form)
+                auth = self.headers.get("Authorization", "")
+                if auth != "Basic " + base64.b64encode(f"{fake.client_id}:{fake.secret}".encode()).decode():
+                    return self.send(401, {"error": "invalid_client"})
+                grant = fake.codes.pop(form.get("code", ""), None)
+                if not grant or form.get("redirect_uri") != grant["redirect_uri"]:
+                    return self.send(400, {"error": "invalid_grant"})
+                verifier = form.get("code_verifier", "")
+                if b64url(hashlib.sha256(verifier.encode()).digest()) != grant["challenge"]:
+                    return self.send(400, {"error": "invalid_grant", "error_description": "PKCE"})
+                now = int(time.time())
+                claims = {"iss": fake.issuer, "aud": fake.client_id, "sub": grant["sub"], "exp": now + 300, "iat": now,
+                          "nonce": grant["nonce"], "amr": grant["amr"]}
+                key = fake.key
+                if fake.forge == "key":
+                    key = hashlib.sha256(b"someone else").digest()
+                elif fake.forge == "nonce":
+                    claims["nonce"] = "replayed"
+                elif fake.forge == "aud":
+                    claims["aud"] = "another-app"
+                elif fake.forge == "expired":
+                    claims["exp"] = now - 3600
+                head = b64url(json.dumps({"alg": "EdDSA", "kid": "k1", "typ": "JWT"}).encode())
+                body = b64url(json.dumps(claims).encode())
+                sig = b64url(ed25519_sign(key, f"{head}.{body}".encode()))
+                access = b64url(os.urandom(24))
+                fake.tokens[access] = {"info": {"sub": grant["sub"], **grant["info"]}}
+                self.send(200, {"access_token": access, "token_type": "Bearer", "expires_in": 300,
+                                "id_token": f"{head}.{body}.{sig}"})
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.issuer = self.url
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def authorize(self, location: str, sub: str, info: Optional[dict] = None, amr=("pwd",)) -> str:
+        """The person signs in at the provider: the address the provider sends the browser back to."""
+        q = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(location).query))
+        assert q["response_type"] == "code" and q["code_challenge_method"] == "S256", q
+        assert q["client_id"] == self.client_id and "openid" in q["scope"].split(), q
+        code = b64url(os.urandom(16))
+        self.codes[code] = {"sub": sub, "nonce": q["nonce"], "challenge": q["code_challenge"],
+                            "redirect_uri": q["redirect_uri"], "info": info or {}, "amr": list(amr)}
+        back = urllib.parse.urlparse(q["redirect_uri"])
+        query = urllib.parse.urlencode({"code": code, "state": q["state"], "iss": self.issuer})
+        return f"{back.path}?{query}"
+
+    def close(self) -> None:
+        self.server.shutdown()

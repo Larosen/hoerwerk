@@ -3,6 +3,20 @@
 What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`), a GitHub release and an image
 (`ghcr.io/larosen/hoerwerk:1.0.0`); `latest` is always the newest one.
 
+## 1.2.0 – 2026-12-06
+
+- **Sign in through your own provider:** Authelia, Authentik, Keycloak, Pocket ID, Kanidm, Zitadel or any other
+  OpenID Connect service can be the login (*Settings → Accounts*). Everyone connects their account once under
+  *Account*, or Hörwerk creates accounts at the first sign-in; optionally only one group gets in, an admin group
+  decides who is admin, and family accounts can be restricted to the provider while admins keep their password as an
+  emergency way in. Built to the current rules: authorization code with PKCE S256, `state` bound to the browser,
+  `nonce`, RFC 9207 `iss`, signed ID tokens only (RS/PS/ES/EdDSA), never matched by e-mail. A Hörwerk second factor
+  is still asked for unless the provider reports one. Setup with examples in
+  [docs/configuration.md](docs/configuration.md#sign-in-through-a-provider-openid-connect).
+- **Security review (December 2026):** all dependencies checked against the current advisories (none open; Hörwerk
+  uses no React/Next.js, so React2Shell does not apply). The CI no longer leaves a GitHub token in its checkouts and
+  installs npm packages without running their install scripts, as the image build already did.
+
 ## 1.1.0 – 2026-12-06
 
 - **First steps:** after setup, a card on the start page shows what is done and what is open – folders, Audiobookshelf

@@ -19,8 +19,9 @@ import subprocess
 import time
 import unittest
 import urllib.parse
+from typing import Optional
 
-from harness import ADMIN, OWN, ROOT, Client, FakeMediaServers, FakeUsenet, Server, deliver, quote, tone
+from harness import ADMIN, OWN, ROOT, Client, FakeIdP, FakeMediaServers, FakeUsenet, Server, deliver, quote, tone
 
 ROUTES = json.load(open(os.path.join(os.path.dirname(__file__), "routes.json"), encoding="utf-8"))["routes"]
 FIXTURE_DB = os.path.join(os.path.dirname(__file__), "fixtures", "hoerwerk-7.13.db")
@@ -1396,6 +1397,162 @@ class Live(ContractTest):
         res = self.admin.get("/api/logs?after=0&level=info")
         self.assertIn("entries", res)
         self.assertIsInstance(res["last"], int)
+
+
+class SingleSignOn(unittest.TestCase):
+    """Sign in with an OpenID Connect provider (Authelia, Authentik, Keycloak …) – the whole way through a browser,
+    and every way it must not work: replayed or injected answers, forged tokens, another provider, wrong groups."""
+
+    def setUp(self):
+        self.s = Server().start()
+        self.idp = FakeIdP()
+        self.admin = Client(self.s, **ADMIN)
+
+    def tearDown(self):
+        self.idp.close()
+        self.s.cleanup()
+
+    def configure(self, **extra):
+        return self.admin.call("PUT", "/api/sso", {"issuer": self.idp.issuer, "client_id": "hoerwerk",
+                                                   "client_secret": "geheim-1234", "name": "Authelia", **extra})
+
+    def start(self, link: Optional[Client] = None, nxt: str = "/requests"):
+        """The button: (address of the provider's sign-in page, the flow cookie)."""
+        if link:
+            status, headers, body = self.s.request("POST", "/api/auth/sso/link", {}, headers=OWN, cookie=link.cookie)
+            self.assertEqual(status, 200, body)
+            url = json.loads(body)["url"]
+        else:
+            status, headers, _ = self.s.request("GET", f"/api/auth/sso/start?next={urllib.parse.quote(nxt)}")
+            self.assertEqual(status, 303)
+            url = headers["location"]
+        self.assertTrue(url.startswith(self.idp.url + "/authorize?"), url)
+        cookie = headers["set-cookie"]
+        self.assertIn("HttpOnly", cookie)
+        self.assertIn("SameSite=Lax", cookie)
+        return url, cookie.split(";")[0]
+
+    def sign_in(self, sub: str, info: Optional[dict] = None, amr=("pwd",), link: Optional[Client] = None, nxt="/requests"):
+        url, flow = self.start(link, nxt)
+        back = self.idp.authorize(url, sub, info, amr)
+        cookies = "; ".join(c for c in (flow, link.cookie if link else "") if c)
+        status, headers, _ = self.s.request("GET", back, cookie=cookies)
+        self.assertEqual(status, 303)
+        return headers["location"], headers.get("set-cookie", "")
+
+    def test_link_then_sign_in_and_everything_that_must_fail(self):
+        # not set up: the button leads back to the login page
+        self.assertEqual(self.s.request("GET", "/api/auth/sso/start")[1]["location"], "/login?sso_error=unreachable")
+        self.assertIsNone(json.loads(self.s.request("GET", "/api/auth/status")[2])["sso"])
+        # a provider whose document names another issuer (mix-up) is not taken
+        status, data = self.admin.call("PUT", "/api/sso", {"issuer": self.idp.issuer + "/other", "client_id": "hoerwerk"},
+                                       expect=None)
+        self.assertEqual(status, 400, data)
+        cfg = self.configure()
+        self.assertTrue(cfg["configured"])
+        self.assertTrue(cfg["secret_set"])
+        self.assertNotIn("geheim", json.dumps(self.admin.get("/api/sso")))                  # the secret never comes back
+        self.assertTrue(cfg["redirect_uri"].endswith("/api/auth/sso/callback"))
+        self.assertEqual(json.loads(self.s.request("GET", "/api/auth/status")[2])["sso"], {"name": "Authelia", "only": False})
+
+        # an identity that belongs to no account gets none (no account is made, none is taken by its name)
+        self.admin.call("POST", "/api/users", {**FAMILY, "role": "user"})
+        self.assertEqual(self.sign_in("s-eva", {"preferred_username": "Eva"})[0], "/login?sso_error=nouser")
+
+        # Eva links her account under "Konto" (signed in with her password) …
+        eva = Client(self.s, **FAMILY)
+        self.assertEqual(self.sign_in("s-eva", {"preferred_username": "eva"}, link=eva)[0], "/account?sso=linked")
+        self.assertEqual(eva.get("/api/auth/me")["sso"], {"name": "Authelia", "linked": True, "made": False})
+        # … the provider got the client secret (basic) and the PKCE verifier
+        self.assertTrue(self.idp.token_calls[-1]["code_verifier"])
+        self.assertNotIn("client_secret", self.idp.token_calls[-1])
+        # … and from now on signs in without a password, landing where she wanted to go
+        where, cookie = self.sign_in("s-eva")
+        self.assertEqual(where, "/requests")
+        browser = Client(self.s)
+        browser.cookie = cookie.split(";")[0]
+        self.assertEqual(browser.get("/api/auth/me")["name"], "Eva")
+        with open(os.path.join(self.s.config, "logs", "auth.log"), encoding="utf-8") as fh:
+            self.assertIn("via=sso", fh.read())
+        # someone else cannot link the same identity to their account
+        self.assertEqual(self.sign_in("s-eva", link=self.admin)[0], "/account?sso_error=taken")
+        self.assertEqual([u["sso"] for u in self.admin.get("/api/users")["users"] if u["name"] == "Eva"], [True])
+
+        # the same answer twice (a replayed code): the sign-in is used up
+        url, flow = self.start()
+        back = self.idp.authorize(url, "s-eva")
+        self.assertEqual(self.s.request("GET", back, cookie=flow)[0], 303)
+        self.assertEqual(self.s.request("GET", back, cookie=flow)[1]["location"], "/login?sso_error=expired")
+        # an answer opened in a browser that did not start it (login CSRF): no flow cookie, nothing happens
+        url, flow = self.start()
+        back = self.idp.authorize(url, "s-eva")
+        status, headers, _ = self.s.request("GET", back)
+        self.assertEqual((status, headers["location"]), (303, "/login?sso_error=expired"))
+        self.assertNotIn("hw_session", headers.get("set-cookie", ""))
+        # another state, another issuer in the answer (RFC 9207)
+        url, flow = self.start()
+        back = self.idp.authorize(url, "s-eva")
+        self.assertEqual(self.s.request("GET", re.sub("state=[^&]+", "state=x", back), cookie=flow)[1]["location"],
+                         "/login?sso_error=state")
+        url, flow = self.start()
+        back = self.idp.authorize(url, "s-eva").replace(urllib.parse.quote(self.idp.issuer, safe=""), "https%3A%2F%2Fevil.example")
+        self.assertEqual(self.s.request("GET", back, cookie=flow)[1]["location"], "/login?sso_error=issuer")
+        # forged ID tokens: another key, a replayed nonce, for another client, expired
+        for forge in ("key", "nonce", "aud", "expired"):
+            self.idp.forge = forge
+            self.assertEqual(self.sign_in("s-eva")[0], "/login?sso_error=token", forge)
+        self.idp.forge = ""
+        # the person said no at the provider
+        url, flow = self.start()
+        q = dict(urllib.parse.parse_qsl(urllib.parse.urlparse(url).query))
+        denied = f"/api/auth/sso/callback?error=access_denied&state={q['state']}"
+        self.assertEqual(self.s.request("GET", denied, cookie=flow)[1]["location"], "/login?sso_error=denied")
+        # only own pages after the sign-in
+        self.assertEqual(self.sign_in("s-eva", nxt="//evil.example")[0], "/")
+
+        # "only via the provider": the password no longer works for family accounts – for admins it stays
+        self.configure(only=True)
+        status, _, body = self.s.request("POST", "/api/auth/login", FAMILY, headers=OWN)
+        self.assertEqual(status, 403, body)
+        self.assertIn("Authelia", json.loads(body)["error"])
+        Client(self.s, **ADMIN)
+        # the secret stays when the settings are saved again without it
+        self.admin.call("PUT", "/api/sso", {"issuer": self.idp.issuer, "client_id": "hoerwerk", "name": "Authelia"})
+        self.assertEqual(self.sign_in("s-eva")[0], "/requests")
+        # Eva unlinks: the identity no longer opens her account
+        eva.call("DELETE", "/api/auth/sso/link")
+        self.assertEqual(self.sign_in("s-eva")[0], "/login?sso_error=nouser")
+
+    def test_accounts_from_the_provider_with_groups(self):
+        self.configure(create=True, admin_group="hoerwerk-admins", allowed_group="familie")
+        # not in the allowed group: no account
+        self.assertEqual(self.sign_in("s-x", {"preferred_username": "fremd", "groups": ["gäste"]})[0],
+                         "/login?sso_error=group")
+        self.assertNotIn("fremd", [u["name"] for u in self.admin.get("/api/users")["users"]])
+        # in the group: an account is made on the first sign-in, the admin group makes it an admin
+        where, _ = self.sign_in("s-max", {"preferred_username": "max", "groups": ["familie", "hoerwerk-admins"]})
+        self.assertEqual(where, "/requests")
+        users = {u["name"]: u for u in self.admin.get("/api/users")["users"]}
+        self.assertEqual((users["max"]["role"], users["max"]["sso"]), ("admin", True))
+        self.assertIn("Authelia", users["max"]["origin"])
+        # out of the admin group at the provider: no admin any more after the next sign-in
+        self.sign_in("s-max", {"preferred_username": "max", "groups": ["familie"]})
+        self.assertEqual({u["name"]: u["role"] for u in self.admin.get("/api/users")["users"]}["max"], "user")
+        # a second person with the same user name gets an own account, never max's
+        self.sign_in("s-other", {"preferred_username": "max", "groups": ["familie"]})
+        names = [u["name"] for u in self.admin.get("/api/users")["users"]]
+        self.assertIn("max2", names)
+        # an account the provider made cannot unlink itself (it has no password to sign in with)
+        _, cookie = self.sign_in("s-max", {"preferred_username": "max", "groups": ["familie"]})
+        mx = Client(self.s)
+        mx.cookie = cookie.split(";")[0]
+        self.assertEqual(mx.call("DELETE", "/api/auth/sso/link", expect=None)[0], 400)
+        # an admin can take a link away
+        uid = {u["name"]: u["id"] for u in self.admin.get("/api/users")["users"]}["max2"]
+        self.admin.call("DELETE", f"/api/users/{uid}/sso")
+        self.assertFalse({u["name"]: u["sso"] for u in self.admin.get("/api/users")["users"]}["max2"])
+        # the family account cannot change the settings
+        self.assertEqual(mx.call("PUT", "/api/sso", {"issuer": ""}, expect=None)[0], 403)
 
 
 class Lifecycle(unittest.TestCase):

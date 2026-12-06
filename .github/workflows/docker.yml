@@ -32,6 +32,8 @@ jobs:
         working-directory: rust
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false   # no token left in .git/config for build scripts and packages to read
       - run: rustup show active-toolchain || rustup toolchain install
       # compiled crates: only our own code builds again (a new key when Cargo.lock or the toolchain changes)
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
@@ -61,6 +63,8 @@ jobs:
         working-directory: rust
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false   # no token left in .git/config for build scripts and packages to read
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - run: rustup show active-toolchain || rustup toolchain install
       # compiled crates and cargo-deny (cargo install skips a tool that is there in the same version)
@@ -89,6 +93,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false   # no token left in .git/config for build scripts and packages to read
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
         with:
           name: programs
@@ -119,6 +125,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false   # no token left in .git/config for build scripts and packages to read
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
         with:
           name: programs
@@ -163,6 +171,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false   # no token left in .git/config for build scripts and packages to read
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
         with:
           name: programs
@@ -173,7 +183,7 @@ jobs:
           node-version: "26"
           cache: npm
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
-      - run: npm ci
+      - run: npm ci --ignore-scripts   # no install scripts of packages run (worms like Shai-Hulud spread through them)
       - name: Known vulnerabilities in the npm packages (build and test tools – nothing of it ships)
         run: npm audit --audit-level=high
       - name: TypeScript (strict, no implicit any)
@@ -199,6 +209,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false   # no token left in .git/config for build scripts and packages to read
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7
         with:
           node-version: "26"
@@ -223,7 +235,7 @@ jobs:
             "$TRIVY" image --scanners vuln --severity CRITICAL,HIGH --ignore-unfixed --ignorefile /.trivyignore \
             --exit-code 1 --no-progress hoerwerk:ci
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
-      - run: npm ci
+      - run: npm ci --ignore-scripts   # no install scripts of packages run (worms like Shai-Hulud spread through them)
       - run: npx playwright install --with-deps chromium
       - name: Start the container like on Unraid
         run: |
@@ -250,6 +262,8 @@ jobs:
     runs-on: ubuntu-26.04-arm
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false   # no token left in .git/config for build scripts and packages to read
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4
       - name: Today (refreshes the cached apt layer once a day)
         id: day
@@ -300,6 +314,8 @@ jobs:
       packages: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false   # no token left in .git/config for build scripts and packages to read
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4
         with:
@@ -370,6 +386,8 @@ jobs:
       attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false   # no token left in .git/config for build scripts and packages to read
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
         with:
           path: ${{ runner.temp }}/digests

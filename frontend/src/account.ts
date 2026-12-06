@@ -5,7 +5,11 @@
 interface SessionInfo { id: string; created: number; last_seen: number; ip: string; agent: string }
 interface UserInfo {
   id: number; name: string; role: "admin" | "user"; perms: Record<string, boolean>; quota: number | null;
-  disabled: boolean; last_login: number | null; last_seen?: number | null; origin?: string;
+  disabled: boolean; last_login: number | null; last_seen?: number | null; origin?: string; sso?: boolean; sso_made?: boolean;
+}
+interface SsoConfig {
+  issuer: string; client_id: string; secret_set: boolean; name: string; create: boolean; admin_group: string;
+  allowed_group: string; match_name: boolean; only: boolean; configured: boolean; redirect_uri: string; linked: number;
 }
 const PERM_KEYS = ["see_all_requests", "auto_approve", "interactive_search"];
 
@@ -83,6 +87,7 @@ async function openAccount(): Promise<void> {
     }
     $("#accountTitle").textContent = `${me.name} · ${me.role === "admin" ? t("Admin") : t("Nutzer")}`;
     renderTotp(!!(me as { totp?: boolean }).totp);
+    renderSsoAccount((me as { sso?: { name: string; linked: boolean; made: boolean } }).sso);
     api<{ ntfy_topic: string; ntfy_server: boolean }>("GET", "/api/auth/prefs").then((p) => {
       $<HTMLInputElement>("#myTopic").value = p.ntfy_topic;
       $<HTMLInputElement>("#myTopic").disabled = !p.ntfy_server;
@@ -95,6 +100,65 @@ async function openAccount(): Promise<void> {
           await api("POST", "/api/auth/sessions/end", { id: s.id }); openAccount();
         } }, t("Abmelden")))));
   } catch (e) { toast(errMsg(e), true); }
+}
+
+// -- sign-in through a provider (OpenID Connect) ---------------------------------
+/** "Konto": link the own account to the provider once – afterwards the button on the login page is enough. */
+function renderSsoAccount(sso?: { name: string; linked: boolean; made: boolean }): void {
+  $("#ssoAccount").hidden = !sso;
+  if (!sso) return;
+  const box = $("#ssoAccountBox");
+  const params = new URLSearchParams(location.search);
+  if (params.get("sso") === "linked") toast(t("Mit {name} verbunden", { name: sso.name }));
+  if (params.get("sso_error")) toast(params.get("sso_error") === "taken"
+    ? t("Dieses Konto beim Anbieter ist schon mit einem anderen Hörwerk-Konto verbunden.")
+    : t("Das Verbinden hat nicht geklappt – die Einzelheiten stehen im Protokoll."), true);
+  if (params.has("sso") || params.has("sso_error")) history.replaceState(null, "", location.pathname);
+  if (sso.linked) {
+    box.replaceChildren(el("p", { class: "ok-text" }, icon("check"), t("Verbunden – du kannst dich mit {name} anmelden.", { name: sso.name })),
+      sso.made ? el("p", { class: "muted small" }, t("Dieses Konto wurde bei der ersten Anmeldung über {name} angelegt.", { name: sso.name }))
+        : el("button", { type: "button", class: "btn small", onclick: async () => {
+          if (!(await confirmBox(t("Verbindung mit {name} lösen? Danach meldest du dich wieder mit deinem Passwort an.", { name: sso.name }), t("Lösen")))) return;
+          try { await api("DELETE", "/api/auth/sso/link"); toast(t("Verbindung gelöst")); openAccount(); } catch (e) { toast(errMsg(e), true); }
+        } }, t("Verbindung lösen")));
+    return;
+  }
+  box.replaceChildren(el("p", { class: "muted small" }, t("Einmal verbinden, danach reicht auf der Anmeldeseite der Knopf „Anmelden mit {name}“.", { name: sso.name })),
+    el("button", { type: "button", class: "btn small", onclick: async () => {
+      try { location.href = (await api<{ url: string }>("POST", "/api/auth/sso/link")).url; } catch (e) { toast(errMsg(e), true); }
+    } }, t("Mit {name} verbinden", { name: sso.name })));
+}
+
+/** Einstellungen → Konten: the provider – saved only when its discovery document and keys can be read. */
+async function loadSsoAdmin(): Promise<void> {
+  let c: SsoConfig;
+  try { c = await api<SsoConfig>("GET", "/api/sso"); } catch { return; }
+  const val = (id: string, v: string): void => { $<HTMLInputElement>(id).value = v; };
+  const box = (id: string, v: boolean): void => { $<HTMLInputElement>(id).checked = v; };
+  val("#ssoName", c.name); val("#ssoIssuer", c.issuer); val("#ssoClientId", c.client_id); val("#ssoSecret", "");
+  val("#ssoAllowed", c.allowed_group); val("#ssoAdminGroup", c.admin_group);
+  box("#ssoCreate", c.create); box("#ssoMatchName", c.match_name); box("#ssoOnly", c.only);
+  $<HTMLInputElement>("#ssoSecret").placeholder = c.secret_set ? t("gespeichert") : "";
+  $("#ssoRedirect").textContent = c.redirect_uri;
+  $("#ssoOff").hidden = !c.configured;
+  $("#ssoState").textContent = c.configured
+    ? plural(c.linked, t("Eingerichtet · 1 Konto verbunden"), t("Eingerichtet · {n} Konten verbunden", { n: c.linked }))
+    : t("Nicht eingerichtet");
+}
+
+async function saveSsoAdmin(off = false): Promise<void> {
+  const v = (id: string): string => $<HTMLInputElement>(id).value.trim();
+  const c = (id: string): boolean => $<HTMLInputElement>(id).checked;
+  const body = off ? { issuer: "" } : {
+    name: v("#ssoName"), issuer: v("#ssoIssuer"), client_id: v("#ssoClientId"), client_secret: v("#ssoSecret"),
+    allowed_group: v("#ssoAllowed"), admin_group: v("#ssoAdminGroup"),
+    create: c("#ssoCreate"), match_name: c("#ssoMatchName"), only: c("#ssoOnly"),
+  };
+  try {
+    await api("PUT", "/api/sso", body);
+    toast(off ? t("Anmeldung über den Anbieter abgeschaltet") : t("Gespeichert – der Anbieter antwortet"));
+  } catch (e) { toast(errMsg(e), true); }
+  loadSsoAdmin();
 }
 
 async function changePassword(): Promise<void> {
@@ -204,7 +268,8 @@ function userRow(u: UserInfo): HTMLTableRowElement {
     : el("span", { class: "muted small" }, "–");
   return el("tr", {},
     el("td", {}, el("b", {}, u.name), isMe ? el("span", { class: "muted small" }, " · " + t("Du")) : null,
-      u.origin ? el("div", { class: "muted small" }, t("Über Einladung „{note}“", { note: u.origin })) : null),
+      u.sso ? el("span", { class: "pill", title: t("Mit dem Anmeldedienst verbunden") }, "SSO") : null,
+      u.origin ? el("div", { class: "muted small" }, u.sso_made ? u.origin : t("Über Einladung „{note}“", { note: u.origin })) : null),
     el("td", {}, role),
     ...PERM_KEYS.map(perm),
     el("td", {}, quota),
@@ -217,6 +282,11 @@ function userRow(u: UserInfo): HTMLTableRowElement {
         if (!(await confirmBox(t("Neues Passwort für {name}: {pw} – bitte weitergeben. Alle Geräte von {name} werden abgemeldet.", { name: u.name, pw }), t("Setzen")))) return;
         saveUser(u.id, { password: pw });
       } }, t("Passwort")),
+      u.sso && !u.sso_made ? el("button", { type: "button", class: "btn small ghost", title: t("Verbindung mit dem Anmeldedienst lösen"), onclick: async () => {
+        if (!(await confirmBox(t("Verbindung von {name} mit dem Anmeldedienst lösen?", { name: u.name }), t("Lösen")))) return;
+        try { await api("DELETE", `/api/users/${u.id}/sso`); toast(t("Verbindung gelöst")); } catch (e) { toast(errMsg(e), true); }
+        loadUsers();
+      } }, "SSO ×") : null,
       isMe ? null : el("button", { type: "button", class: "icon-btn", title: t("Konto löschen"), onclick: () => { void deleteUser(u); } },
         icon("x"))));
 }
@@ -507,6 +577,10 @@ function initAccount(): void {
     } catch (e) { totpRequired.checked = !totpRequired.checked; toast(errMsg(e), true); }
   });
   attachPasswordRules($<HTMLInputElement>("#newUserPw"), () => $<HTMLInputElement>("#newUserName").value);
+  $("#ssoSave").addEventListener("click", () => { void saveSsoAdmin(); });
+  $("#ssoOff").addEventListener("click", async () => {
+    if (await confirmBox(t("Anmeldung über den Anbieter abschalten? Verbundene Konten melden sich dann wieder mit Passwort an."), t("Abschalten"))) void saveSsoAdmin(true);
+  });
 }
 
 initAccount();

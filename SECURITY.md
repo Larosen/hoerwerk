@@ -1,6 +1,6 @@
 # Security
 
-Applies to **version 1.1** (last full security review: 6 Dec 2026; what changed since is in the
+Applies to **version 1.2** (last full security review: 6 Dec 2026; what changed since is in the
 [changelog](CHANGELOG.md), and the protections below are checked by the tests on every change). Hörwerk processes
 files from foreign sources (downloads via SABnzbd), queries external services (Audible, Audnexus, BookBeat, Thalia,
 optionally an indexer, SABnzbd, Audiobookshelf, ntfy) and has a web interface with write access to your shares.
@@ -75,6 +75,8 @@ This page explains what the program protects against, what was tested and what y
 | Getting around the quota | Check and insert in one database transaction under a lock – parallel requests can't exceed the limit either. |
 | Family account downloads anything | Users only request books; Hörwerk picks releases by fixed rules. The interactive search (releases by hand) needs its own right, indexer links (containing the API key) never reach the browser. |
 | Stolen password | Optional second factor (TOTP per RFC 6238, standard library): each code works once (no replay), ±30 s clock drift, sign-in ticket 5 minutes / 5 tries, failures count for the IP brake and go to `auth.log`. Can be required for admins. |
+| **Sign-in through a provider** (OpenID Connect: Authelia, Authentik, Keycloak …) – forged or replayed answers, login CSRF, codes stolen on the way | Authorization code with **PKCE S256** (a stolen code is useless without the verifier); `state` is bound to the browser by an `HttpOnly`, `SameSite=Lax` cookie valid for 10 minutes on `/api/auth/sso` only and stored only as a hash on the server; every flow works exactly once. `nonce` in the ID token, **RFC 9207 `iss`** in the answer (required when the provider announces it) against mix-up attacks, the issuer must match the discovery document exactly. The ID token's signature is checked against the provider's keys (RS256/384/512, PS256/384/512, ES256/384, EdDSA via `ring`) – `none`, HS* and tokens with `crit` are refused; then `iss`, `aud`, `azp`, `exp`/`iat`/`nbf` (2 min clock drift), `sub`. Userinfo only counts if its `sub` is the same. Only `https://` to the provider (no `http`, except localhost for tests), no redirects to elsewhere; the client secret stays on the server and is dropped when the issuer moves to another address. Tested against a fake provider (wrong key, wrong `nonce`, wrong audience, expired token, replayed `state`). |
+| Taking over an account through a provider | Accounts are tied to issuer + `sub`, never to an e-mail address; matching by user name only if the admin switches it on; an account connected to someone else is never taken over. Only an allowed group gets in if one is set; the admin group is checked at every sign-in, the last admin is never demoted. A Hörwerk second factor is still asked for unless the provider reports one (`amr`). After the sign-in Hörwerk only follows its own paths (no open redirect). Every sign-in and refusal goes to `auth.log`. |
 | Unnoticed changes through an admin login | Admin log in the database: every changing admin action with time, account and IP (approvals, accounts, settings, sources …), visible under *Accounts*. |
 | DNS rebinding / foreign host names | By default only IPs, home-network names, the public address and what a proxy in `TRUSTED_PROXIES` forwards (never learned from Host/X-Forwarded-Host), otherwise 421; `ALLOWED_HOSTS` for more names; besides, every data request needs a login. |
 | Paths outside the library | Book paths from the browser are resolved (incl. symlinks) and must lie inside the library; static files only from `/app/static`. |
@@ -146,7 +148,9 @@ jail), the click-through tests against the server
 and against the finished image, and Trivy on the image – a critical or high vulnerability with an available fix
 stops the release (exceptions only in `.trivyignore`, each with its reason). Only then the image is published:
 signed with cosign (keyless) and with SBOM and build provenance attached to its digest. All GitHub Actions are
-pinned to commit SHAs; Renovate checks weekly for updates (FFmpeg, Trivy and cosign included) and merges small ones itself once the whole CI is green – major versions and FFmpeg only after approval. Checking an image:
+pinned to commit SHAs, checkouts keep no token in `.git/config` (`persist-credentials: false`), and `npm ci`
+runs without install scripts (`--ignore-scripts`, both in CI and in the image build) – the way npm worms such as
+Shai-Hulud spread; Renovate checks weekly for updates (FFmpeg, Trivy and cosign included) and merges small ones itself once the whole CI is green – major versions and FFmpeg only after approval. Checking an image:
 
 ```sh
 cosign verify ghcr.io/larosen/hoerwerk@sha256:<digest> \

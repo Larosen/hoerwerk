@@ -88,7 +88,7 @@ function showSettingsPage(section: string, entering: boolean): void {
     whileLoading($<HTMLFormElement>("#sourcesForm"), () => loadSources().then((ok) => { if (ok) fillSources(); return ok; }));
   }
   if (section === "library") showLibrarySettings();
-  if (section === "users") { loadUsers(); loadListenMap(); }
+  if (section === "users") { loadUsers(); loadListenMap(); loadSsoAdmin(); }
   if (section === "logs") showLogs();
   if (section === "transfers") pollDownloads(true);
   if (section === "health") runHealth();

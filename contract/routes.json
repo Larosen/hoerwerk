@@ -822,6 +822,48 @@
    "path": "/api/users/{uid}",
    "access": "admin",
    "raw_body": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/auth/sso/start",
+   "access": "public",
+   "raw_body": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/auth/sso/callback",
+   "access": "public",
+   "raw_body": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/auth/sso/link",
+   "access": "user",
+   "raw_body": false
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/auth/sso/link",
+   "access": "user",
+   "raw_body": false
+  },
+  {
+   "method": "DELETE",
+   "path": "/api/users/{uid}/sso",
+   "access": "admin",
+   "raw_body": false
+  },
+  {
+   "method": "GET",
+   "path": "/api/sso",
+   "access": "admin",
+   "raw_body": false
+  },
+  {
+   "method": "PUT",
+   "path": "/api/sso",
+   "access": "admin",
+   "raw_body": false
   }
  ]
 }

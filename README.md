@@ -37,7 +37,8 @@ away.
 - **Easy on the eyes.** Light, dark and true black for OLED screens, automatically by day and night if you like.
   Hörwerk also works as an app on the iPhone and iPad home screen ([how to](docs/iphone-app.md)).
 - **Private and safe.** Everything runs on your own hardware: no cloud, no account with us, no tracking. Sign-in has a
-  second factor, and ffmpeg runs in its own sandbox. Passwords are stored with a method that is considered safe against
+  second factor or goes through your own Authelia, Authentik, Keycloak or Pocket ID
+  ([how to](docs/configuration.md#sign-in-through-a-provider-openid-connect)), and ffmpeg runs in its own sandbox. Passwords are stored with a method that is considered safe against
   future quantum computers too ([details](SECURITY.md#quantum-computers)).
 
 | Requests with live progress | Discover |
@@ -69,7 +70,7 @@ you through the rest.
 
 **Runs on:** NAS and servers with Intel/AMD or ARM 64-bit processors: Unraid, Synology and QNAP with container support,
 TrueNAS, Raspberry Pi 4 and 5 (64-bit system), and Windows or Mac with Docker Desktop. Image:
-`ghcr.io/larosen/hoerwerk:latest` or a fixed version such as `:1.1.0`. It is rebuilt every week with security updates
+`ghcr.io/larosen/hoerwerk:latest` or a fixed version such as `:1.2.0`. It is rebuilt every week with security updates
 and signed with cosign.
 
 ## What it is not

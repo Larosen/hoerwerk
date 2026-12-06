@@ -1,6 +1,6 @@
 [package]
 name = "hoerwerk"
-version = "1.1.0"
+version = "1.2.0"
 description = "Hörwerk server – the API of contract/, the database, the web UI"
 edition.workspace = true
 license.workspace = true
@@ -20,6 +20,7 @@ sha1 = "0.11"
 base64 = "0.23"
 hex = "0.4"
 rand = "0.10"
+ring = "0.17"
 regex-lite = "0.1"
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode"] }
 flate2 = "1"
@@ -34,4 +35,4 @@ libc = "0.2"
 fancy-regex = "0.21"
 roxmltree = "0.21"
 yaml-rust2 = "0.13"
-hw-tags = { path = "../hw-tags", version = "1.1.0" }
+hw-tags = { path = "../hw-tags", version = "1.2.0" }

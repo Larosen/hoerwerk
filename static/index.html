@@ -512,6 +512,29 @@
         <ul id="blockedList" class="blocked-list"></ul>
       </div>
     </fieldset>
+    <fieldset id="ssoAdmin">
+      <legend>Anmeldung über einen Anbieter <small class="muted">Optional · OpenID Connect</small></legend>
+      <p class="muted small">Authelia, Authentik, Keycloak, Pocket ID, Zitadel, Kanidm und andere OpenID-Connect-Dienste.
+        Beim Anbieter einen Client anlegen (vertraulich, Authorization Code mit PKCE S256, Scopes <code>openid profile email groups</code>)
+        und als Redirect-URI eintragen: <code id="ssoRedirect"></code></p>
+      <div class="grid2">
+        <label>Name auf dem Knopf <small>z. B. Authelia</small><input id="ssoName" type="text" maxlength="40" autocomplete="off"></label>
+        <label>Aussteller (Issuer) <small>z. B. https://auth.example.de</small><input id="ssoIssuer" type="text" spellcheck="false" autocomplete="off"></label>
+        <label>Client-ID <input id="ssoClientId" type="text" spellcheck="false" autocomplete="off"></label>
+        <label>Client-Secret <small>Leer lassen behält das gespeicherte</small><input id="ssoSecret" type="password" autocomplete="off" spellcheck="false"></label>
+        <label>Nur diese Gruppe <small>Leer = jeder mit Konto beim Anbieter</small><input id="ssoAllowed" type="text" spellcheck="false" autocomplete="off"></label>
+        <label>Admin-Gruppe <small>Leer = Rollen nur in Hörwerk</small><input id="ssoAdminGroup" type="text" spellcheck="false" autocomplete="off"></label>
+      </div>
+      <label class="check"><input type="checkbox" id="ssoCreate"><span>Konten bei der ersten Anmeldung anlegen
+        <small class="muted">Sonst verbindet jede Person ihr Konto einmal selbst unter „Konto“.</small></span></label>
+      <label class="check"><input type="checkbox" id="ssoMatchName"><span>Bestehende Konten über den Benutzernamen zuordnen
+        <small class="muted">Nur wenn beim Anbieter niemand seinen Benutzernamen selbst wählen kann – sonst könnte jemand ein fremdes Konto übernehmen.</small></span></label>
+      <label class="check"><input type="checkbox" id="ssoOnly"><span>Nur noch über den Anbieter anmelden
+        <small class="muted">Admins behalten ihr Passwort als Notzugang, falls der Anbieter ausfällt.</small></span></label>
+      <p id="ssoState" class="muted small"></p>
+      <div class="row gap"><button type="button" class="btn primary" id="ssoSave">Speichern &amp; prüfen</button>
+        <button type="button" class="btn ghost" id="ssoOff" hidden>Abschalten</button></div>
+    </fieldset>
     <fieldset>
       <legend>Einladungen</legend>
       <p class="muted small">Link zum Weitergeben: Wer ihn öffnet, wählt Name und Passwort und bekommt ein Familienkonto.
@@ -634,6 +657,10 @@
     <fieldset>
       <legend>Zweitfaktor</legend>
       <div id="totpBox"></div>
+    </fieldset>
+    <fieldset id="ssoAccount" hidden>
+      <legend>Anmeldung über einen Anbieter</legend>
+      <div id="ssoAccountBox"></div>
     </fieldset>
     <fieldset>
       <legend>Benachrichtigungen an mich</legend>

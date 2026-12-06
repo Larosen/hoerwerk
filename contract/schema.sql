@@ -1,4 +1,4 @@
--- Database schema of Hörwerk (PRAGMA user_version = 7). Every backend creates and accepts exactly this.
+-- Database schema of Hörwerk (PRAGMA user_version = 8). Every backend creates and accepts exactly this.
 -- Generated from app/db.py MIGRATIONS; contract/test_contract.py compares a fresh database against it.
 CREATE INDEX audit_time ON audit(time);
 CREATE UNIQUE INDEX follows_person ON follows(user_id, kind, name);
@@ -13,6 +13,7 @@ CREATE INDEX requests_status ON requests(status);
 CREATE INDEX requests_user ON requests(user_id, created);
 CREATE INDEX sessions_expires ON sessions(expires);
 CREATE INDEX sessions_user ON sessions(user_id);
+CREATE INDEX sso_links_user ON sso_links(user_id);
 CREATE TABLE audit (
         id      INTEGER PRIMARY KEY AUTOINCREMENT,
         time    REAL NOT NULL,
@@ -104,6 +105,14 @@ CREATE TABLE sessions (
         persistent  INTEGER NOT NULL DEFAULT 0,
         ip          TEXT NOT NULL DEFAULT '',
         agent       TEXT NOT NULL DEFAULT ''
+    );
+CREATE TABLE sso_links (
+        issuer      TEXT NOT NULL,
+        subject     TEXT NOT NULL,
+        user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created     REAL NOT NULL,
+        made        INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (issuer, subject)
     );
 CREATE TABLE users (
         id          INTEGER PRIMARY KEY AUTOINCREMENT,

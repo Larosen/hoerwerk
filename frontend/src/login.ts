@@ -2,7 +2,22 @@
 // ------------------------------------------------------------------------- //
 // Login page: sign in, or create the first admin account
 // ------------------------------------------------------------------------- //
-interface AuthStatus { setup: boolean; setup_code: boolean; user: { name: string } | null }
+interface AuthStatus { setup: boolean; setup_code: boolean; user: { name: string } | null; sso?: { name: string; only: boolean } | null }
+
+/** Why a sign-in through the provider did not work – the server sends only a short code, never text from outside. */
+const SSO_ERRORS: Record<string, () => string> = {
+  expired: () => t("Die Anmeldung hat zu lange gedauert oder wurde in einem anderen Fenster begonnen – bitte noch einmal."),
+  denied: () => t("Die Anmeldung wurde beim Anbieter abgebrochen."),
+  nouser: () => t("Zu diesem Konto beim Anbieter gibt es hier noch kein Hörwerk-Konto. Melde dich einmal mit Passwort an und verbinde es unter „Konto“ – oder frag den Admin."),
+  group: () => t("Dein Konto beim Anbieter ist für Hörwerk nicht freigegeben."),
+  disabled: () => t("Dieses Konto ist gesperrt."),
+  taken: () => t("Dieses Konto beim Anbieter ist schon mit einem anderen Hörwerk-Konto verbunden."),
+  unreachable: () => t("Der Anmeldedienst ist gerade nicht erreichbar – bitte später noch einmal."),
+};
+
+function ssoError(code: string): string {
+  return SSO_ERRORS[code]?.() || t("Die Anmeldung über den Anbieter hat nicht geklappt – die Einzelheiten stehen im Protokoll.");
+}
 
 function showError(text: string): void {
   const box = $("#loginError");
@@ -14,9 +29,11 @@ let ticket = "";
 
 /** Where to go after signing in: the page that was asked for – only own pages, never another site. */
 function nextPage(): string {
-  const next = new URLSearchParams(location.search).get("next") || "";
+  const next = new URLSearchParams(location.search).get("next") || ssoNext || "";
   return /^\/(books|search|discover|requests|account|settings(\/[a-z]+)?)$/.test(next) ? next : "/";
 }
+
+let ssoNext = "";
 
 async function submitForm(form: HTMLFormElement, url: string, body: Record<string, unknown>): Promise<void> {
   const btn = form.querySelector<HTMLButtonElement>("button[type=submit]");
@@ -73,11 +90,41 @@ async function initLogin(): Promise<void> {
   if (st.user) { location.replace(nextPage()); return; }
   const login = $<HTMLFormElement>("#loginForm");
   const setup = $<HTMLFormElement>("#setupForm");
+  const totp = $<HTMLFormElement>("#totpForm");
   login.hidden = st.setup;
   setup.hidden = !st.setup;
   $("#setupCodeRow").hidden = !st.setup_code;
   if (st.setup) attachPasswordRules(field(setup, "password"), () => field(setup, "name").value);
   if (st.setup) field(setup, "name").focus(); else field(login, "name").focus();
+  const sso = st.sso;
+  if (sso && !st.setup) {
+    // the provider's button first; "only via the provider": the password form waits behind a link (for admins)
+    $("#ssoBox").hidden = false;
+    $("#ssoName").textContent = sso.name;
+    const next = new URLSearchParams(location.search).get("next");
+    if (next) $<HTMLAnchorElement>("#ssoBtn").href = "/api/auth/sso/start?next=" + encodeURIComponent(next);
+    if (sso.only) {
+      login.hidden = true;
+      $("#ssoOr").hidden = true;
+      const more = $("#ssoPassword");
+      more.hidden = false;
+      more.addEventListener("click", () => { login.hidden = false; more.hidden = true; field(login, "name").focus(); });
+    }
+    $("#ssoBtn").focus();
+  }
+  const error = new URLSearchParams(location.search).get("sso_error");
+  if (error) showError(ssoError(error));
+  // back from the provider, the account has its own second factor and the provider saw only a password
+  const hash = new URLSearchParams(location.hash.slice(1));
+  if (hash.get("sso_totp")) {
+    ticket = hash.get("sso_totp") || "";
+    ssoNext = hash.get("next") || "";
+    history.replaceState(null, "", location.pathname);
+    login.hidden = true;
+    $("#ssoBox").hidden = true;
+    totp.hidden = false;
+    field(totp, "code").focus();
+  }
 
   login.addEventListener("submit", (e) => {
     e.preventDefault();
@@ -85,7 +132,6 @@ async function initLogin(): Promise<void> {
       name: field(login, "name").value, password: field(login, "password").value, remember: field(login, "remember").checked,
     });
   });
-  const totp = $<HTMLFormElement>("#totpForm");
   totp.addEventListener("submit", (e) => {
     e.preventDefault();
     submitForm(totp, "/api/auth/login/totp", { ticket, code: field(totp, "code").value.replace(/\s/g, "") });
