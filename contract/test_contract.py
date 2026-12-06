@@ -1554,6 +1554,46 @@ class SingleSignOn(unittest.TestCase):
         # the family account cannot change the settings
         self.assertEqual(mx.call("PUT", "/api/sso", {"issuer": ""}, expect=None)[0], 403)
 
+    def test_own_second_factor_is_still_asked_after_the_provider(self):
+        """The provider saw only a password and the account has a Hörwerk second factor: no session before the code."""
+        import base64
+        import hashlib
+        import hmac as hmaclib
+
+        def code(secret: str, step: int) -> str:
+            key = base64.b32decode(secret + "=" * (-len(secret) % 8), casefold=True)
+            d = hmaclib.new(key, step.to_bytes(8, "big"), hashlib.sha1).digest()
+            o = d[-1] & 15
+            return f"{(int.from_bytes(d[o:o + 4], 'big') & 0x7FFFFFFF) % 1000000:06d}"
+
+        self.configure()
+        name, pw = "Zweifaktor", "Kaffee Garten Hund Regen 9"
+        self.admin.call("POST", "/api/users", {"name": name, "password": pw, "role": "user"})
+        user = Client(self.s, name, pw)
+        setup = user.call("POST", "/api/auth/totp/setup")
+        step = int(time.time() // 30)
+        user.call("POST", "/api/auth/totp/confirm", {"code": code(setup["secret"], step)})
+        self.assertEqual(self.sign_in("s-z", link=user)[0], "/account?sso=linked")
+
+        where, cookie = self.sign_in("s-z", amr=("pwd",), nxt="/requests")
+        self.assertTrue(where.startswith("/login#sso_totp="), where)
+        self.assertNotIn("hw_session=", cookie, "no session before the second factor")
+        fragment = dict(urllib.parse.parse_qsl(where.split("#", 1)[1]))
+        self.assertEqual(fragment["next"], "/requests")
+        status, _, _ = self.s.request("POST", "/api/auth/login/totp", {"ticket": fragment["sso_totp"], "code": "000000"
+                                      if code(setup["secret"], step + 1) != "000000" else "111111"}, headers=OWN)
+        self.assertEqual(status, 401)
+        status, headers, body = self.s.request("POST", "/api/auth/login/totp",
+                                               {"ticket": fragment["sso_totp"], "code": code(setup["secret"], step + 1)},
+                                               headers=OWN)
+        self.assertEqual(status, 200, body)
+        self.assertIn("hw_session=", headers.get("set-cookie", ""))
+
+        # the provider reports a second factor of its own (amr): it is not asked twice
+        where, cookie = self.sign_in("s-z", amr=("pwd", "otp"))
+        self.assertEqual(where, "/requests")
+        self.assertIn("hw_session=", cookie)
+
 
 class Lifecycle(unittest.TestCase):
     def test_sigterm_ends_in_order(self):
