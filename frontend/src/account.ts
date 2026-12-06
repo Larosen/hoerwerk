@@ -19,6 +19,7 @@ function deviceName(agent: string): string {
 
 const THEME_CARDS: { mode: ThemeMode; name: () => string; hint: () => string }[] = [
   { mode: "auto", name: () => t("Automatisch"), hint: () => t("Folgt dem Gerät") },
+  { mode: "auto-oled", name: () => t("Automatisch · OLED"), hint: () => t("Tagsüber hell, abends echtes Schwarz") },
   { mode: "light", name: () => t("Hell"), hint: () => t("Papier") },
   { mode: "dark", name: () => t("Dunkel"), hint: () => t("Abend") },
   { mode: "oled", name: () => t("OLED"), hint: () => t("Nacht – echtes Schwarz") },

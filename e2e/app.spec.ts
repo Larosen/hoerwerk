@@ -399,10 +399,18 @@ test("Einstellungen: Übersicht, Systemprüfung mit ffmpeg und Proxy, Design ble
   expect(bg).toBe("rgb(29, 25, 22)");
   // OLED: true black, and only on this device when asked for
   await page.locator("#themeScope").getByRole("radio", { name: /Nur dieses Gerät/ }).click();
-  await page.locator("#themeCards").getByRole("button", { name: /OLED/ }).click();
+  await page.locator("#themeCards").getByRole("button", { name: /^OLED/ }).click();
   await page.reload();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "oled");
   expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe("rgb(0, 0, 0)");
+  // automatic with OLED: paper by day, true black once the device is dark
+  await page.locator("#themeCards").getByRole("button", { name: /Automatisch · OLED/ }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "auto-oled");
+  await page.emulateMedia({ colorScheme: "light" });
+  expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).not.toBe("rgb(0, 0, 0)");
+  await page.emulateMedia({ colorScheme: "dark" });
+  expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe("rgb(0, 0, 0)");
+  await page.emulateMedia({ colorScheme: null });
   expect(errors).toEqual([]);
 });
 

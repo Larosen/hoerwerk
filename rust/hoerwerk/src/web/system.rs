@@ -237,7 +237,14 @@ fn bin_state(app: &App) -> Value {
         .collect();
     let bytes: u64 = bins.iter().filter_map(|b| b["bytes"].as_u64()).sum();
     let items: u64 = bins.iter().filter_map(|b| b["items"].as_u64()).sum();
-    json!({"bins": bins, "items": items, "bytes": bytes, "size": crate::text::human_size(bytes), "days": app.bin_days()})
+    let nas: Vec<String> = app
+        .pipeline
+        .nas_bins()
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect();
+    json!({"bins": bins, "items": items, "bytes": bytes, "size": crate::text::human_size(bytes), "days": app.bin_days(),
+           "nas": nas})
 }
 
 pub async fn bins(app: Arc<App>, _: Req, _: Params) -> Reply {
@@ -672,32 +679,57 @@ pub async fn diagnostics(app: Arc<App>, req: Req, _: Params) -> Reply {
         .unwrap_or_else(|_| json!({}));
     let (bin_bytes, days) = (bin["bytes"].as_u64().unwrap_or(0), bin["days"].as_i64().unwrap_or(0));
     let size = bin["size"].as_str().unwrap_or("").to_string();
-    checks.push(check(
-        "storage",
-        if days == 0 && bin_bytes >= 20_000_000_000 {
-            "warn"
-        } else {
-            "info"
-        },
-        if bin_bytes == 0 {
-            t("Papierkorb (_fertig, _ersetzt) ist leer", &[])
-        } else {
-            t("Papierkorb (_fertig, _ersetzt): {size}", &[("size", &size)])
-        },
-        if days > 0 {
+    let nas: Vec<&str> = bin["nas"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    if !nas.is_empty() {
+        checks.push(check(
+            "storage",
+            "ok",
             t(
-                "Was dort liegt, wird nach {days} Tagen gelöscht.",
-                &[("days", &days.to_string())],
-            )
-        } else {
+                "Alte Dateien kommen in den Papierkorb des NAS: {path}",
+                &[("path", &nas.join(", "))],
+            ),
             t(
-                "Wird nie geleert – unter Eingang & Bibliothek lässt sich eine Frist einstellen.",
+                "Das NAS leert ihn nach seinen eigenen Regeln – kein zweiter Papierkorb, keine doppelten Daten.",
                 &[],
-            )
-        },
-        String::new(),
-        "bin",
-    ));
+            ),
+            String::new(),
+            "nas-bin",
+        ));
+    }
+    // with the NAS's bin in use, ours only shows when something is still in it
+    if nas.is_empty() || bin_bytes > 0 {
+        checks.push(check(
+            "storage",
+            if days == 0 && bin_bytes >= 20_000_000_000 {
+                "warn"
+            } else {
+                "info"
+            },
+            if bin_bytes == 0 {
+                t("Papierkorb (_fertig, _ersetzt) ist leer", &[])
+            } else {
+                t("Papierkorb (_fertig, _ersetzt): {size}", &[("size", &size)])
+            },
+            if days > 0 {
+                t(
+                    "Was dort liegt, wird nach {days} Tagen gelöscht.",
+                    &[("days", &days.to_string())],
+                )
+            } else {
+                t(
+                    "Wird nie geleert – unter Eingang & Bibliothek lässt sich eine Frist einstellen.",
+                    &[],
+                )
+            },
+            String::new(),
+            "bin",
+        ));
+    }
     let mut add = |group: &str, status: &str, title: String, detail: String, hint: String, id: &str| {
         checks.push(check(group, status, title, detail, hint, id))
     };

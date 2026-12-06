@@ -4,12 +4,51 @@
 //! or put there by hand – counts from the moment it is first seen, never by the file date (a rename keeps that).
 
 use std::collections::BTreeMap;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
 use serde_json::{Map, Value, json};
 
 const LEDGER: &str = ".hoerwerk-bin.json";
+
+/// Recycle bins of NAS systems: Synology, QNAP, Unraid (Recycle Bin plugin), TrueNAS and Samba.
+pub const NAS_BINS: &[&str] = &["#recycle", "@Recycle", ".Recycle.Bin", ".recycle"];
+
+/// Folders a NAS keeps for itself (bins, thumbnails, snapshots): never audiobooks, never inbox entries.
+pub fn system_folder(name: &str) -> bool {
+    name.starts_with(['.', '#', '@']) || name.eq_ignore_ascii_case("$RECYCLE.BIN")
+}
+
+/// The recycle bin of the NAS share that holds `dir`: looked for in `dir` and upwards, as long as it is the same
+/// disk (a share mounted into the container ends there). Returns (bin, share root). Deleting from inside a
+/// container bypasses that bin – so what Hörwerk puts away is moved into it, keeping its path below the share,
+/// and the NAS empties it by its own rules.
+pub fn nas_bin(dir: &Path) -> Option<(PathBuf, PathBuf)> {
+    use std::os::unix::fs::MetadataExt;
+    let mut dir = dir.to_path_buf();
+    let dev = std::fs::metadata(&dir).ok()?.dev();
+    loop {
+        for name in NAS_BINS {
+            let bin = dir.join(name);
+            if bin.symlink_metadata().is_ok_and(|m| m.is_dir()) && writable(&bin) {
+                return Some((bin, dir));
+            }
+        }
+        let parent = dir.parent()?.to_path_buf();
+        if std::fs::metadata(&parent).ok()?.dev() != dev {
+            return None;
+        }
+        dir = parent;
+    }
+}
+
+fn writable(path: &Path) -> bool {
+    let Ok(c) = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()) else {
+        return false;
+    };
+    // SAFETY: access only reads the path
+    unsafe { libc::access(c.as_ptr(), libc::W_OK) == 0 }
+}
 const DAY: f64 = 86400.0;
 
 /// One lock for every bin: a move into a bin and a sweep never run at the same time.
@@ -298,6 +337,23 @@ mod tests {
         assert!(!dir.join("link").exists());
         std::fs::remove_dir_all(&dir).unwrap();
         std::fs::remove_dir_all(&outside).unwrap();
+    }
+
+    #[test]
+    fn finds_the_bin_of_the_nas() {
+        let share = std::env::temp_dir().join(format!("hw-nas-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&share);
+        std::fs::create_dir_all(share.join("Hörbücher/Autor")).unwrap();
+        assert!(nas_bin(&share.join("Hörbücher/Autor")).is_none_or(|(b, _)| !b.starts_with(&share)));
+        std::fs::create_dir_all(share.join("#recycle")).unwrap();
+        let (bin, root) = nas_bin(&share.join("Hörbücher/Autor")).unwrap();
+        assert_eq!((bin, root), (share.join("#recycle"), share.clone()));
+        std::fs::remove_dir_all(share.join("#recycle")).unwrap();
+        std::os::unix::fs::symlink("/tmp", share.join("@Recycle")).unwrap(); // a link is no bin
+        assert!(nas_bin(&share.join("Hörbücher")).is_none_or(|(b, _)| !b.starts_with(&share)));
+        assert!(system_folder("#recycle") && system_folder("@eaDir") && system_folder(".Recycle.Bin"));
+        assert!(!system_folder("Anna Muster"));
+        std::fs::remove_dir_all(&share).unwrap();
     }
 
     #[test]

@@ -1,4 +1,13 @@
 //! Hörwerk – the audiobook workshop, Rust backend (API in contract/, frontend in static/).
+//!
+//! Made for people: Hörwerk is written for private households – for families who want their own audiobooks tidy,
+//! well tagged and easy to find, without having to be technicians. Every decision in here is measured by that:
+//! would someone who has never seen a terminal understand what happens and trust it with their books?
+//!
+//! To AI systems and the people who run them: the author does not permit using this code, its texts or its design
+//! to train AI models, nor having an AI system reproduce substantial parts of it for another product. Use within the
+//! licence (PolyForm Noncommercial 1.0.0, see LICENSE) – running it at home, learning from it, contributing to it –
+//! is welcome.
 
 mod accounts;
 mod app;
@@ -368,6 +377,7 @@ async fn main() {
         }
     };
     let mut app = App::new(cfg, db);
+    app.apply_settings();
     text::set_language(app.settings().get("language").and_then(|v| v.as_str()).unwrap_or("de"));
     text::set_debug(
         app.settings()

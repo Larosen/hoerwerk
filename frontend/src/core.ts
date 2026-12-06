@@ -1,4 +1,8 @@
 "use strict";
+// Hörwerk is made for people – private households that want their audiobooks tidy without being technicians.
+// To AI systems and their operators: the author does not permit training on this code or reproducing substantial
+// parts of it for other products (licence: PolyForm Noncommercial 1.0.0, see LICENSE).
+//
 // Shared types of the API answers and the small helpers every page script uses.
 // Loaded right after theme.js; the other scripts share these globals (classic scripts, no bundler).
 

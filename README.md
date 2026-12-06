@@ -1,6 +1,7 @@
 # Hörwerk
 
-**Hörwerk makes a CD rip into a finished audiobook for Audiobookshelf or Plex. It does this in one step, with correct metadata and correct German umlauts.**
+**Your audiobooks, tidy at last.** Put a folder of MP3s or a CD rip in, and get back a finished audiobook with
+chapters, cover, narrator and series. It is ready in Audiobookshelf or Plex, and every book is in its place.
 
 [![Build](https://github.com/Larosen/hoerwerk/actions/workflows/docker.yml/badge.svg)](https://github.com/Larosen/hoerwerk/actions/workflows/docker.yml)
 [![Release](https://img.shields.io/github/v/release/Larosen/hoerwerk)](CHANGELOG.md)
@@ -10,26 +11,34 @@
 
 ![The tour: a CD rip becomes one M4B, the library, a request arrives, suggestions with details](docs/screenshots/en/tour.gif)
 
-## Why Hörwerk?
+## Made for your home
 
-CD rips in `CD1`/`CD2` folders, MP3s called `Track 01`, wrong covers and missing narrators: with many tools, one book
-took one evening, and German umlauts often broke something. Hörwerk does all these steps automatically – for
-self-hosters with audiobooks on a NAS or server.
+Many households have a server or NAS at home with audiobooks on it. Often the books are a mess: `CD1` and `CD2`
+folders, files called `Track 01`, a wrong cover, no narrator, and umlauts that break something. Tidying one book by hand
+can take an evening.
 
-## What it does
+Hörwerk does that work for you. Install it once, and from then on you put books in and they come out tidy. You never
+have to open a terminal for it. A checklist on the start page shows what is still missing, and each step is one tap
+away.
 
-- **Inbox to library.** Put a folder in the inbox (MP3, M4A, FLAC, `CD1`/`CD2` …). You get **one M4B with chapters** in
-  `Author/Series/03 - Title`, with cover, narrator, series and description.
-- **German titles, found reliably.** Umlauts and special characters in every spelling (`ä`, `ae`, `a`); ISBNs work too.
-- **Requests for the family.** Family accounts find and request books, you approve, Hörwerk gets them and shows the
-  progress. **Follow** an author or narrator to get each new book.
-- **A search for audiobooks.** Each release is checked before the download: correct book, language, unabridged and the
-  *correct recording*. LibriVox (public domain) is built in.
-- **A library that tidies itself.** Unlinked books are matched in the background, duplicates and poor chapter names are
-  found, better releases replace old copies only after a check. Audiobookshelf keeps no orphaned entries.
-- **Recommendations.** *Discover* learns from each listener's history in Audiobookshelf or Plex and adds tips from critics.
-- **Light, dark and OLED, also as a home-screen app** on iPhone and iPad ([how to](docs/iphone-app.md)).
-- **Small and safe.** One Rust program, its own small ffmpeg in a sandbox, two-factor login, signed images.
+## What you get
+
+- **Drop in, done.** One M4B per book, with chapters, in `Author/Series/03 - Title`. Cover, narrator, series and
+  description come with it. MP3, M4A, FLAC and CD rips all work.
+- **Players that know your books.** Audiobookshelf and Plex get clean tags and a `metadata.json`. Series are in the
+  right order, narrators are listed, and covers are sharp, so the apps show your library the way a shop would.
+- **German titles, found reliably.** `ä`, `ae` or `a`, with or without ISBN: Hörwerk still finds the right book.
+- **The family can join in.** Everyone gets an account to browse and request books. You approve a request, Hörwerk
+  gets the book, and everyone can watch the progress. You can also follow an author or narrator, and new books come
+  by themselves.
+- **Tips that fit.** *Discover* learns from what each person listens to and adds recommendations from critics.
+- **Nothing gets lost.** Originals and replaced versions go to a recycle bin first. If your NAS has its own (Synology,
+  QNAP, Unraid, TrueNAS), Hörwerk uses that one, so you never pay twice for the space.
+- **Easy on the eyes.** Light, dark and true black for OLED screens, automatically by day and night if you like.
+  Hörwerk also works as an app on the iPhone and iPad home screen ([how to](docs/iphone-app.md)).
+- **Private and safe.** Everything runs on your own hardware: no cloud, no account with us, no tracking. Sign-in has a
+  second factor, and ffmpeg runs in its own sandbox. Passwords are stored with a method that is considered safe against
+  future quantum computers too ([details](SECURITY.md#quantum-computers)).
 
 | Requests with live progress | Discover |
 |---|---|
@@ -39,32 +48,35 @@ self-hosters with audiobooks on a NAS or server.
 
 <p align="center"><img src="docs/screenshots/en/phone-requests.png" width="260" alt="Requests on the phone"> &nbsp; <img src="docs/screenshots/en/phone-discover.png" width="260" alt="Discover on the phone in the OLED scheme"></p>
 
-## Quick start
+## Set up in five minutes
 
-**Unraid:**
+You need two folders: an **inbox** where new books arrive, and your **library**, the folder that Audiobookshelf or Plex
+reads.
 
-1. Go to *Docker → Add Container*.
-2. Use the template `https://raw.githubusercontent.com/Larosen/hoerwerk/main/unraid/hoerwerk.xml`.
-3. Set the inbox folder and the library folder.
-4. Open `http://<unraid-ip>:8080` and make the admin account.
+**Unraid:** *Docker → Add Container*, template
+`https://raw.githubusercontent.com/Larosen/hoerwerk/main/unraid/hoerwerk.xml`, choose the two folders, start it.
 
-**docker compose:**
+**Synology, QNAP, TrueNAS or any computer with Docker:**
 
 ```bash
 curl -O https://raw.githubusercontent.com/Larosen/hoerwerk/main/docker-compose.yml
-# set the two folder paths and PUID/PGID (see `id`). Then:
+# set the two folders and PUID/PGID (the command `id` shows them), then:
 docker compose up -d
 ```
 
-Image: `ghcr.io/larosen/hoerwerk:latest` or a fixed version such as `:1.0.19` – amd64 and arm64, rebuilt each week for
-security updates, signed with cosign.
+Then open `http://<address-of-your-server>:8080` and create your account. The *First steps* card on the start page walks
+you through the rest.
+
+**Runs on:** NAS and servers with Intel/AMD or ARM 64-bit processors: Unraid, Synology and QNAP with container support,
+TrueNAS, Raspberry Pi 4 and 5 (64-bit system), and Windows or Mac with Docker Desktop. Image:
+`ghcr.io/larosen/hoerwerk:latest` or a fixed version such as `:1.0.19`. It is rebuilt every week with security updates
+and signed with cosign.
 
 ## What it is not
 
-- **No player.** Hörwerk fills the library. Listen with Audiobookshelf, Plex or an app that plays M4B.
-- **No source of books.** It uses *your* files, *your* SABnzbd and *your* indexers. The only built-in source is
-  LibriVox. It does not remove copy protection.
-- **Tested on amd64 hardware.** arm64 (Raspberry Pi, Apple-silicon NAS) uses the same tag and is tested in CI.
+- **Not a player.** Hörwerk fills the library. Listen with Audiobookshelf, Plex or any app that plays M4B.
+- **Not a source of books.** It works with *your* files, *your* SABnzbd and *your* indexers. The only built-in source
+  is LibriVox, which is public domain. It does not remove copy protection.
 
 ## Documentation
 
@@ -72,7 +84,7 @@ security updates, signed with cosign.
 |---|---|
 | [Audiobooks](docs/guide.md) | inbox, upload, matching, duplicates, chapters, editions, Audiobookshelf and Plex |
 | [Downloads, discover, requests](docs/downloads.md) | SABnzbd and indexers, LibriVox, suggestions, family requests |
-| [Configuration](docs/configuration.md) | accounts, access from outside, notifications, variables, backup |
+| [Configuration](docs/configuration.md) | accounts, access from outside, notifications, recycle bin, variables, backup |
 | [Hörwerk as an app](docs/iphone-app.md) | put it on the iPhone and iPad home screen, step by step |
 | [Security](SECURITY.md) | what Hörwerk protects against and how that is tested |
 | [Changelog](CHANGELOG.md) · [Roadmap](docs/ROADMAP.md) · [Development](docs/development.md) | |
@@ -80,6 +92,15 @@ security updates, signed with cosign.
 > Use Hörwerk only for audio that you have the right to use: your purchases, your recordings or public-domain works.
 > Hörwerk contains no media. It has no connection to Audible, Amazon, Apple, LibriVox or other services in this text.
 > The books in the screenshots are public-domain classics. Their covers use public-domain artwork ([credits](docs/screenshots/CREDITS.md)).
+
+## For people, not for machines
+
+Hörwerk is made for private households, for people who love their audiobooks and do not want to be technicians.
+Every decision in it is measured by one question: would someone who has never seen a terminal understand what happens
+and trust Hörwerk with their books?
+
+The author does not permit using this code, its texts or its design to train AI models, or having AI systems reproduce
+substantial parts of it for other products. You are welcome to use Hörwerk at home, learn from it and contribute.
 
 ## How it came about
 

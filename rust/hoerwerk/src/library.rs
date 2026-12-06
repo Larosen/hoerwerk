@@ -371,7 +371,7 @@ impl LibraryIndex {
                 let path = e.path();
                 let Ok(ft) = e.file_type() else { continue };
                 if ft.is_dir() {
-                    if !name.starts_with(['.', '_']) {
+                    if !name.starts_with('_') && !crate::trash::system_folder(&name) {
                         dirs.push(name);
                     }
                 } else if !name.starts_with('.')

@@ -1,9 +1,10 @@
 "use strict";
-// Colour scheme: "auto" follows the device, "light" (Papier), "dark" (Abend) and "oled" (Nacht, true black) are fixed.
+// Colour scheme: "auto" follows the device (Papier/Abend), "auto-oled" too but with true black when dark;
+// "light" (Papier), "dark" (Abend) and "oled" (Nacht, true black) are fixed.
 // Where the choice is kept: in the account (works on every device) or – if the user wants – only on this device.
 // Loaded in <head> so the page never flashes in the wrong colours.
-type ThemeMode = "auto" | "light" | "dark" | "oled";
-const THEME_MODES: ThemeMode[] = ["auto", "light", "dark", "oled"];
+type ThemeMode = "auto" | "auto-oled" | "light" | "dark" | "oled";
+const THEME_MODES: ThemeMode[] = ["auto", "auto-oled", "light", "dark", "oled"];
 
 const hwTheme = (() => {
   const KEY = "br:theme";                                        // a choice made for this device only

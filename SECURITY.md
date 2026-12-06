@@ -96,6 +96,24 @@ This page explains what the program protects against, what was tested and what y
   without the sandbox, `off` switches it off.
 * Weekly rebuild without cache so security updates arrive.
 
+## Quantum computers
+
+A future quantum computer breaks today's public-key methods (RSA, elliptic curves). It does not break hashes and
+symmetric keys of sufficient length. For Hörwerk this means:
+
+- **Passwords** are stored as scrypt hashes with a random salt, and **login sessions** are random 256-bit tokens of
+  which the server keeps only the SHA-256 hash. Both use no public-key cryptography; against hashes and long random keys a quantum computer gets at
+  most a quadratic speed-up, which their length absorbs. A weak password stays weak, though – the rules at sign-up
+  keep passwords long.
+- **Two-factor codes** (TOTP) are an HMAC over a shared secret – also symmetric.
+- **The connection between browser and server** is the only part that uses public-key cryptography, and it is set
+  up by your **reverse proxy**, not by Hörwerk. Current proxies already use the hybrid post-quantum key exchange
+  X25519MLKEM768 by default – for example Caddy 2.10 or newer, Traefik (and so Pangolin) built with Go 1.24 or
+  newer, and nginx with OpenSSL 3.5 or newer. With such a proxy, recorded traffic (passwords at sign-in, session
+  cookies) cannot be decrypted later either. Current Safari, Chrome, Firefox and Edge support it.
+- Hörwerk's own outgoing connections (shops, indexers) use classic TLS. They carry no passwords of your family,
+  only API keys that you can replace at any time.
+
 ## Component versions (checked 12 Nov 2026)
 
 | Component | Version | Latest | Assessment |

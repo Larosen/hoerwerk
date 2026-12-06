@@ -24,6 +24,7 @@
   "ab_duplicates": "ask",
   "ab_library_originals": "archive",
   "bin_days": 30,
+  "bin_nas": true,
   "library_rescan_hours": 6,
   "ab_settle": 120,
   "narrator_in_artist": false,
@@ -129,6 +130,10 @@
   "BIN_DAYS": {
    "key": "bin_days",
    "type": "int"
+  },
+  "BIN_USE_NAS": {
+   "key": "bin_nas",
+   "type": "bool"
   },
   "CHAPTERS": {
    "key": "ab_chapters",
