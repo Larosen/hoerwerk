@@ -39,7 +39,8 @@ jeder Schritt ist einen Fingertipp entfernt.
 - **Angenehm für die Augen.** Hell, dunkel und echtes Schwarz für OLED-Displays, auf Wunsch automatisch nach Tageszeit.
   Hörwerk läuft auch als App auf dem Home-Bildschirm von iPhone und iPad ([Anleitung](docs/iphone-app.md)).
 - **Privat und sicher.** Alles läuft auf deiner eigenen Hardware: keine Cloud, kein Konto bei uns, kein Tracking. Die
-  Anmeldung hat einen Zweitfaktor, und ffmpeg läuft in einer eigenen Sandbox. Passwörter sind mit einem Verfahren gespeichert, das
+  Anmeldung hat einen Zweitfaktor oder läuft über dein eigenes Authelia, Authentik, Keycloak oder Pocket ID
+  ([Anleitung](docs/configuration.md#sign-in-through-a-provider-openid-connect)), und ffmpeg läuft in einer eigenen Sandbox. Passwörter sind mit einem Verfahren gespeichert, das
   auch gegen künftige Quantencomputer als sicher gilt ([Details](SECURITY.md#quantum-computers)).
 
 | Anfragen mit Fortschritt | Entdecken |
@@ -71,7 +72,7 @@ Startseite führt dich durch den Rest.
 
 **Läuft auf:** NAS und Servern mit Intel/AMD- oder ARM-64-Bit-Prozessor: Unraid, Synology und QNAP mit Container-
 Unterstützung, TrueNAS, Raspberry Pi 4 und 5 (64-Bit-System) sowie Windows oder Mac mit Docker Desktop. Image:
-`ghcr.io/larosen/hoerwerk:latest` oder eine feste Version wie `:1.1.0`. Es wird jede Woche mit Sicherheitsupdates
+`ghcr.io/larosen/hoerwerk:latest` oder eine feste Version wie `:1.2.0`. Es wird jede Woche mit Sicherheitsupdates
 neu gebaut und mit cosign signiert.
 
 ## Was es nicht ist

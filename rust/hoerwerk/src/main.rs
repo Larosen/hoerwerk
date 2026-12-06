@@ -37,6 +37,7 @@ mod listening;
 mod media;
 mod mediaservers;
 mod notify;
+mod oidc;
 mod packs;
 mod pdftext;
 mod pipeline;

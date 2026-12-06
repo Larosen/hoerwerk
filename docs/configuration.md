@@ -64,6 +64,82 @@ setup code from `docker logs hoerwerk`; it is created anew on every start until 
   With *Admins need a second factor* (settings) admins without one only reach their account.
 * "Stay signed in" lasts 30 days (extended while used), otherwise 12 hours.
 
+### Sign-in through a provider (OpenID Connect)
+
+If you already run an identity provider – **Authelia, Authentik, Keycloak, Pocket ID, Kanidm, Zitadel** or any other
+OpenID Connect service – the family can sign in with it instead of a second password. Hörwerk follows the current
+rules for this (OpenID Connect Core, OAuth 2.0 Security Best Current Practice RFC 9700): authorization code with
+**PKCE S256**, `state` bound to the browser by a short-lived cookie, `nonce`, the RFC 9207 `iss` parameter against
+mix-up attacks, and a signed ID token checked against the provider's keys (RS256/384/512, PS256/384/512, ES256/384,
+EdDSA; never `none` or a shared-secret HS*).
+
+1. At the provider, create a **confidential client** (with a secret) for the authorization-code flow with PKCE S256,
+   scopes `openid profile email groups`, and enter this **redirect URI** exactly:
+   `https://<your public address>/api/auth/sso/callback` (*Settings → Accounts* shows it, taken from the public
+   address under *Settings → General*).
+2. Under *Settings → Accounts → Sign-in through a provider*, enter the **name on the button** (e.g. "Authelia"), the
+   **issuer**, client ID and secret, then *Save & check*. Hörwerk fetches the discovery document and the keys right
+   away and says what is wrong if something does not fit (the issuer must match the document exactly, `https://` is
+   required – only `http://localhost` is allowed for tests). The secret stays on the server; it is kept when you
+   save again, and dropped when the issuer moves to another address.
+3. Choose how accounts are found:
+   * **Connect yourself (default):** everyone signs in once with their password and clicks *Connect* under
+     *Account*. From then on the button signs them in.
+   * **Create accounts at the first sign-in:** whoever the provider lets through gets a family account (name from
+     `preferred_username`).
+   * **Match existing accounts by user name:** only if nobody at the provider can choose their own user name –
+     otherwise someone could take over an account. Hörwerk **never** matches by e-mail address, and never takes over an
+     account that is already connected to someone else.
+4. Optional groups (claim `groups`, from the ID token or the userinfo endpoint; Keycloak's leading `/` is ignored):
+   * **Only this group** – everyone else is turned away (and it is logged).
+   * **Admin group** – members become admins, everyone else family accounts; checked at every sign-in. The last admin
+     is never demoted this way.
+5. **Only through the provider:** family accounts can no longer use a password. Admins keep theirs as an emergency
+   way in should the provider be down.
+
+A Hörwerk second factor is still asked for after the provider, unless the provider reports a second factor itself
+(`amr` contains `mfa`, `otp`, `hwk`, `swk`, `fpt`, `face` …). Sign-ins through the provider (and refusals, with the reason) are in `auth.log`
+like any other; changes to the setting are in the admin log. Admins can see under *Accounts* who is connected and
+undo it.
+
+**Authelia** (4.39 or newer; issuer = Authelia's address, e.g. `https://auth.example.com`). Authelia puts most
+claims only into the userinfo endpoint – Hörwerk reads them there, no claims policy needed:
+
+```yaml
+identity_providers:
+  oidc:
+    clients:
+      - client_id: hoerwerk
+        client_name: Hörwerk
+        client_secret: '$pbkdf2-sha512$310000$…'   # authelia crypto hash generate pbkdf2 --variant sha512
+        public: false
+        authorization_policy: two_factor          # then Hörwerk does not ask for its own second factor
+        require_pkce: true
+        pkce_challenge_method: S256
+        redirect_uris:
+          - https://audiobooks.example.com/api/auth/sso/callback
+        scopes: [openid, profile, email, groups]
+        response_types: [code]
+        grant_types: [authorization_code]
+        token_endpoint_auth_method: client_secret_basic
+```
+
+**Authentik:** *Applications → Create with provider → OAuth2/OpenID*, client type *Confidential*, redirect URI
+*strict* as above, a signing key (RS256 or ES256) selected – otherwise authentik signs with HS256, which Hörwerk
+refuses. Issuer: `https://authentik.example.com/application/o/<slug>/` (the slash at the end is fine). Groups come
+with the `profile` scope.
+
+**Keycloak:** issuer `https://keycloak.example.com/realms/<realm>`. Client with *Client authentication* on,
+*Standard flow* only, *PKCE method* S256 (Advanced). Keycloak refuses unknown scopes: create a client scope named
+`groups` with a *Group Membership* mapper (*Add to ID token* and *Add to userinfo* on) and add it to the client.
+
+**Pocket ID:** issuer = Pocket ID's address; add an OIDC client with the callback URL above and *PKCE* on. Pocket ID
+signs in with passkeys; if it does not report that in `amr`, Hörwerk still asks for its own second factor for
+accounts that have one – you can then remove it there.
+
+**Kanidm:** issuer `https://idm.example.com/oauth2/openid/<client name>`; Kanidm requires PKCE and signs with ES256,
+both supported. Map the scopes with `kanidm system oauth2 update-scope-map <client name> <group> openid profile email groups`.
+
 **On the internet via Pangolin:**
 1. Create a Pangolin resource pointing at `http://<unraid-ip>:8080` (Pangolin does HTTPS).
    Pangolin's own login can stay in front as well – safer, but you sign in twice.

@@ -149,6 +149,13 @@ fn handler_for(method: &str, path: &str) -> Handler {
         ("POST", "/api/upload/{uid}/finish") => h!(super::upload::finish),
         ("DELETE", "/api/upload/{uid}") => h!(super::upload::cancel),
         ("POST", "/api/auth/login/totp") => h!(login_totp),
+        ("GET", "/api/auth/sso/start") => h!(super::sso::start),
+        ("GET", "/api/auth/sso/callback") => h!(super::sso::callback),
+        ("POST", "/api/auth/sso/link") => h!(super::sso::link_start),
+        ("DELETE", "/api/auth/sso/link") => h!(super::sso::unlink),
+        ("DELETE", "/api/users/{uid}/sso") => h!(super::sso::user_unlink),
+        ("GET", "/api/sso") => h!(super::sso::settings_get),
+        ("PUT", "/api/sso") => h!(super::sso::settings_put),
         ("POST", "/api/auth/totp/setup") => h!(totp_setup),
         ("POST", "/api/auth/totp/confirm") => h!(totp_confirm),
         ("POST", "/api/auth/totp/disable") => h!(totp_disable),
@@ -223,6 +230,10 @@ async fn not_yet(_: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
         501,
         format!("{} {} – im Rust-Backend noch nicht umgesetzt", req.method, req.path),
     )
+}
+
+pub(super) fn session_cookie(req: &Req, token: &str, persistent: bool) -> String {
+    cookie(req, token, persistent)
 }
 
 fn cookie(req: &Req, token: &str, persistent: bool) -> String {
@@ -422,7 +433,8 @@ use futures_util::StreamExt;
 // -- accounts -------------------------------------------------------------------------
 async fn auth_status(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
     let setup = app.accounts.count(&app.db) == 0;
-    json_reply(json!({"setup": setup, "setup_code": setup, "user": req.user.as_ref().map(me)}))
+    let sso = super::sso::offered(&app).map(|(name, only)| json!({"name": name, "only": only}));
+    json_reply(json!({"setup": setup, "setup_code": setup, "user": req.user.as_ref().map(me), "sso": sso}))
 }
 
 async fn setup(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
@@ -488,6 +500,20 @@ async fn login(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
         });
     match result {
         Ok(user) => {
+            // "only via the provider": a password still works for admins – the way in when the provider is down
+            if let Some((name, true)) = super::sso::offered(&app)
+                && user["role"] != "admin"
+            {
+                authlog::event(
+                    "login_failed",
+                    &[
+                        ("user", user["name"].as_str().unwrap_or("")),
+                        ("ip", &req.ip),
+                        ("reason", "sso_only"),
+                    ],
+                );
+                return error(403, t("Bitte über {name} anmelden", &[("name", &name)]));
+            }
             let persistent = req.get("remember").as_bool().unwrap_or(false);
             if user["totp"] == true {
                 let ticket = new_ticket(&app, user["id"].as_i64().unwrap_or(0), persistent);
@@ -521,7 +547,7 @@ async fn login(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
     }
 }
 
-fn new_ticket(app: &App, uid: i64, persistent: bool) -> String {
+pub(super) fn new_ticket(app: &App, uid: i64, persistent: bool) -> String {
     use base64::Engine;
     use rand::Rng;
     let mut b = [0u8; 24];
@@ -761,6 +787,10 @@ async fn auth_me(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
     out["session"] = user["session"].clone();
     out["connection"] = json!({"ip": req.ip, "peer": req.conn["peer"], "proxied": req.conn["proxied"],
                                "trusted": req.conn["trusted"], "https": req.https});
+    if let Some((name, _)) = super::sso::offered(&app) {
+        let link = super::sso::link_of(&app, req.user_id());
+        out["sso"] = json!({"name": name, "linked": link.is_some(), "made": link.is_some_and(|l| l.1)});
+    }
     json_reply(out)
 }
 
@@ -921,7 +951,14 @@ async fn prefs_put(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply
 
 async fn users_list(app: Arc<App>, _: Req, _: HashMap<String, String>) -> Reply {
     let quota = app.settings().get("request_quota").cloned().unwrap_or(json!(5));
-    json_reply(json!({"users": app.accounts.list(&app.db), "default_quota": quota}))
+    let linked = super::sso::linked_ids(&app);
+    let mut users = app.accounts.list(&app.db);
+    for u in &mut users {
+        let link = linked.get(&u["id"].as_i64().unwrap_or(0));
+        u["sso"] = json!(link.is_some());
+        u["sso_made"] = json!(link == Some(&true));
+    }
+    json_reply(json!({"users": users, "default_quota": quota}))
 }
 
 async fn users_create(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {

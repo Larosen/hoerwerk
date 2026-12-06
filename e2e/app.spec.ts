@@ -1040,6 +1040,82 @@ test("Einladung per Link: Admin erstellt, Eingeladene wählt Name und Passwort",
   await expect(page.locator("#inviteUses option")).toHaveCount(22);                   // 1 … 20, 30, unbegrenzt
 });
 
+test("Anmeldung über einen Anbieter: Knopf, Fehler, nur über den Anbieter, eigener Zweitfaktor danach", async ({ page }) => {
+  const errors = watchErrors(page);
+  let only = false;
+  await page.route("**/api/auth/status", (r) => r.fulfill({ json: { setup: false, setup_code: false, user: null, sso: { name: "Authelia", only } } }));
+  await page.goto("/login?next=/requests");
+  await expect(page.locator("#ssoBtn")).toHaveText("Anmelden mit Authelia");
+  await expect(page.locator("#ssoBtn")).toHaveAttribute("href", "/api/auth/sso/start?next=%2Frequests");
+  await expect(page.locator("#loginForm")).toBeVisible();                             // the password still works
+  // back from the provider with a reason: a sentence of our own, never text from the address
+  await page.goto("/login?sso_error=nouser");
+  await expect(page.locator("#loginError")).toContainText("noch kein Hörwerk-Konto");
+  await page.goto("/login?sso_error=<b>evil</b>");
+  await expect(page.locator("#loginError")).toContainText("hat nicht geklappt");
+  await expect(page.locator("#loginError b")).toHaveCount(0);
+  // only through the provider: the password form waits behind a link (the admins' way in)
+  only = true;
+  await page.goto("/login");
+  await expect(page.locator("#loginForm")).toBeHidden();
+  await page.locator("#ssoPassword").click();
+  await expect(page.locator("#loginForm")).toBeVisible();
+  // the provider saw only a password, the account has its own second factor: the code is asked here
+  let sent: unknown = null;
+  await page.route("**/api/auth/login/totp", (r) => { sent = r.request().postDataJSON(); return r.fulfill({ status: 401, json: { error: "Code falsch" } }); });
+  await page.goto("about:blank");                                                      // a fresh page, as after the redirect
+  await page.goto("/login#sso_totp=TICKET123&next=%2Frequests");
+  await expect(page.locator("#totpForm")).toBeVisible();
+  await expect(page.locator("#ssoBox")).toBeHidden();
+  expect(new URL(page.url()).hash).toBe("");                                          // the ticket leaves the address bar
+  await page.locator("#totpForm input[name=code]").fill("123456");
+  await page.locator("#totpForm button[type=submit]").click();
+  await expect.poll(() => sent).toEqual({ ticket: "TICKET123", code: "123456" });
+  expect(errors.filter((e) => !e.includes("401"))).toEqual([]);
+});
+
+test("Anmeldung über einen Anbieter: einrichten unter Konten, verbinden unter Konto", async ({ page }) => {
+  const errors = await open(page);
+  let saved: Record<string, unknown> = {};
+  const config = { issuer: "", client_id: "", secret_set: false, name: "", create: false, admin_group: "", allowed_group: "",
+    match_name: false, only: false, configured: false, redirect_uri: "https://hoerwerk.example.de/api/auth/sso/callback", linked: 0 };
+  await page.route("**/api/sso", (r) => {
+    if (r.request().method() === "PUT") {
+      saved = r.request().postDataJSON();
+      Object.assign(config, saved, { configured: true, secret_set: true, linked: 1 });
+    }
+    return r.fulfill({ json: config });
+  });
+  await page.goto("/settings/users");
+  await expect(page.locator("#ssoRedirect")).toHaveText("https://hoerwerk.example.de/api/auth/sso/callback");
+  await expect(page.locator("#ssoState")).toHaveText("Nicht eingerichtet");
+  await page.locator("#ssoName").fill("Authelia");
+  await page.locator("#ssoIssuer").fill("https://auth.example.de");
+  await page.locator("#ssoClientId").fill("hoerwerk");
+  await page.locator("#ssoSecret").fill("geheim");
+  await page.locator("#ssoAdminGroup").fill("admins");
+  await page.locator("#ssoCreate").check();
+  await page.locator("#ssoSave").click();
+  await expect.poll(() => saved).toMatchObject({ name: "Authelia", issuer: "https://auth.example.de", client_id: "hoerwerk",
+    client_secret: "geheim", admin_group: "admins", create: true, match_name: false, only: false });
+  await expect(page.locator("#ssoState")).toHaveText("Eingerichtet · 1 Konto verbunden");
+  await expect(page.locator("#ssoSecret")).toHaveValue("");                           // the secret is not shown again
+  await expect(page.locator("#ssoOff")).toBeVisible();
+  // Konto: link once, then the button on the login page is enough
+  let linked = false;
+  await page.route("**/api/auth/me", async (r) => {
+    const json = await (await r.fetch()).json();
+    return r.fulfill({ json: { ...json, sso: { name: "Authelia", linked, made: false } } });
+  });
+  await page.route("**/api/auth/sso/link", (r) => { linked = true; return r.fulfill({ json: { url: "/account?sso=linked" } }); });
+  await page.goto("/account");
+  await page.getByRole("button", { name: "Mit Authelia verbinden" }).click();
+  await expect(page.locator("#toast")).toContainText("Mit Authelia verbunden");
+  await expect(page.locator("#ssoAccountBox")).toContainText("Verbunden – du kannst dich mit Authelia anmelden.");
+  await expect(page).toHaveURL(/\/account$/);                                        // the note leaves the address bar
+  expect(errors).toEqual([]);
+});
+
 test("Zweitfaktor: einrichten, dann Anmeldung nur mit Code", async ({ page, browser }) => {
   const errors = await open(page);
   expect((await page.request.post("/api/users", { headers: OWN, data: { name: "Ole", password: "Blaue-Tasse-73" } })).status()).toBe(200);

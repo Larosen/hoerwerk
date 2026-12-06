@@ -604,6 +604,11 @@ li.suggestion > .s-actions, li.request > .s-actions { grid-column: 1 / -1; align
 .login-form .btn.primary { height: 40px; justify-content: center; }
 .setup-note { margin: 0; font-size: 13.5px; line-height: 1.45; }
 .login-error { margin: 0; color: var(--err); font-size: 13.5px; }
+.login-sso { display: flex; flex-direction: column; gap: 12px; }
+.login-sso .btn.primary { height: 40px; justify-content: center; }
+.login-or { display: flex; align-items: center; gap: 10px; margin: 0; color: var(--faint); font-size: 12.5px; }
+.login-or::before, .login-or::after { content: ""; flex: 1; border-top: 1px solid var(--border); }
+.login-sso .linkish { align-self: center; }
 
 /* Account & users */
 .session-list { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
