@@ -16,6 +16,8 @@ What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`)
 - **Security review (December 2026):** all dependencies checked against the current advisories (none open; Hörwerk
   uses no React/Next.js, so React2Shell does not apply). The CI no longer leaves a GitHub token in its checkouts and
   installs npm packages without running their install scripts, as the image build already did.
+- **Third-party licenses:** `THIRD-PARTY-LICENSES.md` (also in the image under `/licenses`) lists the libraries of
+  this build again – many had moved on since the list was last made.
 
 ## 1.1.0 – 2026-12-06
 

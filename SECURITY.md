@@ -124,7 +124,7 @@ symmetric keys of sufficient length. For Hörwerk this means:
 | Debian | 13 “trixie” (stable) | 13 | current, security updates via weekly rebuild |
 | ffmpeg | 9.0.2 (own minimal build) | 9.0.2 | current, see below |
 | tini | 0.19.0 (Debian) | 0.19.0 | current |
-| Crates (216, e.g. axum 0.8, tokio 1.54, rustls 0.23, ureq 3.5, rusqlite 0.41 with bundled SQLite) | `rust/Cargo.lock` | – | `cargo deny` clean in every CI run |
+| Crates (210, e.g. axum 0.8, tokio 1.54, rustls 0.23, ureq 3.5, rusqlite 0.43 with bundled SQLite) | `rust/Cargo.lock` | – | `cargo deny` clean in every CI run |
 | Node.js (UI build only) | 26 LTS | 26 | current, not part of the final image |
 | TypeScript / Playwright | 7.0.2 / 1.65.0 | same | current (development/CI only) |
 | GitHub Actions | checkout v7, setup-python v7 (tests only), setup-node v7, docker/* v4/v6/v7 | same | current |
