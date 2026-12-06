@@ -3,6 +3,24 @@
 What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`), a GitHub release and an image
 (`ghcr.io/larosen/hoerwerk:1.0.0`); `latest` is always the newest one.
 
+## 1.2.5 – 2026-12-06
+
+- **Podcast seasons are recognised:** Audible lists the seasons of its podcasts ("Wahre Verbrechen. Der
+  Stern-Crime-Podcast: Staffel 4", "Deep Sleep: Staffel 2") as podcasts, and Hörwerk used to skip them, so only
+  library records and other seasons were proposed. They are now candidates when files are recognised or details
+  are filled in (with cover, narrator and title; they have no runtime of their own). The shop search for requests
+  still leaves them out.
+- **The right season or volume first:** "Staffel", "Season" and episode codes like "S03E01" now count as volume
+  numbers, and a candidate without a series position is checked by the number in its own title. "Staffel 4" no
+  longer gets "Staffel 11" to "14" as equal proposals; they are marked as another volume and sorted down, and
+  *Fill in details* leaves them out.
+- **Every word of the title counts:** a candidate must contain the words of the files' title too, in its title,
+  subtitle or series. Audible names every Stenkelfeld album just "Stenkelfeld" (the subtitle tells "Zugabe" from
+  "Die Dritte"), so far each of them fitted the title fully.
+- **Twice the runtime:** when the files are exactly twice as long as the shop's book, the hint says the book is
+  probably in the folder twice instead of only "runtime does not fit".
+- "(Original Podcast)" and "(Audible Original)" are removed from titles before the lookup.
+
 ## 1.2.4 – 2026-12-06
 
 - **Fill in details finds more and proposes less nonsense:**

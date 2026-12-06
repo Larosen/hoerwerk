@@ -462,6 +462,12 @@ pub fn tidy_title(title: &str) -> String {
         );
         t = sub(rx!(r"\s*\(Ein [^()]*(?:Krimi|Thriller|Roman|Fall)[^()]*\)\s*$"), &t, "");
         t = sub(rx!(r"(?i)\s*[\(\[]\s*a-?book\s*[\)\]]\s*$"), &t, "");
+        // "Deep Sleep: Staffel 2 (Original Podcast)": the shop's own title has no such note
+        t = sub(
+            rx!(r"(?i)\s*[\(\[]\s*(?:audible\s+)?original(?:\s+podcast)?\s*[\)\]]\s*$"),
+            &t,
+            "",
+        );
         if t == before {
             break;
         }
@@ -533,7 +539,7 @@ pub fn normalize_product(p: &Value, region: &str) -> Value {
         .take(10)
         .collect();
     let asin = s(p, "asin");
-    json!({
+    let mut out = json!({
         "id": p["asin"], "asin": p["asin"], "title": tidy_title(s(p, "title")),
         "subtitle": opt_str(s(p, "subtitle").trim()), "authors": authors, "translators": translators, "narrators": narrators,
         "series": series["title"].as_str().map_or(Value::Null, |x| json!(tidy_title(x))), "series_asin": series["asin"], "series_position": series_position(&series["sequence"]),
@@ -543,7 +549,12 @@ pub fn normalize_product(p: &Value, region: &str) -> Value {
         "description": html_to_text(&summary), "summary_html": summary, "cover_url": cover, "region": region,
         "url": store_url(asin, region), "is_adult": p["is_adult_product"].as_bool().unwrap_or(false),
         "rating": num(&rating["display_average_rating"]), "ratings": num(&rating["num_ratings"]) as i64, "source": "audible",
-    })
+    });
+    if s(p, "content_delivery_type") == "PodcastParent" {
+        // a season of a podcast: a candidate for files, nothing to request or to buy as one audiobook
+        out["podcast_season"] = json!(true);
+    }
+    out
 }
 
 /// Pages of 50 asked per person: enough for prolific authors and busy narrators, few enough for the daily check.
@@ -628,6 +639,12 @@ impl Client {
 
     /// Released audiobooks only (pre-orders too with `upcoming`) – no podcasts or magazines.
     pub fn products(products: &Value, region: &str, upcoming: bool) -> Vec<Value> {
+        Self::products_of(products, region, upcoming, false)
+    }
+
+    /// The same; with `seasons` the season of a podcast ("Wahre Verbrechen …: Staffel 4", an Audible Original that
+    /// people keep as an audiobook) counts too – it has no runtime of its own, but cover, narrator and title.
+    fn products_of(products: &Value, region: &str, upcoming: bool, seasons: bool) -> Vec<Value> {
         let tm = text::local(now());
         let today = format!("{:04}-{:02}-{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday);
         products
@@ -641,7 +658,11 @@ impl Client {
                     (if r.is_empty() { "0" } else { r }) <= today.as_str()
                 }
             })
-            .filter(|p| !matches!(s(p, "content_delivery_type"), "PodcastParent" | "Periodical"))
+            .filter(|p| match s(p, "content_delivery_type") {
+                "PodcastParent" => seasons,
+                "Periodical" => false,
+                _ => true,
+            })
             .map(|p| normalize_product(p, region))
             .collect()
     }
@@ -655,6 +676,32 @@ impl Client {
         limit: usize,
         upcoming: bool,
     ) -> Result<Vec<Value>> {
+        self.search_with(region, keywords, title, author, limit, upcoming, false)
+    }
+
+    /// The search behind recognising files: podcast seasons are candidates too.
+    pub fn search_for_files(
+        &self,
+        region: &str,
+        keywords: &str,
+        title: &str,
+        author: &str,
+        limit: usize,
+    ) -> Result<Vec<Value>> {
+        self.search_with(region, keywords, title, author, limit, false, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn search_with(
+        &self,
+        region: &str,
+        keywords: &str,
+        title: &str,
+        author: &str,
+        limit: usize,
+        upcoming: bool,
+        seasons: bool,
+    ) -> Result<Vec<Value>> {
         let mut params = vec![
             ("response_groups", RESPONSE_GROUPS.to_string()),
             ("image_sizes", "500,1024".into()),
@@ -667,7 +714,7 @@ impl Client {
             }
         }
         let data = self.cached(&format!("{}/1.0/catalog/products?{}", api_host(region), form(&params)))?;
-        Ok(Self::products(&data["products"], region, upcoming))
+        Ok(Self::products_of(&data["products"], region, upcoming, seasons))
     }
 
     /// The released audiobooks of one author or narrator, newest first – one entry per work (unabridged and the
@@ -1065,7 +1112,15 @@ pub fn score(book: &Value, hints: &Value) -> Value {
         ratio(title, s(hints, "title"))
     };
     let extra = tokens(title).difference(&qtok).count() as f64;
-    let t_score = (t_cov - 0.08 * (extra - 1.0).max(0.0)).max(t_ratio);
+    let mut t_score = (t_cov - 0.08 * (extra - 1.0).max(0.0)).max(t_ratio);
+    // the other way round: words of the files' title the candidate lacks everywhere ("Stenkelfeld – Zugabe" is not
+    // "Stenkelfeld: Die Dritte", "… Staffel 4" not "…: Staffel 11") – the plain shop title alone must not fit fully
+    let want = tokens(s(hints, "title"));
+    if want.len() >= 2 {
+        let have = tokens(&variants.join(" "));
+        let found = want.intersection(&have).count() as f64 / want.len() as f64;
+        t_score = t_score.min(found + 0.3);
+    }
     let authors = strs(&book["authors"]);
     let a_score = if !s(hints, "author").is_empty() {
         let ha = s(hints, "author");
@@ -1334,7 +1389,7 @@ pub fn lookup(client: &Client, hints: &Value, region: &str, limit: usize) -> Res
     let (title, author) = (s(hints, "title"), s(hints, "author"));
     if !title.is_empty() && !author.is_empty() {
         add(
-            client.search(region, "", title, author, limit, false)?,
+            client.search_for_files(region, "", title, author, limit)?,
             &mut order,
             &mut results,
         );
@@ -1350,7 +1405,7 @@ pub fn lookup(client: &Client, hints: &Value, region: &str, limit: usize) -> Res
     };
     if !query.is_empty() && results.len() < 3 {
         add(
-            client.search(region, &query, "", "", limit, false)?,
+            client.search_for_files(region, &query, "", "", limit)?,
             &mut order,
             &mut results,
         );
@@ -1358,7 +1413,7 @@ pub fn lookup(client: &Client, hints: &Value, region: &str, limit: usize) -> Res
     if results.is_empty() {
         for q in content_queries(&query, author, 8) {
             add(
-                client.search(region, &q, "", "", limit, false)?,
+                client.search_for_files(region, &q, "", "", limit)?,
                 &mut order,
                 &mut results,
             );
@@ -1371,7 +1426,7 @@ pub fn lookup(client: &Client, hints: &Value, region: &str, limit: usize) -> Res
     if results.is_empty() && !s(&hints, "alt_query").is_empty() {
         let alt = s(&hints, "alt_query").to_string();
         add(
-            client.search(region, &alt, "", "", limit, false)?,
+            client.search_for_files(region, &alt, "", "", limit)?,
             &mut order,
             &mut results,
         );
@@ -2296,6 +2351,14 @@ mod tests {
         assert_eq!(super::tidy_title("Reihe [German Edition] 1"), "Reihe");
         assert_eq!(super::tidy_title("Yoko (German Edition)"), "Yoko");
         assert_eq!(super::tidy_title("Engel Aus Eis (Abook)"), "Engel Aus Eis");
+        assert_eq!(
+            super::tidy_title("Deep Sleep: Staffel 2 (Original Podcast)"),
+            "Deep Sleep: Staffel 2"
+        );
+        assert_eq!(
+            super::tidy_title("Kleine Schritte (Audible Original Podcast)"),
+            "Kleine Schritte"
+        );
         assert_eq!(super::tidy_title("Der Insasse (Deutsche Ausgabe)"), "Der Insasse");
         assert_eq!(
             super::tidy_title("Harry Potter and the Sorcerer's Stone (Full-Cast Edition)"),
@@ -2495,6 +2558,32 @@ mod tests {
         assert_eq!(books[0]["narrators"], json!(["David Elevenlabs"]));
         assert_eq!(marc_name("Gerda Strehlow, Gerda"), "Gerda Strehlow");
         assert_eq!(marc_name("Strehlow, Gerda"), "Gerda Strehlow");
+    }
+
+    #[test]
+    fn a_podcast_season_is_a_candidate_for_files_only() {
+        let raw = json!([{"asin": "B09VTJGSC9", "title": "Wahre Verbrechen. Der Stern-Crime-Podcast: Staffel 4",
+                          "content_delivery_type": "PodcastParent", "release_date": "2021-02-23",
+                          "authors": [{"name": "Wahre Verbrechen. Der Stern-Crime-Podcast"}],
+                          "narrators": [{"name": "Christian Redl"}]}]);
+        assert!(Client::products(&raw, "de", false).is_empty()); // not in the shop search
+        let found = Client::products_of(&raw, "de", false, true);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0]["podcast_season"], json!(true));
+        assert_eq!(found[0]["narrators"], json!(["Christian Redl"]));
+    }
+
+    #[test]
+    fn the_files_title_words_must_be_in_the_candidate_too() {
+        // Audible calls every Stenkelfeld album "Stenkelfeld"; the subtitle tells them apart
+        let hints = json!({"title": "Stenkelfeld Zugabe", "author": "Harald Wehmeier", "query": "Stenkelfeld Zugabe Harald Wehmeier"});
+        let book = |sub: &str| json!({"title": "Stenkelfeld", "subtitle": sub, "authors": ["Harald Wehmeier", "Detlev Gröning"]});
+        let right = score(&book("Zugabe"), &hints)["title"].as_f64().unwrap();
+        let other = score(&book("Die Dritte"), &hints)["title"].as_f64().unwrap();
+        assert!(right >= 0.95, "{right}");
+        assert!(other <= 0.8, "{other}");
+        let folge = json!({"title": "Das Beste aus Stenkelfeld - Folge 1", "author": "Stenkelfeld", "query": ""});
+        assert!(score(&book("Rauhe Zeiten"), &folge)["title"].as_f64().unwrap() <= 0.6);
     }
 
     #[test]

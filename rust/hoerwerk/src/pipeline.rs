@@ -2983,7 +2983,11 @@ impl Pipeline {
                 c
             })
             .collect();
-        let named = |c: &Value| releases::volumes(c).is_some_and(|v| releases::release_volumes(&name, c).contains(&v));
+        let named = |c: &Value| {
+            releases::volumes(c)
+                .or_else(|| releases::title_volume(c))
+                .is_some_and(|v| releases::release_volumes(&name, c).contains(&v))
+        };
         out.sort_by_key(|b| (!b["mismatch"].is_null(), !named(b)));
         out
     }

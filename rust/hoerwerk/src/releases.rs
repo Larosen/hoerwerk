@@ -457,16 +457,33 @@ pub fn volumes(book: &Value) -> Option<i64> {
     f.is_finite().then_some(f.trunc() as i64)
 }
 
+/// The number a book's own title gives when the shop names no series position: "…: Staffel 11", "Folge 3".
+pub fn title_volume(book: &Value) -> Option<i64> {
+    let text = format!("{} {}", s(book, "title"), s(book, "subtitle"));
+    rx::search(
+        rx!(r"(?i)\b(?:staffel|season|band|teil|folge|volume|vol\.?)\s*0*(\d{1,3})(?![\da-z])"),
+        &text,
+    )
+    .and_then(|c| c.get(1).and_then(|m| m.as_str().parse().ok()))
+    .filter(|n| *n > 0)
+}
+
 /// Volume numbers a release name states – after a volume word, or right after the series name.
 pub fn release_volumes(name: &str, book: &Value) -> BTreeSet<i64> {
     let text = sub(rx!(r"[-_.+]"), name, " ");
     let mut found: BTreeSet<i64> = findall(
-        rx!(r"(?i)(?:\b(?:band|bd|teil|folge|buch|book|vol|volume|nr|saga|reihe|serie|series|episode|ep)\b\.?|#)\s*0*(\d{1,3})(?![\da-z])"),
+        rx!(r"(?i)(?:\b(?:band|bd|teil|folge|buch|book|vol|volume|nr|saga|reihe|serie|series|episode|ep|staffel|season)\b\.?|#)\s*0*(\d{1,3})(?![\da-z])"),
         &text,
     )
     .iter()
     .filter_map(|n| n.parse().ok())
     .collect();
+    // "S03E01 Der Killer von St. Pauli": the season of an episode
+    found.extend(
+        findall(rx!(r"(?i)\bs0*(\d{1,2})\s*e\d{1,3}\b"), &text)
+            .iter()
+            .filter_map(|n| n.parse::<i64>().ok()),
+    );
     let mut anchors: BTreeSet<String> = BTreeSet::new();
     for w in match_words(&series_core(s(book, "series")))
         .into_iter()
@@ -731,7 +748,7 @@ pub fn runtime_deviation(book: &Value, duration: f64) -> Option<f64> {
 pub fn mismatch(name: &str, book: &Value, duration: f64) -> Option<String> {
     if packs::pack_info(name).is_none() {
         let stated = release_volumes(name, book);
-        if let Some(v) = volumes(book)
+        if let Some(v) = volumes(book).or_else(|| title_volume(book))
             && !stated.is_empty()
             && !stated.contains(&v)
         {
@@ -758,6 +775,17 @@ pub fn mismatch(name: &str, book: &Value, duration: f64) -> Option<String> {
 
 /// The files are clearly longer or shorter than the shop's book: another book or edition.
 pub fn runtime_conflict(book: &Value, duration: f64) -> Option<String> {
+    let want = runtime_min(book) as f64 * 60.0;
+    if want > 0.0 && (duration / want - 2.0).abs() <= 0.03 {
+        // exactly twice as long: most likely the same book twice in the folder (an M4B beside its MP3s, a copy)
+        return Some(t(
+            "Laufzeit doppelt so lang ({have} statt {want} min) – liegt das Buch zweimal im Ordner?",
+            &[
+                ("have", &py_round(duration / 60.0).to_string()),
+                ("want", &runtime_min(book).to_string()),
+            ],
+        ));
+    }
     if runtime_deviation(book, duration).is_some_and(|d| d > RUNTIME_OTHER) {
         return Some(t(
             "Laufzeit passt nicht ({have} statt {want} min)",
@@ -854,6 +882,38 @@ pub fn rank(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn another_season_or_episode_number_is_another_book() {
+        let season = |n: i64| {
+            json!({"title": format!("Wahre Verbrechen. Der Stern-Crime-Podcast: Staffel {n}"), "series": null,
+                   "series_position": null, "authors": ["Wahre Verbrechen. Der Stern-Crime-Podcast"]})
+        };
+        let folder = "Wahre Verbrechen. Der Stern-Crime-Podcast_ Staffel 4 (Original Podcast)";
+        assert_eq!(title_volume(&season(11)), Some(11));
+        assert!(mismatch(folder, &season(11), 0.0).is_some_and(|w| w.contains("4")));
+        assert_eq!(mismatch(folder, &season(4), 0.0), None);
+        // the season of an episode title
+        assert!(release_volumes("S03E01 Der Killer von St. Pauli", &season(3)).contains(&3));
+        assert!(mismatch("S03E01 Der Killer von St. Pauli", &season(5), 0.0).is_some());
+        // no number in the name: nothing to rule out
+        assert_eq!(
+            mismatch(
+                "Wahre Verbrechen_ Der Stern-Crime-Podcast (Original Podcast)",
+                &season(11),
+                0.0
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn twice_the_runtime_is_the_book_twice() {
+        let book = json!({"title": "Das Schweigen des Wassers", "runtime_min": 597});
+        let why = runtime_conflict(&book, 1195.0 * 60.0).unwrap();
+        assert!(why.contains("zweimal"), "{why}");
+        assert!(!runtime_conflict(&book, 900.0 * 60.0).unwrap().contains("zweimal"));
+    }
+
     #[test]
     fn short_titles_doubt_releases_of_other_works() {
         let book = json!({"title": "Odyssee", "authors": ["Homer"], "narrators": ["Manfred Schradi"]});
