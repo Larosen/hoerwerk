@@ -152,6 +152,34 @@ pub fn adopt_tracks(starts: &[f64], file_len: f64, tracks: &[(String, f64)]) -> 
     (names.iter().all(|x| !x.is_empty()) && !looks_generic(&names)).then_some(names)
 }
 
+/// Do the files' track lengths fit a book's chapters one by one? A fingerprint for works whose title says nothing
+/// (a comedy CD under a wrong name, all albums of a series about as long): as many chapters as files, and nearly
+/// every chapter as long as its file – to a second or two; the first and last carry the shop's intro and outro.
+pub fn tracks_fit(files: &[f64], chapters: &serde_json::Value) -> bool {
+    let starts: Vec<f64> = chapters["chapters"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|c| c["start"].as_f64())
+        .collect();
+    let runtime = chapters["runtime_ms"].as_f64().unwrap_or(0.0) / 1000.0;
+    if files.len() < 4 || starts.len() != files.len() || runtime <= 0.0 {
+        return false;
+    }
+    let intro = chapters["intro_ms"].as_f64().unwrap_or(0.0) / 1000.0;
+    let outro = chapters["outro_ms"].as_f64().unwrap_or(0.0) / 1000.0;
+    let n = files.len();
+    let fits = (0..n)
+        .filter(|&i| {
+            let end = if i + 1 < n { starts[i + 1] } else { runtime };
+            let len = end - starts[i];
+            let extra = if i == 0 { intro } else { 0.0 } + if i == n - 1 { outro } else { 0.0 };
+            (len - files[i]).abs() <= 2.0 + 0.01 * files[i] + extra
+        })
+        .count();
+    fits * 10 >= n * 9
+}
+
 /// The chapter names of one book, cleaned together. A chapter name keeps only what tells this chapter from
 /// the others; the order of the chapters is never touched (it comes from the files before this).
 ///
@@ -859,6 +887,41 @@ mod tests {
         assert_eq!(adopt_tracks(&[0.0, 700.0, 1500.0, 2000.0], 2700.0, &tracks), None); // starts do not fit
         assert_eq!(adopt_tracks(&starts, 3600.0, &tracks), None); // another length
         assert_eq!(adopt_tracks(&starts[..3], 2700.0, &tracks), None); // another number of chapters
+    }
+
+    #[test]
+    fn track_lengths_are_a_fingerprint_of_the_album() {
+        // "Stenkelfeld" (1995): the CD's 23 tracks and Audible's chapters of B00VECKE4U (with intro and outro)
+        let cd = [
+            280.3, 137.8, 202.6, 170.9, 195.8, 138.2, 175.2, 163.0, 219.3, 212.7, 163.3, 177.4, 191.3, 123.1, 155.3,
+            226.8, 184.1, 126.8, 198.9, 220.3, 158.3, 182.3, 178.2,
+        ];
+        let audible = [
+            284.6, 137.9, 202.7, 171.0, 195.8, 138.3, 175.2, 163.1, 219.3, 212.7, 163.3, 177.5, 191.4, 123.2, 155.4,
+            226.9, 184.2, 126.9, 199.0, 220.4, 158.4, 182.4, 181.0,
+        ];
+        let chapters = |lens: &[f64]| {
+            let mut at = 0.0;
+            let starts: Vec<serde_json::Value> = lens
+                .iter()
+                .map(|l| {
+                    let c = serde_json::json!({"start": at, "title": "Kapitel"});
+                    at += l;
+                    c
+                })
+                .collect();
+            serde_json::json!({"chapters": starts, "runtime_ms": at * 1000.0, "intro_ms": 4180, "outro_ms": 2694})
+        };
+        assert!(tracks_fit(&cd, &chapters(&audible)));
+        // another album of the series, about as long overall: the tracks tell them apart
+        let mut other = audible;
+        other.swap(1, 5);
+        other.swap(8, 14);
+        other.swap(3, 19);
+        assert!(!tracks_fit(&cd, &chapters(&other)));
+        // a track more or less is another album; too few tracks say nothing
+        assert!(!tracks_fit(&cd[..22], &chapters(&audible)));
+        assert!(!tracks_fit(&cd[..3], &chapters(&audible[..3])));
     }
 
     #[test]

@@ -2072,5 +2072,6 @@
  "Nur diese {n} Dateien aus „{title}“ entfernen:": "Remove only these {n} files from “{title}”:",
  "Nur diese {n} Dateien entfernen:": "Remove only these {n} files:",
  "Von zwei Fassungen bleibt die vollständigere: M4B, mit Audible-Verknüpfung, mit Cover, in besserem Zustand, die neuere. Doppelte Dateien und Reste von Programmen (.tmp, .part, accessTest) können aus dem Ordner – das Hörbuch bleibt.": "Of two copies the more complete one stays: M4B, linked to Audible, with a cover, in better condition, the newer one. Duplicate files and leftovers of programs (.tmp, .part, accessTest) can leave the folder – the audiobook stays.",
- "Auf der Seite wurde kein Hörbuch gefunden": "No audiobook was found on the page"
+ "Auf der Seite wurde kein Hörbuch gefunden": "No audiobook was found on the page",
+ "Die {n} Tracks passen Sekunde für Sekunde zu „{title}“": "All {n} tracks fit “{title}” to the second"
 }
