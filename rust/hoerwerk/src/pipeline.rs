@@ -196,6 +196,10 @@ pub struct Job {
     pub auto_sure: bool,
     #[serde(default)]
     pub filing: Option<Value>,
+    /// the files are far off the length of the book they clearly are (twice as long, a broken file, files
+    /// missing): shown above the choices, and nothing is taken without a look
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alert: Option<String>,
 }
 
 fn new_id() -> String {
@@ -263,6 +267,7 @@ impl Job {
             review_first: false,
             auto_sure: false,
             filing: None,
+            alert: None,
         }
     }
 
@@ -905,6 +910,33 @@ fn strip_match(book: &Value) -> Value {
         }
     }
     b
+}
+
+/// What was left out because it is the book a second time: one line per file, or one for a whole second set.
+fn skip_notes(dups: &[(String, String)]) -> Vec<String> {
+    let mut origs: Vec<&String> = dups.iter().map(|(_, o)| o).collect();
+    origs.dedup();
+    origs
+        .into_iter()
+        .flat_map(|o| {
+            let mine: Vec<&String> = dups.iter().filter(|(_, x)| x == o).map(|(c, _)| c).collect();
+            if mine.len() > 2 {
+                vec![t(
+                    "Das Buch liegt zweimal im Ordner: {n} Dateien übersprungen (dasselbe wie {orig})",
+                    &[("n", &mine.len().to_string()), ("orig", o)],
+                )]
+            } else {
+                mine.into_iter()
+                    .map(|c| {
+                        t(
+                            "Doppelte Datei übersprungen: {copy} (gleich wie {orig})",
+                            &[("copy", c), ("orig", o)],
+                        )
+                    })
+                    .collect()
+            }
+        })
+        .collect()
 }
 
 /// One episode's tags ("S03E01 Der Killer von St. Pauli") on a folder that holds the whole season ("… Staffel 3"):
@@ -2024,9 +2056,13 @@ impl Pipeline {
         let slot = self.need(id)?;
         let queued = {
             let mut j = slot.lock();
-            if !matches!(j.status.as_str(), "failed" | "cancelled") {
+            // also a book waiting for a look that is not converted yet: its folder read again (after removing a
+            // copy or a broken file)
+            let unread = j.status == "review" && j.m4b.is_none() && j.duplicate.is_none();
+            if !matches!(j.status.as_str(), "failed" | "cancelled") && !unread {
                 return Ok(j.to_dict(false));
             }
+            j.alert = None;
             let failed = j.dest.clone().filter(|d| j.origin == "inbox" && Path::new(d).exists());
             if let Some(failed) = failed {
                 let back = self.inbox.join(&j.rel);
@@ -2591,12 +2627,10 @@ impl Pipeline {
         }
         // the same recording twice in the folder (a copy beside the original): taken once – merged, the book
         // would play twice (and be twice as long as any shop's edition)
-        for (copy, orig) in media::copies(&folder, &files) {
-            files.retain(|f| *f != copy);
-            slot.lock().info(&t(
-                "Doppelte Datei übersprungen: {copy} (gleich wie {orig})",
-                &[("copy", &copy), ("orig", &orig)],
-            ));
+        let dups = media::duplicates(&folder, &files);
+        files.retain(|f| !dups.iter().any(|(c, _)| c == f));
+        for n in skip_notes(&dups) {
+            slot.lock().info(&n);
         }
         let suspicious = suspicious_files(&source);
         let infos: Vec<Value> = files.iter().map(|f| probe_cached(&folder.join(f))).collect();
@@ -2774,15 +2808,9 @@ impl Pipeline {
         if !source.is_dir() || files.is_empty() {
             return;
         }
-        let copies = media::copies(&source, &files);
-        let mut j_notes = Vec::new();
-        for (copy, orig) in &copies {
-            files.retain(|f| f != copy);
-            j_notes.push(t(
-                "Doppelte Datei übersprungen: {copy} (gleich wie {orig})",
-                &[("copy", copy), ("orig", orig)],
-            ));
-        }
+        let copies = media::duplicates(&source, &files);
+        files.retain(|f| !copies.iter().any(|(c, _)| c == f));
+        let j_notes = skip_notes(&copies);
         let first = probe_cached(&source.join(&files[0]));
         let season = season_hint(s(&first["tags"], "album").trim(), &folder_name);
         let duration = (!copies.is_empty()).then(|| {
@@ -3027,10 +3055,15 @@ impl Pipeline {
         // what hardly fits at all is no choice: other books at a few percent, music albums that do not fit
         ranked.retain(|c| !junk_candidate(c));
         audible::share_covers(&mut ranked);
+        let alert = releases::length_alarm(&ranked, duration);
         {
             let mut j = slot.lock();
             j.candidates = ranked.iter().take(12).cloned().collect();
             j.region = Some(region.clone());
+            j.alert = alert.clone();
+            if let Some(a) = &alert {
+                j.say(a, None, "warn");
+            }
         }
         let mut best = if mode == "auto" {
             audible::auto_match(&ranked, threshold)
@@ -3078,6 +3111,9 @@ impl Pipeline {
             if mode == "auto" {
                 best = Some(b);
             }
+        }
+        if alert.is_some() {
+            best = None; // the folder is off: a person looks first
         }
         if let Some(why) = &order
             && best.is_some()

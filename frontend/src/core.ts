@@ -107,6 +107,8 @@ interface AudiobookJob {
   message: string; progress: number; files: string[]; duration: number; hints: Hints; candidates: Book[];
   match: Book | null; region: string | null; dest: string | null; error: string | null;
   converted_info: { bitrate?: string; chapters?: number; copied?: boolean }; duplicate: Duplicate | null;
+  /** the files are far off the length of the book they clearly are (twice as long, a broken file, files missing) */
+  alert?: string | null;
   log?: string[]; cover?: string | null;
 }
 interface QueueStat { workers: number; running: number; waiting: number }

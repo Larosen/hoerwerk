@@ -815,6 +815,55 @@ pub fn runtime_conflict(book: &Value, duration: f64) -> Option<String> {
     None
 }
 
+/// The files are not as long as the book they clearly are – the folder is off, not the match: (the alarm, or None).
+/// Clearly: title (and author) fit closely. None when any candidate fits the files' length.
+pub fn length_alarm(ranked: &[Value], duration: f64) -> Option<String> {
+    if duration <= 0.0 {
+        return None;
+    }
+    let fit = |c: &Value, k: &str| c["match"][k].as_f64().unwrap_or(0.0);
+    let known = |c: &&Value| runtime_min(c) > 0;
+    if ranked
+        .iter()
+        .take(10)
+        .filter(known)
+        .any(|c| fit(c, "title") >= 0.6 && runtime_deviation(c, duration).is_some_and(|d| d <= 0.15))
+    {
+        return None;
+    }
+    let work = ranked
+        .iter()
+        .take(10)
+        .filter(known)
+        .find(|c| fit(c, "title") >= 0.95 || (fit(c, "title") >= 0.85 && fit(c, "author") >= 0.6))?;
+    let want = runtime_min(work);
+    let ratio = duration / (want as f64 * 60.0);
+    let args = [
+        ("title", s(work, "title").to_string()),
+        ("have", py_round(duration / 60.0).to_string()),
+        ("want", want.to_string()),
+    ];
+    let args: Vec<(&str, &str)> = args.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    if (ratio - 2.0).abs() <= 0.04 {
+        Some(t(
+            "Die Dateien sind doppelt so lang wie „{title}“ ({have} statt {want} min) – das Buch liegt vermutlich zweimal im Ordner, oder eine Datei ist kaputt",
+            &args,
+        ))
+    } else if ratio >= 1.4 {
+        Some(t(
+            "Die Dateien sind viel länger als „{title}“ ({have} statt {want} min) – ist eine Datei kaputt (eine falsche Länge im Kopf) oder liegt etwas anderes mit im Ordner?",
+            &args,
+        ))
+    } else if ratio <= 0.6 {
+        Some(t(
+            "Die Dateien sind viel kürzer als „{title}“ ({have} statt {want} min) – fehlen Dateien, oder ist der Download unvollständig?",
+            &args,
+        ))
+    } else {
+        None
+    }
+}
+
 fn runtime_min(book: &Value) -> i64 {
     book["runtime_min"]
         .as_f64()
@@ -942,6 +991,43 @@ mod tests {
         let why = runtime_conflict(&book, 1195.0 * 60.0).unwrap();
         assert!(why.contains("zweimal"), "{why}");
         assert!(!runtime_conflict(&book, 900.0 * 60.0).unwrap().contains("zweimal"));
+    }
+
+    #[test]
+    fn files_far_off_the_book_they_clearly_are_raise_an_alarm() {
+        let c = |title: &str, rt: i64, ft: f64, fa: f64| json!({"title": title, "runtime_min": rt, "match": {"title": ft, "author": fa}});
+        let wasser = c("Das Schweigen des Wassers", 597, 1.0, 1.0);
+        let other = c("Der Weg des Wassers", 1448, 0.5, 0.0);
+        let library =
+            json!({"title": "Das Schweigen des Wassers", "runtime_min": 0, "match": {"title": 1.0, "author": 1.0}});
+        // the files twice as long as the book (a library record without runtime says nothing)
+        let a = length_alarm(&[library.clone(), wasser.clone(), other.clone()], 1195.0 * 60.0).unwrap();
+        assert!(a.contains("doppelt so lang") && a.contains("1195 statt 597"), "{a}");
+        // a broken file: far longer (71 h for a book of 38 h 51)
+        let clark = c("Frühling der Revolution", 2331, 0.96, 0.9);
+        assert!(
+            length_alarm(std::slice::from_ref(&clark), 71.4 * 3600.0)
+                .unwrap()
+                .contains("viel länger")
+        );
+        // missing files
+        assert!(
+            length_alarm(std::slice::from_ref(&clark), 15.0 * 3600.0)
+                .unwrap()
+                .contains("viel kürzer")
+        );
+        // the length fits the book, or another edition of it: no alarm
+        assert!(length_alarm(std::slice::from_ref(&wasser), 600.0 * 60.0).is_none());
+        assert!(
+            length_alarm(
+                &[wasser.clone(), c("Das Schweigen des Wassers (gekürzt)", 1190, 0.8, 1.0)],
+                1195.0 * 60.0
+            )
+            .is_none()
+        );
+        // only weak matches: nothing clear to compare with
+        assert!(length_alarm(&[other], 300.0 * 60.0).is_none());
+        assert!(length_alarm(&[wasser], 0.0).is_none());
     }
 
     #[test]

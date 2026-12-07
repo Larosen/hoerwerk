@@ -747,6 +747,14 @@ function bookCard(j: AudiobookJob): HTMLLIElement {
   if (isTrouble(j)) {
     tools.append(el("button", { class: "btn small", onclick: () => bookAction(j, "retry") }, t("Erneut versuchen")));
   }
+  if (j.alert && j.status === "review") {
+    // the folder is off, not the match: twice as long, a broken file, files missing – look before choosing
+    li.append(el("div", { class: "conflict-box alert-box" },
+      el("p", {}, icon("alert"), " ", j.alert),
+      el("p", { class: "muted small" }, t("Bitte den Ordner prüfen: doppelte oder kaputte Dateien entfernen und neu einlesen – oder trotzdem einen Treffer wählen.")),
+      el("div", { class: "row gap wrap" },
+        el("button", { class: "btn small", onclick: () => bookAction(j, "retry") }, icon("refresh"), t("Dateien neu einlesen")))));
+  }
   if (j.hints?.request_conflict && j.status === "review") {
     // downloaded for a request, but it does not fit: throw it away (deleted, blocked for this book) or keep it
     li.append(el("div", { class: "conflict-box" },
@@ -816,7 +824,7 @@ function bookDetails(j: AudiobookJob): HTMLDivElement {
         box2, coverFor(own, ...jobCoverText(j), "thumb mini"), el("span", {}, t("Eigenes Cover behalten"))));
     }
     if (j.candidates?.length) {
-      box.append(el("ul", { class: "cands" }, j.candidates.map((c, i) => candidate(j, c, i === 0))));
+      box.append(el("ul", { class: "cands" }, j.candidates.map((c, i) => candidate(j, c, i === 0 && !j.alert))));
     } else {
       box.append(el("p", { class: "muted" }, t("Keine Treffer. Anders suchen, einen Link einfügen oder selbst eintragen.")));
     }

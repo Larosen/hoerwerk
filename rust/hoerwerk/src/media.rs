@@ -69,11 +69,11 @@ pub fn leftovers(folder: &Path) -> Vec<String> {
 /// for in a window). Merged, the book would play twice. Returns (the copy, the file it copies); the copy is the one
 /// with the worse name ("(0000)", "Kopie", "(1)") or else the later one.
 pub fn copies(folder: &Path, files: &[String]) -> Vec<(String, String)> {
-    const MIN: u64 = 20 * 1024 * 1024; // whole books and long parts – no short tracks
+    const MIN: u64 = 20 * 1024 * 1024; // whole books and long parts – short tracks only beside a namesake
     let mut sized: Vec<(String, u64)> = files
         .iter()
         .filter_map(|f| std::fs::metadata(folder.join(f)).ok().map(|m| (f.clone(), m.len())))
-        .filter(|(_, n)| *n >= MIN)
+        .filter(|(f, n)| *n >= MIN || files.iter().any(|g| namesakes(f, g)))
         .collect();
     sized.sort_by_key(|(_, n)| *n);
     let mut out: Vec<(String, String)> = Vec::new();
@@ -85,6 +85,11 @@ pub fn copies(folder: &Path, files: &[String]) -> Vec<(String, String)> {
                 break; // sorted by size: the rest is bigger still
             }
             if ext_of(a) != ext_of(b) || out.iter().any(|(c, _)| c == a || c == b) {
+                continue;
+            }
+            // a short track is a copy only of its namesake ("03.mp3" and "03 (1).mp3"): tracks of the same
+            // length are common in a book
+            if (*na < MIN || *nb < MIN) && !namesakes(a, b) {
                 continue;
             }
             let (da, db) = (duration(a), duration(b));
@@ -106,6 +111,129 @@ pub fn copies(folder: &Path, files: &[String]) -> Vec<(String, String)> {
             };
             out.push((copy.clone(), orig.clone()));
         }
+    }
+    out
+}
+
+/// A file's name without what copying adds: "03 (1).mp3", "03 - Kopie.mp3", "03 copy.mp3", "03 (0000).mp3" → "03".
+fn copy_stem(name: &str) -> String {
+    let base = name.rsplit('/').next().unwrap_or(name).to_lowercase();
+    let stem = match base.rfind('.') {
+        Some(i) if i > 0 => base[..i].to_string(),
+        _ => base,
+    };
+    crate::rx::sub(
+        crate::rx!(r"(?:\s*(?:\(\d{1,4}\)|-?\s*kopie(?:\s*\(\d+\))?|-?\s*copy(?:\s*\d+)?))+$"),
+        &stem,
+        "",
+    )
+    .trim()
+    .to_string()
+}
+
+/// Two names of which one is the other with what copying adds, in the same folder.
+fn namesakes(a: &str, b: &str) -> bool {
+    let dir = |n: &str| n.rsplit_once('/').map_or("", |x| x.0).to_string();
+    a != b && dir(a) == dir(b) && ext_of(a) == ext_of(b) && copy_stem(a) == copy_stem(b) && !copy_stem(a).is_empty()
+}
+
+/// The whole book a second time beside the first, file by file another one: an M4B beside its MP3s, the same CD in
+/// two folders. (name, seconds, bytes) of every file → the files of the second copy and what they copy. The two
+/// halves must be equally long to a second per track (folders) or to half a percent in sum (formats).
+pub fn second_set(files: &[(String, f64, u64)]) -> Option<(Vec<String>, String)> {
+    let total: f64 = files.iter().map(|f| f.1).sum();
+    if files.len() < 2 || total < 600.0 {
+        return None;
+    }
+    let describe = |g: &[&(String, f64, u64)]| {
+        if g.len() == 1 {
+            g[0].0.clone()
+        } else {
+            crate::text::t(
+                "{n} Dateien ({what})",
+                &[
+                    ("n", &g.len().to_string()),
+                    (
+                        "what",
+                        &g[0]
+                            .0
+                            .rsplit_once('/')
+                            .map_or_else(|| ext_of(&g[0].0).to_uppercase(), |x| x.0.to_string()),
+                    ),
+                ],
+            )
+        }
+    };
+    let sum = |g: &[&(String, f64, u64)]| g.iter().map(|f| f.1).sum::<f64>();
+    let bytes = |g: &[&(String, f64, u64)]| g.iter().map(|f| f.2).sum::<u64>();
+    // by format: one M4B (or a set of M4A) beside MP3s of the same length
+    let mut exts: Vec<String> = files.iter().map(|f| ext_of(&f.0)).collect();
+    exts.sort();
+    exts.dedup();
+    if exts.len() == 2 {
+        let a: Vec<&(String, f64, u64)> = files.iter().filter(|f| ext_of(&f.0) == exts[0]).collect();
+        let b: Vec<&(String, f64, u64)> = files.iter().filter(|f| ext_of(&f.0) == exts[1]).collect();
+        let (sa, sb) = (sum(&a), sum(&b));
+        if sa.min(sb) >= 300.0 && (sa - sb).abs() <= sa.max(sb) * 0.005 + 2.0 {
+            // the M4B stays (its chapters), else the bigger files (the better sound)
+            let keeps_a = match (
+                matches!(exts[0].as_str(), "m4b" | "m4a"),
+                matches!(exts[1].as_str(), "m4b" | "m4a"),
+            ) {
+                (true, false) => true,
+                (false, true) => false,
+                _ => bytes(&a) >= bytes(&b),
+            };
+            let (keep, drop) = if keeps_a { (a, b) } else { (b, a) };
+            return Some((drop.iter().map(|f| f.0.clone()).collect(), describe(&keep)));
+        }
+    }
+    // by folder: two folders with the same tracks, each as long as its twin
+    let dir = |n: &str| n.split_once('/').map_or(String::new(), |x| x.0.to_string());
+    let mut dirs: Vec<String> = files.iter().map(|f| dir(&f.0)).collect();
+    dirs.sort();
+    dirs.dedup();
+    if dirs.len() == 2 {
+        let a: Vec<&(String, f64, u64)> = files.iter().filter(|f| dir(&f.0) == dirs[0]).collect();
+        let b: Vec<&(String, f64, u64)> = files.iter().filter(|f| dir(&f.0) == dirs[1]).collect();
+        let lengths = |g: &[&(String, f64, u64)]| {
+            let mut l: Vec<f64> = g.iter().map(|f| f.1).collect();
+            l.sort_by(f64::total_cmp);
+            l
+        };
+        let (la, lb) = (lengths(&a), lengths(&b));
+        if a.len() == b.len() && sum(&a) >= 300.0 && la.iter().zip(&lb).all(|(x, y)| (x - y).abs() <= 1.5) {
+            // the copy is the folder with the worse name ("… (1)", "Kopie"), else the later one
+            let worse = |d: &str| copy_stem(d) != d.to_lowercase();
+            let (keep, drop) = if worse(&dirs[0]) && !worse(&dirs[1]) {
+                (b, a)
+            } else {
+                (a, b)
+            };
+            return Some((drop.iter().map(|f| f.0.clone()).collect(), describe(&keep)));
+        }
+    }
+    None
+}
+
+/// Everything in a book's folder that is the book a second time: single copies (`copies`) and a whole second set
+/// (`second_set`). (the file to leave out, what it copies)
+pub fn duplicates(folder: &Path, files: &[String]) -> Vec<(String, String)> {
+    let mut out = copies(folder, files);
+    let rest: Vec<(String, f64, u64)> = files
+        .iter()
+        .filter(|f| !out.iter().any(|(c, _)| c == *f))
+        .map(|f| {
+            let p = folder.join(f);
+            (
+                f.clone(),
+                probe_cached(&p)["duration"].as_f64().unwrap_or(0.0),
+                std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0),
+            )
+        })
+        .collect();
+    if let Some((drop, orig)) = second_set(&rest) {
+        out.extend(drop.into_iter().map(|d| (d, orig.clone())));
     }
     out
 }
@@ -592,6 +720,51 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_second_copy_of_the_whole_book_is_found() {
+        let f = |n: &str, s: f64, b: u64| (n.to_string(), s, b);
+        // an M4B beside its MP3s: the M4B stays
+        let mp3s: Vec<_> = (1..=12)
+            .map(|i| f(&format!("{i:02}.mp3"), 2985.0, 40_000_000))
+            .collect();
+        let mut all = mp3s.clone();
+        all.push(f("Das Schweigen des Wassers.m4b", 35_820.0, 300_000_000));
+        let (drop, orig) = second_set(&all).unwrap();
+        assert_eq!((drop.len(), orig.as_str()), (12, "Das Schweigen des Wassers.m4b"));
+        // the same CD in two folders, the copy has the worse name
+        let cd: Vec<_> = (1..=10)
+            .flat_map(|i| {
+                let s = 300.0 + i as f64 * 7.0;
+                [
+                    f(&format!("CD1/{i:02}.mp3"), s, 5_000_000),
+                    f(&format!("CD1 (1)/{i:02}.mp3"), s + 0.4, 5_000_100),
+                ]
+            })
+            .collect();
+        let (drop, orig) = second_set(&cd).unwrap();
+        assert!(drop.iter().all(|d| d.starts_with("CD1 (1)/")), "{drop:?}");
+        assert_eq!(orig, "10 Dateien (CD1)");
+        // two CDs of a book are no copy: other tracks
+        let two: Vec<_> = (1..=10)
+            .flat_map(|i| {
+                [
+                    f(&format!("CD1/{i:02}.mp3"), 300.0 + i as f64, 1),
+                    f(&format!("CD2/{i:02}.mp3"), 420.0 - i as f64 * 3.0, 1),
+                ]
+            })
+            .collect();
+        assert!(second_set(&two).is_none());
+        // an intro in MP3 beside the book in M4B: other lengths
+        assert!(second_set(&[f("Intro.mp3", 300.0, 1), f("Buch.m4b", 30_000.0, 1)]).is_none());
+        // what copying adds to a name
+        assert!(namesakes("03.mp3", "03 (1).mp3") && namesakes("CD1/03 - Kopie.mp3", "CD1/03.mp3"));
+        assert!(
+            !namesakes("03.mp3", "04.mp3")
+                && !namesakes("CD1/03.mp3", "CD2/03.mp3")
+                && !namesakes("Teil 1.mp3", "Teil.mp3")
+        );
+    }
 
     #[test]
     fn audio_files() {
