@@ -1231,11 +1231,14 @@ class Processing(ContractTest):
     def test_a_stub_without_sound_does_not_stop_the_book(self):
         """A split download can start with a file that has no sound (an empty "Opening Credits"): it is left out."""
         tags = {"artist": "Ella Echo", "album_artist": "Ella Echo", "album": "Das Stummbuch", "genre": "Hörbuch"}
-        deliver(self.server.inbox, "Ella Echo - Das Stummbuch",
-                {"01 - Erstes.mp3": {**tags, "title": "Erstes", "track": "1"}, "02 - Zweites.mp3": {**tags, "title": "Zweites", "track": "2"}})
-        stub = os.path.join(self.server.inbox, "Ella Echo - Das Stummbuch", "00 - Opening Credits.mp3")
-        with open(stub, "wb") as fh:
+        # the whole download is built beside the inbox and moved in at once – the stub must be there when it is read
+        tmp = os.path.join(self.server.dir, ".incoming", "Ella Echo - Das Stummbuch")
+        tone(os.path.join(tmp, "01 - Erstes.mp3"), tags={**tags, "title": "Erstes", "track": "1"})
+        tone(os.path.join(tmp, "02 - Zweites.mp3"), tags={**tags, "title": "Zweites", "track": "2"})
+        with open(os.path.join(tmp, "00 - Opening Credits.mp3"), "wb") as fh:
             fh.write(b"ID3\x03\x00\x00\x00\x00\x00\x00")             # tags only, not one frame of sound
+        os.rename(tmp, os.path.join(self.server.inbox, "Ella Echo - Das Stummbuch"))
+        self.server.scan_now()
         job = self.job("Ella Echo - Das Stummbuch")
         self.assertEqual(job["status"], "done", job)
         probe = json.loads(subprocess.run(["ffprobe", "-v", "error", "-print_format", "json", "-show_chapters", job["dest"]],
