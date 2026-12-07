@@ -907,6 +907,20 @@ fn strip_match(book: &Value) -> Value {
     b
 }
 
+/// One episode's tags ("S03E01 Der Killer von St. Pauli") on a folder that holds the whole season ("… Staffel 3"):
+/// the folder says what the book is – (title, query) from the folder's name.
+fn season_hint(album: &str, folder_name: &str) -> Option<(String, String)> {
+    let spaced = rx::sub(rx!(r"_"), folder_name, " ");
+    if !(rx::is_match(rx!(r"(?i)^\s*s\d{1,2}\s*e\d{1,3}\b"), album)
+        && rx::is_match(rx!(r"(?i)\b(?:staffel|season)\s*\d+"), &spaced))
+    {
+        return None;
+    }
+    let season = audible::tidy_title(&spaced);
+    let query = audible::clean_query(&season);
+    (!query.is_empty()).then(|| (season.trim().to_string(), query))
+}
+
 fn s<'a>(v: &'a Value, k: &str) -> &'a str {
     v[k].as_str().unwrap_or("")
 }
@@ -1424,7 +1438,8 @@ impl Pipeline {
             .providers
             .search(&hints, region, sbool(&app.settings(), "ab_fallback", true))
             .map_err(|e| PipeError::Refused(e.0))?;
-        let cands = self.demote_mismatches(&slot, found);
+        let mut cands = self.demote_mismatches(&slot, found);
+        audible::share_covers(&mut cands);
         {
             let mut j = slot.lock();
             j.candidates = cands.into_iter().take(12).collect();
@@ -1571,6 +1586,7 @@ impl Pipeline {
                     j.candidates.clear();
                     j.auto_sure = true; // asked for all at once: what is sure now is taken, a correction too
                 }
+                p.refresh_prepared(&slot);
                 p.save(&app);
                 p.do_match(&app, &slot);
                 let sure = {
@@ -2641,18 +2657,9 @@ impl Pipeline {
             "isbn": crate::isbn::find_in(&[s(&tags, "isbn"), s(&tags, "barcode"), s(&tags, "upc"), s(&tags, "ean")])
                 .or_else(|| crate::isbn::in_asin(s(&tags, "asin"))),
         });
-        // one episode's tags ("S03E01 Der Killer von St. Pauli") on a folder that holds the whole season
-        // ("… Staffel 3"): the folder says what the book is
-        let spaced = rx::sub(rx!(r"_"), &folder_name, " ");
-        if rx::is_match(rx!(r"(?i)^\s*s\d{1,2}\s*e\d{1,3}\b"), &album)
-            && rx::is_match(rx!(r"(?i)\b(?:staffel|season)\s*\d+"), &spaced)
-        {
-            let season = audible::tidy_title(&spaced);
-            let query = audible::clean_query(&season);
-            if !query.is_empty() {
-                hints["title"] = json!(season.trim());
-                hints["query"] = json!(query);
-            }
+        if let Some((title, query)) = season_hint(&album, &folder_name) {
+            hints["title"] = json!(title);
+            hints["query"] = json!(query);
         }
         let mut notes: Vec<String> = Vec::new();
         if let Some(why) = order_doubt(&files, &infos) {
@@ -2756,6 +2763,49 @@ impl Pipeline {
         Ok(())
     }
 
+    /// What `prepare` learned to do better since a job was read, applied again before it is recognised anew ("Alle
+    /// neu erkennen"): a copy beside the original no longer counts (nor doubles the runtime), one episode's tags on a
+    /// season folder no longer steer the search. What a person set (a cover choice, a search) stays.
+    fn refresh_prepared(&self, slot: &JobRef) {
+        let (source, mut files, folder_name) = {
+            let j = slot.lock();
+            (PathBuf::from(&j.source), j.files.clone(), j.hint("folder"))
+        };
+        if !source.is_dir() || files.is_empty() {
+            return;
+        }
+        let copies = media::copies(&source, &files);
+        let mut j_notes = Vec::new();
+        for (copy, orig) in &copies {
+            files.retain(|f| f != copy);
+            j_notes.push(t(
+                "Doppelte Datei übersprungen: {copy} (gleich wie {orig})",
+                &[("copy", copy), ("orig", orig)],
+            ));
+        }
+        let first = probe_cached(&source.join(&files[0]));
+        let season = season_hint(s(&first["tags"], "album").trim(), &folder_name);
+        let duration = (!copies.is_empty()).then(|| {
+            files
+                .iter()
+                .map(|f| probe_cached(&source.join(f))["duration"].as_f64().unwrap_or(0.0))
+                .sum::<f64>()
+        });
+        let mut j = slot.lock();
+        if let Some(d) = duration {
+            j.files = files;
+            j.duration = d;
+            j.hints["duration"] = json!(d);
+        }
+        if let Some((title, query)) = season {
+            j.hints["title"] = json!(title);
+            j.hints["query"] = json!(query);
+        }
+        for n in j_notes {
+            j.info(&n);
+        }
+    }
+
     fn do_match(&self, app: &Arc<App>, slot: &JobRef) {
         let s_ = app.settings();
         let mode = sval(&s_, "ab_match", "auto");
@@ -2857,6 +2907,7 @@ impl Pipeline {
         }
         // what hardly fits at all is no choice: other books at a few percent, music albums that do not fit
         ranked.retain(|c| !junk_candidate(c));
+        audible::share_covers(&mut ranked);
         {
             let mut j = slot.lock();
             j.candidates = ranked.iter().take(12).cloned().collect();
@@ -2932,10 +2983,9 @@ impl Pipeline {
                 ));
             }
             self.link_request(app, slot, &b);
-        } else if ranked
-            .first()
-            .is_some_and(|r| !audible::AUTO_SOURCES.contains(&s(r, "source")) && s(r, "source") != "dnb")
-        {
+        } else if ranked.first().is_some_and(|r| {
+            !audible::AUTO_SOURCES.contains(&s(r, "source")) && !matches!(s(r, "source"), "dnb" | "penguin")
+        }) {
             slot.say(&t(
                 "Nur Treffer außerhalb von Audible – bitte prüfen (ohne Laufzeit und Sprecher)",
                 &[],
@@ -4573,6 +4623,20 @@ fn book_event(app: &Arc<App>, slot: &JobRef) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_season_folder_with_one_episodes_tags_is_the_season() {
+        let (title, query) = season_hint(
+            "S03E01 Der Killer von St. Pauli",
+            "Wahre_Verbrechen_Der_Stern-Crime-Podcast_Staffel_3",
+        )
+        .unwrap();
+        assert_eq!(title, "Wahre Verbrechen Der Stern-Crime-Podcast Staffel 3");
+        assert_eq!(query, "Wahre Verbrechen Der Stern Crime Podcast Staffel 3");
+        // the tags name the book itself, or the folder is no season: the tags stay in charge
+        assert!(season_hint("Der Killer von St. Pauli", "Wahre Verbrechen Staffel 3").is_none());
+        assert!(season_hint("S03E01 Der Killer", "Wahre Verbrechen (Original Podcast)").is_none());
+    }
 
     #[test]
     fn hardly_fitting_candidates_are_no_choice() {

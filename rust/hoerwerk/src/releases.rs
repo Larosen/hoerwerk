@@ -470,7 +470,24 @@ pub fn title_volume(book: &Value) -> Option<i64> {
 
 /// Volume numbers a release name states – after a volume word, or right after the series name.
 pub fn release_volumes(name: &str, book: &Value) -> BTreeSet<i64> {
-    let text = sub(rx!(r"[-_.+]"), name, " ");
+    // numbers that count something are no volume: "in über 200 Originalaufnahmen", "mehr als 50 Geschichten",
+    // and a span of years is a period ("1900-1945")
+    let name = sub(rx!(r"\b(?:1[5-9]|20)\d\d\s*[-–/]\s*(?:1[5-9]|20)\d\d\b"), name, " ");
+    let name = sub(
+        rx!(
+            r"(?i)\b(?:über|ueber|mehr\s+als|rund|ca\.?|circa|etwa|fast|knapp|insgesamt|bis\s+zu|alle|sämtliche)\s+\d+"
+        ),
+        &name,
+        " ",
+    );
+    let name = sub(
+        rx!(
+            r"(?i)\b\d+\s+(?:original)?(?:aufnahmen|geschichten|erzählungen|seiten|jahre|jahren|minuten|stunden|lieder|songs|gedichte|märchen|tracks|stimmen|briefe|reden|interviews|dokumente|beiträge|sketche|gags|witze|fälle|rezepte|tipps)\b"
+        ),
+        &name,
+        " ",
+    );
+    let text = sub(rx!(r"[-_.+]"), &name, " ");
     let mut found: BTreeSet<i64> = findall(
         rx!(r"(?i)(?:\b(?:band|bd|teil|folge|buch|book|vol|volume|nr|saga|reihe|serie|series|episode|ep|staffel|season)\b\.?|#)\s*0*(\d{1,3})(?![\da-z])"),
         &text,
@@ -882,6 +899,19 @@ pub fn rank(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn numbers_that_count_something_are_no_volume() {
+        let part = |title: &str| json!({"title": title, "series": null, "series_position": null, "authors": ["Hans Sarkowicz"]});
+        let folder = "Jahrhundertstimmen 1900-1945 - Deutsche Geschichte in über 200 Originalaufnahmen";
+        let first = part("Jahrhundertstimmen [Teil 1].: 1900-1945 : deutsche Geschichte in über 200 Originalaufnahmen");
+        assert!(release_volumes(folder, &first).is_empty());
+        assert_eq!(mismatch(folder, &first, 0.0), None);
+        assert!(release_volumes("Das große Buch – mehr als 50 Geschichten", &part("Das große Buch")).is_empty());
+        assert!(release_volumes("Gedichte 1945-2000", &part("Gedichte")).is_empty());
+        // a real volume still counts
+        assert!(release_volumes("Jahrhundertstimmen Teil 2", &first).contains(&2));
+    }
+
     #[test]
     fn another_season_or_episode_number_is_another_book() {
         let season = |n: i64| {

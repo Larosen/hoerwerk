@@ -3,6 +3,17 @@
 What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`), a GitHub release and an image
 (`ghcr.io/larosen/hoerwerk:1.0.0`); `latest` is always the newest one.
 
+## Unreleased
+
+### Added
+- **penguin.de as a source:** the shop of Penguin Random House (der Hörverlag, Random House Audio …) is asked when Audible has nothing convincing, and for an ISBN. Its matches bring the publisher's own cover (600 px), series and volume, narrators, ISBN and runtime – so, like a CD from the German National Library, they are taken by themselves when title, author and runtime fit very closely. A penguin.de link can also be pasted into the search or the manual entry.
+- **Covers shared within a work:** a match without a cover (often the German National Library, whose cover service only knows the book trade's ISBNs) borrows the cover of the same work from another source – same title words, same author, same volume. A different volume never lends its cover.
+
+### Fixed
+- German National Library: a digital copy of a CD ("Digitale Übertragung", no ISBN of its own, so no cover) now gets the ISBN and cover of the CD it was made from; when both are found they are one candidate. Runtimes written in lower case ("circa 1440 min") are read too.
+- Numbers that count something are no longer taken for a volume: "Jahrhundertstimmen 1900-1945 – Deutsche Geschichte in über 200 Originalaufnahmen" is not "Band 200" (also "100 Geschichten", "rund 50 Gedichte", year spans like "1900-1945").
+- "Alle neu erkennen" now also applies what reading a download does today to books that were read before: a copy of a file beside the original no longer doubles the runtime, and a season folder with one episode's tags is looked up as the season.
+
 ## 1.3.1 – 2026-12-07
 
 ### Fixed

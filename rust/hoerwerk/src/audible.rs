@@ -1228,6 +1228,59 @@ pub fn best_match(ranked: &[Value], threshold: f64) -> Option<Value> {
     Some(top.clone())
 }
 
+/// Candidates without a picture (the National Library has none, a music shop's entry may lack one) borrow the
+/// cover of another candidate that is the same work: the same title words and an author in common – the
+/// edition can differ (CD and download), the artwork is the same.
+pub fn share_covers(cands: &mut [Value]) {
+    let has = |c: &Value| c["cover_url"].as_str().is_some_and(|u| !u.is_empty());
+    let key = |c: &Value| -> (BTreeSet<String>, BTreeSet<String>) {
+        let words: BTreeSet<String> = crate::words::title_words(s(c, "title")).into_iter().collect();
+        let names: Vec<String> = c["authors"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+            .unwrap_or_default();
+        (words, crate::words::surnames(&names))
+    };
+    // (title words, surnames, volume, cover)
+    type Donor = (BTreeSet<String>, BTreeSet<String>, Option<i64>, String);
+    let donors: Vec<Donor> = cands
+        .iter()
+        .filter(|c| has(c))
+        .map(|c| {
+            let (w, a) = key(c);
+            (w, a, crate::releases::title_volume(c), s(c, "cover_url").to_string())
+        })
+        .collect();
+    for c in cands.iter_mut().filter(|c| !has(c)) {
+        let (words, authors) = key(c);
+        if words.is_empty() || authors.is_empty() {
+            continue;
+        }
+        let vol = crate::releases::title_volume(c);
+        let same: Vec<&Donor> = donors
+            .iter()
+            .filter(|(w, a, v, _)| {
+                let (small, big) = if w.len() <= words.len() {
+                    (w, &words)
+                } else {
+                    (&words, w)
+                };
+                // most words in common – or the same named part ("Teil 2", "Staffel 3") with a shorter title
+                small.is_subset(big)
+                    && (small.len() * 2 >= big.len() || (vol.is_some() && small.len() >= 2))
+                    && !a.is_disjoint(&authors)
+                    && (vol.is_none() || *v == vol)
+            })
+            .collect();
+        // without a volume of its own: only when all those works are the same volume (not "Teil 1" or "Teil 2")
+        let one_volume = same.windows(2).all(|p| p[0].2 == p[1].2);
+        if let Some((_, _, _, url)) = same.first().filter(|_| one_volume) {
+            c["cover_url"] = json!(url);
+            c["cover_borrowed"] = json!(true);
+        }
+    }
+}
+
 pub fn author_words(author: &str) -> Vec<String> {
     let author = match author.split_once(',') {
         Some((last, first)) => format!("{first} {last}"),
@@ -1442,7 +1495,12 @@ fn host_ok(url: &str) -> bool {
     url.to_lowercase().starts_with("https://")
         && matches!(
             hostname(url).to_lowercase().as_str(),
-            "api.audnex.us" | "itunes.apple.com" | "openlibrary.org" | "services.dnb.de" | "musicbrainz.org"
+            "api.audnex.us"
+                | "itunes.apple.com"
+                | "openlibrary.org"
+                | "services.dnb.de"
+                | "musicbrainz.org"
+                | crate::penguin::HOST
         )
 }
 
@@ -1452,7 +1510,7 @@ fn provider_json(url: &str) -> Result<Value> {
         .map_err(|_| AudibleError(t("Ungültige Antwort von {url}", &[("url", &hostname(url))])))
 }
 
-fn book(source: &str, fields: Value) -> Value {
+pub(crate) fn book(source: &str, fields: Value) -> Value {
     let mut b = json!({"asin": null, "title": "", "subtitle": null, "authors": [], "narrators": [], "translators": [],
                        "series": null, "series_position": null, "publisher": null, "release_date": null,
                        "language": null, "runtime_min": 0, "format_type": null, "genres": [], "tags": [],
@@ -1560,7 +1618,7 @@ fn marc_minutes(extent: &str) -> i64 {
     let hours = rx::search(rx!(r"(\d+)\s*(?:Std|h)\b"), extent)
         .and_then(|c| c[1].parse::<i64>().ok())
         .unwrap_or(0);
-    let mins = rx::search(rx!(r"(\d+)\s*Min"), extent)
+    let mins = rx::search(rx!(r"(?i)(\d+)\s*min"), extent)
         .and_then(|c| c[1].parse::<i64>().ok())
         .unwrap_or(0);
     hours * 60 + mins
@@ -1695,10 +1753,16 @@ pub fn from_dnb(rec: roxmltree::Node) -> Option<Value> {
         "eng" => Some("English"),
         _ => None,
     };
+    // a digital copy ("Digitale Übertragung von") names the record of its CD – which has the ISBN, and so the cover
+    let copy_of = fields("775")
+        .into_iter()
+        .filter(|f| subs(*f, "i").iter().any(|i| i.starts_with("Digitale Übertragung")))
+        .flat_map(|f| subs(f, "w"))
+        .find_map(|w| w.strip_prefix("(DE-101)").map(str::to_string));
     Some(book(
         "dnb",
         json!({
-            "id": format!("dnb:{idn}"), "title": title, "subtitle": opt_str(&subtitle), "authors": authors.into_iter().take(4).collect::<Vec<_>>(),
+            "id": format!("dnb:{idn}"), "dnb_copy_of": copy_of, "title": title, "subtitle": opt_str(&subtitle), "authors": authors.into_iter().take(4).collect::<Vec<_>>(),
             "narrators": narrators.into_iter().take(6).collect::<Vec<_>>(), "publisher": opt_str(&publisher),
             "release_date": year, "runtime_min": marc_minutes(&extent), "format_type": format_type, "language": language,
             "description": first("520", "a"), "isbn": isbn,
@@ -1735,10 +1799,38 @@ fn parse_dnb(xml: &str) -> Result<Vec<Value>> {
             Some(old)
                 if old["runtime_min"].as_i64().unwrap_or(0) == 0 && b["runtime_min"].as_i64().unwrap_or(0) > 0 =>
             {
+                let mut b = b;
+                for k in ["isbn", "cover_url"] {
+                    if b[k].is_null() {
+                        b[k] = old[k].clone();
+                    }
+                }
                 *old = b
             }
             Some(_) => {}
             None => out.push(b),
+        }
+    }
+    // the digital copy of a CD that is in the answer too: one candidate – the CD's (ISBN, cover) with the copy's
+    // runtime and description where the CD's record has none
+    let mut i = 0;
+    while i < out.len() {
+        let of = s(&out[i], "dnb_copy_of").to_string();
+        let orig = (!of.is_empty())
+            .then(|| out.iter().position(|o| s(o, "id") == format!("dnb:{of}")))
+            .flatten();
+        match orig {
+            Some(o) => {
+                let copy = out.remove(i);
+                let o = if o > i { o - 1 } else { o };
+                if out[o]["runtime_min"].as_i64().unwrap_or(0) == 0 {
+                    out[o]["runtime_min"] = copy["runtime_min"].clone();
+                }
+                if s(&out[o], "description").is_empty() {
+                    out[o]["description"] = copy["description"].clone();
+                }
+            }
+            None => i += 1,
         }
     }
     Ok(out)
@@ -1836,7 +1928,7 @@ impl Default for Providers {
             client: Client::default(),
             get: Box::new(provider_json),
             get_text: Box::new(provider_text),
-            fallbacks: vec!["audnexus", "apple", "openlibrary", "dnb", "applemusic"],
+            fallbacks: vec!["audnexus", "apple", "openlibrary", "dnb", "applemusic", "penguin"],
         }
     }
 }
@@ -1878,6 +1970,16 @@ impl Providers {
             let hits = (self.get_text)(&format!("https://services.dnb.de/sru/dnb?{}", form(&params)))
                 .and_then(|x| parse_dnb(&x));
             take("Deutsche Nationalbibliothek", hits, &mut found);
+        }
+        if self.fallbacks.contains(&"penguin") {
+            // the publisher's shop knows only its own editions: an unknown number is a "not found" page, no error
+            let url = crate::penguin::isbn_url(isbn13);
+            if let Some(b) = (self.get_text)(&url)
+                .ok()
+                .and_then(|html| crate::penguin::parse_page(&html, &url))
+            {
+                take("Penguin", Ok(vec![b]), &mut found);
+            }
         }
         if self.fallbacks.contains(&"apple") {
             let hits = (self.get)(&format!(
@@ -2051,12 +2153,86 @@ impl Providers {
                 ("maximumRecords", "40".into()),
             ];
             let xml = (self.get_text)(&format!("https://services.dnb.de/sru/dnb?{}", form(&params)))?;
-            let hits = parse_dnb(&xml)?;
+            let mut hits = parse_dnb(&xml)?;
             if !hits.is_empty() {
+                self.dnb_copy_covers(&mut hits);
                 return Ok(hits);
             }
         }
         Ok(Vec::new())
+    }
+
+    /// A digital copy without an ISBN (no cover from the book trade's service): the ISBN and cover of the CD it was
+    /// copied from, one request for each (the first few).
+    fn dnb_copy_covers(&self, hits: &mut [Value]) {
+        for b in hits
+            .iter_mut()
+            .filter(|b| b["cover_url"].is_null() && !s(b, "dnb_copy_of").is_empty())
+            .take(3)
+        {
+            let params = [
+                ("version", "1.1".to_string()),
+                ("operation", "searchRetrieve".into()),
+                ("query", format!("idn={}", s(b, "dnb_copy_of"))),
+                ("recordSchema", "MARC21-xml".into()),
+                ("maximumRecords", "1".into()),
+            ];
+            let Ok(orig) = (self.get_text)(&format!("https://services.dnb.de/sru/dnb?{}", form(&params)))
+                .and_then(|x| parse_dnb(&x))
+            else {
+                continue;
+            };
+            if let Some(o) = orig.first().filter(|o| !o["cover_url"].is_null()) {
+                b["cover_url"] = o["cover_url"].clone();
+                if b["isbn"].is_null() {
+                    b["isbn"] = o["isbn"].clone();
+                }
+            }
+        }
+    }
+
+    /// penguin.de (der Hörverlag, Random House Audio …): the shop's search with title and author, then title alone;
+    /// the first few audio editions, each from its product page (cover, series volume, runtime, narrators).
+    fn penguin(&self, hints: &Value) -> Result<Vec<Value>> {
+        let title = if s(hints, "title").is_empty() {
+            s(hints, "query")
+        } else {
+            s(hints, "title")
+        };
+        let title_words: Vec<String> = rx::findall(rx!(r"[\wäöüßÄÖÜ]+"), title)
+            .into_iter()
+            .filter(|w| w.chars().count() >= 2)
+            .take(8)
+            .collect();
+        if title_words.is_empty() {
+            return Ok(Vec::new());
+        }
+        let surname = author_words(s(hints, "author")).into_iter().last();
+        let mut queries = vec![title_words.join(" ")];
+        if let Some(name) = surname {
+            queries.insert(
+                0,
+                format!(
+                    "{} {name}",
+                    title_words.iter().take(5).cloned().collect::<Vec<_>>().join(" ")
+                ),
+            );
+        }
+        let mut links: Vec<String> = Vec::new();
+        for q in queries {
+            links = crate::penguin::audio_links(&(self.get_text)(&crate::penguin::search_url(&q))?);
+            if !links.is_empty() {
+                break;
+            }
+        }
+        Ok(links
+            .iter()
+            .take(4)
+            .filter_map(|url| {
+                let html = (self.get_text)(url).ok()?;
+                crate::penguin::parse_page(&html, url)
+            })
+            .collect())
     }
 
     /// Apple Music albums for CDs that are no audiobook anywhere: the first few hits, each with the sum of its
@@ -2270,6 +2446,20 @@ impl Providers {
                 }
             }
         }
+        if self.fallbacks.contains(&"penguin") {
+            match self.penguin(hints) {
+                Err(e) => notes.push(format!("Penguin: {e}")),
+                Ok(h) => {
+                    if !h.is_empty() {
+                        notes.push(t(
+                            "{n} Treffer bei {source}",
+                            &[("n", &h.len().to_string()), ("source", "Penguin")],
+                        ));
+                    }
+                    found.extend(h);
+                }
+            }
+        }
         if self.fallbacks.contains(&"applemusic") {
             match self.apple_albums(hints, region) {
                 Err(e) => notes.push(format!("Apple Music: {e}")),
@@ -2315,10 +2505,10 @@ pub fn auto_match(ranked: &[Value], threshold: f64) -> Option<Value> {
         return Some(b);
     }
     // A CD from the German National Library has runtime and often narrators too, an album on Apple Music the length
-    // of its tracks: only when title, author and runtime all fit closely and nothing from Audible competes
+    // of its tracks, the publisher's own page on penguin.de both: only when title, author and runtime all fit closely and nothing from Audible competes
     let top = ranked.first()?;
     let m = &top["match"];
-    let strict = matches!(s(top, "source"), "dnb" | "applemusic")
+    let strict = matches!(s(top, "source"), "dnb" | "applemusic" | "penguin")
         && m["title"].as_f64().unwrap_or(0.0) >= 0.9
         && m["author"].as_f64().unwrap_or(0.0) >= 0.8
         && m["duration"].as_f64().unwrap_or(0.0) >= 0.95;
@@ -2327,6 +2517,51 @@ pub fn auto_match(ranked: &[Value], threshold: f64) -> Option<Value> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_coverless_candidate_borrows_the_cover_of_the_same_work() {
+        let c = |title: &str, authors: &[&str], cover: Option<&str>| json!({"title": title, "authors": authors, "cover_url": cover});
+        let mut cands = vec![
+            c("Das Schweigen des Wassers – Kriminalroman", &["Susanne Tägder"], None),
+            c(
+                "Das Schweigen des Wassers",
+                &["Susanne Tägder"],
+                Some("https://img/x.jpg"),
+            ),
+            c("Der Weg des Wassers", &["Norman Brenner"], Some("https://img/y.jpg")),
+            c("Die Geschichte des Wassers", &["Maja Lunde"], None),
+        ];
+        share_covers(&mut cands);
+        assert_eq!(cands[0]["cover_url"], "https://img/x.jpg");
+        assert_eq!(cands[0]["cover_borrowed"], true);
+        assert!(cands[3]["cover_url"].is_null()); // another work: nothing to borrow
+        // another volume is another cover; without a volume only when there is just one
+        let mut parts = vec![
+            c(
+                "Jahrhundertstimmen – deutsche Geschichte in über 200 Originalaufnahmen",
+                &["Hans Sarkowicz"],
+                None,
+            ),
+            c(
+                "Jahrhundertstimmen [Teil 1].: deutsche Geschichte in über 200 Originalaufnahmen",
+                &["Hans Sarkowicz"],
+                Some("https://img/1.jpg"),
+            ),
+            c(
+                "Jahrhundertstimmen Teil 2: deutsche Geschichte in über 400 Originalaufnahmen",
+                &["Hans Sarkowicz"],
+                Some("https://img/2.jpg"),
+            ),
+            c("Jahrhundertstimmen Teil 2", &["Hans Sarkowicz"], None),
+            c("Jahrhundertstimmen", &["Hans Sarkowicz"], None),
+        ];
+        share_covers(&mut parts);
+        // "über 200" is part 1 ("über 400" is part 2)
+        assert_eq!(parts[0]["cover_url"], "https://img/1.jpg");
+        assert_eq!(parts[3]["cover_url"], "https://img/2.jpg");
+        // just the series name: which part? none
+        assert!(parts[4]["cover_url"].is_null());
+    }
+
     #[test]
     fn one_genre_for_one_thriller() {
         let l = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
@@ -2394,6 +2629,67 @@ mod tests {
 <datafield tag="336" ind1=" " ind2=" "><subfield code="a">Text</subfield><subfield code="b">txt</subfield></datafield>
 </record></recordData></record>
 </records></searchRetrieveResponse>"#;
+
+    fn dnb_record(idn: &str, inner: &str) -> String {
+        format!(
+            r#"<record><recordData><record xmlns="http://www.loc.gov/MARC21/slim"><controlfield tag="001">{idn}</controlfield>
+<datafield tag="336" ind1=" " ind2=" "><subfield code="a">gesprochenes Wort</subfield><subfield code="b">spw</subfield></datafield>{inner}</record></recordData></record>"#
+        )
+    }
+
+    fn dnb_answer(records: &[String]) -> String {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?><searchRetrieveResponse xmlns="http://www.loc.gov/zing/srw/"><records>{}</records></searchRetrieveResponse>"#,
+            records.concat()
+        )
+    }
+
+    #[test]
+    fn a_digital_copy_in_the_library_gets_the_cover_of_its_cd() {
+        let cd = dnb_record(
+            "1230763422",
+            r#"<datafield tag="245" ind1="1" ind2="0"><subfield code="a">Jahrhundertstimmen</subfield><subfield code="n">[Teil 1].</subfield><subfield code="p">1900-1945 : deutsche Geschichte in über 200 Originalaufnahmen / Hans Sarkowicz (Hg.)</subfield></datafield>
+<datafield tag="020" ind1=" " ind2=" "><subfield code="a">9783844515183</subfield></datafield>
+<datafield tag="300" ind1=" " ind2=" "><subfield code="a">3 CDs</subfield></datafield>"#,
+        );
+        let copy = dnb_record(
+            "126444494X",
+            r#"<datafield tag="245" ind1="1" ind2="0"><subfield code="a">Jahrhundertstimmen</subfield><subfield code="p">1900-1945</subfield></datafield>
+<datafield tag="300" ind1=" " ind2=" "><subfield code="a">1 Online-Ressource (3 CDs, circa 1440 min)</subfield></datafield>
+<datafield tag="775" ind1="0" ind2="8"><subfield code="i">Digitale Übertragung von</subfield><subfield code="w">(DE-101)1230763422</subfield></datafield>
+<datafield tag="787" ind1="0" ind2="8"><subfield code="i">In Beziehung stehende Ressource</subfield><subfield code="z">9783844523263</subfield></datafield>"#,
+        );
+        // both in one answer: one candidate, the CD's ISBN and cover with the copy's runtime
+        let both = parse_dnb(&dnb_answer(&[copy.clone(), cd.clone()])).unwrap();
+        assert_eq!(both.len(), 1, "{both:?}");
+        assert_eq!(s(&both[0], "isbn"), "9783844515183");
+        assert!(s(&both[0], "cover_url").ends_with("isbn=9783844515183"));
+        assert_eq!(both[0]["runtime_min"].as_i64(), Some(1440));
+        // only the copy found: the CD's record is asked for by its number
+        let asked = std::sync::Arc::new(Mutex::new(Vec::<String>::new()));
+        let log = asked.clone();
+        let (only_copy, only_cd) = (dnb_answer(&[copy]), dnb_answer(&[cd]));
+        let providers = Providers {
+            client: Client::new(Box::new(|_| Ok(json!({"products": []})))),
+            get: Box::new(|_| err("offline".into())),
+            get_text: Box::new(move |url| {
+                log.lock().unwrap().push(url.to_string());
+                Ok(if url.contains("idn%3D1230763422") {
+                    only_cd.clone()
+                } else {
+                    only_copy.clone()
+                })
+            }),
+            fallbacks: vec!["dnb"],
+        };
+        let hits = providers
+            .dnb(&json!({"title": "Jahrhundertstimmen 1900-1945"}))
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(s(&hits[0], "cover_url").ends_with("isbn=9783844515183"), "{hits:?}");
+        // a related resource ("In Beziehung stehende Ressource", here another part) lends nothing
+        assert!(!asked.lock().unwrap().iter().any(|u| u.contains("9783844523263")));
+    }
 
     #[test]
     fn apple_music_albums_come_with_cover_and_summed_runtime() {
@@ -2481,6 +2777,54 @@ mod tests {
         let ranked = rank_with_isbn(&[wrong], &json!({"title": "Eine kurze Weltgeschichte für junge Leser"}));
         assert_ne!(ranked[0]["match"]["isbn"], json!(true));
         assert!(!crate::enrich::sure(&ranked[0]));
+    }
+
+    #[test]
+    fn the_publishers_shop_answers_with_cover_volume_and_runtime() {
+        let asked = std::sync::Arc::new(Mutex::new(Vec::<String>::new()));
+        let log = asked.clone();
+        let providers = Providers {
+            client: Client::new(Box::new(|_| Ok(json!({"products": []})))),
+            get: Box::new(|_| err("offline".into())),
+            get_text: Box::new(move |url| {
+                log.lock().unwrap().push(url.to_string());
+                if url.contains("/service/search/") {
+                    return Ok(
+                        r#"<a href="/buecher/jahrhundertstimmen-1900-1945/hoerbuch-mp3-cd/9783844515183">x</a>
+<a href="/buecher/ein-roman/taschenbuch/9783442762712">y</a>"#
+                            .to_string(),
+                    );
+                }
+                if url.ends_with("/9783844515183") {
+                    return Ok(r#"<script type="application/ld+json">{"@type":["Book","Product"],"name":"Jahrhundertstimmen 1900-1945 - Deutsche Geschichte in über 200 Originalaufnahmen","bookFormat":"https://schema.org/AudiobookFormat","image":"https://www.penguin.de/resource/responsive-image/580376/280/44/j.jpg"}</script>
+<div data-elb-product="author_name[]:Hans Sarkowicz;book-series_name:Jahrhundertstimmen-Reihe;book-series_number:1;product_title:Jahrhundertstimmen;ean:9783844515183"></div> Hördauer: 24h 10min"#
+                        .to_string());
+                }
+                err("404".into())
+            }),
+            fallbacks: vec!["penguin"],
+        };
+        let hints = json!({"title": "Jahrhundertstimmen 1900-1945 - Deutsche Geschichte in über 200 Originalaufnahmen",
+                           "author": "Hans Sarkowicz", "duration": 87000.0});
+        let (ranked, notes) = providers.lookup(&hints, "de", true);
+        assert_eq!(ranked.len(), 1, "{ranked:?} {notes:?}");
+        let b = &ranked[0];
+        assert_eq!((s(b, "source"), b["runtime_min"].as_i64()), ("penguin", Some(1450)));
+        assert_eq!((s(b, "series"), s(b, "series_position")), ("Jahrhundertstimmen", "1"));
+        assert!(s(b, "cover_url").contains("/600/"));
+        // title, author and runtime fit closely: the publisher's own data is taken like a CD from the library
+        assert!(auto_match(&ranked, 0.8).is_some());
+        // the search asked with the author's name first; the printed book was not opened
+        let asked = asked.lock().unwrap().clone();
+        assert!(asked[0].to_lowercase().contains("sarkowicz"), "{asked:?}");
+        assert!(!asked.iter().any(|u| u.contains("taschenbuch")));
+        // by ISBN: the shop's page for the number; an unknown number is no error note
+        let (found, notes) = providers.by_isbn("9783844515183", "de");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0]["isbn_hit"], true);
+        let (found, notes2) = providers.by_isbn("9783000000000", "de");
+        assert!(found.is_empty());
+        assert!(!notes2.iter().any(|n| n.contains("Penguin")), "{notes:?} {notes2:?}");
     }
 
     #[test]

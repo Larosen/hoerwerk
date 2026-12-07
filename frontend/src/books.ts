@@ -913,7 +913,7 @@ function duplicateBox(j: AudiobookJob, d: Duplicate): HTMLDivElement {
 
 function searchForm(j: AudiobookJob): HTMLFormElement {
   const q = el("input", {
-    type: "search", value: books.queries[j.id] ?? j.hints?.query ?? "", placeholder: t("Titel Autor, ASIN – oder Link (Audible, BookBeat, Thalia)"),
+    type: "search", value: books.queries[j.id] ?? j.hints?.query ?? "", placeholder: t("Titel Autor, ASIN – oder Link (Audible, BookBeat, Thalia, Penguin)"),
     "aria-label": t("Bei Audible suchen oder Link einfügen"),
   });
   q.addEventListener("input", () => { books.queries[j.id] = q.value; });
@@ -1360,7 +1360,7 @@ interface EnrichPlan { status: string; match?: { title: string; source: string }
   current?: EnrichCurrent; findings?: string[]; runtime?: { file: number; audible: number } | null }
 
 const SOURCE_LABEL: Record<string, string> = { audible: "Audible", audnexus: "Audnexus", apple: "Apple Books", applemusic: "Apple Music",
-  dnb: "Deutsche Nationalbibliothek", openlibrary: "Open Library", musicbrainz: "MusicBrainz", bookbeat: "BookBeat", thalia: "Thalia" };
+  dnb: "Deutsche Nationalbibliothek", openlibrary: "Open Library", musicbrainz: "MusicBrainz", bookbeat: "BookBeat", thalia: "Thalia", penguin: "Penguin" };
 
 /** Every book of the tidy-up tile that is open (all that match, not only the ones loaded): one guided round. */
 async function enrichAllShown(): Promise<void> {

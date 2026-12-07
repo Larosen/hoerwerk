@@ -223,7 +223,7 @@ Hörwerk can see it.
 | `SCAN_INTERVAL` | `60` | Seconds between two inbox checks |
 | `LIBRARY_AUTOFIX` | `true` | Match and complete the library's books by itself in the background where the edition is sure |
 | `LIBRARY_AUTOFIX_MIN` | `0` | Also take over a suggestion in the background from this match rate in percent on (its length has to fit); `0`: only what is beyond doubt |
-| `METADATA_FALLBACK` | `true` | Ask Audnexus, Apple Books, Open Library, the German National Library and Apple Music (CDs) when Audible finds nothing suitable |
+| `METADATA_FALLBACK` | `true` | Ask Audnexus, Apple Books, Open Library, the German National Library, Apple Music (CDs) and penguin.de when Audible finds nothing suitable |
 | `WRITE_ABS_METADATA` | `true` | Write `metadata.json` for Audiobookshelf |
 | `DUPLICATES` | `ask` | Book already in the library: `ask`, `skip`, `keep` |
 | `LIBRARY_RESCAN_HOURS` | `6` | How often the library is rescanned |

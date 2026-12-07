@@ -52,6 +52,8 @@ pub fn shop_of(url: &str) -> Option<&'static str> {
         Some("bookbeat")
     } else if rx::is_match(rx!(r"(?:^|\.)thalia\.(de|at|ch)$"), &h) {
         Some("thalia")
+    } else if h == crate::penguin::HOST || h == "penguin.de" {
+        Some("penguin")
     } else {
         None
     }
@@ -485,7 +487,12 @@ fn page_link(url: &str, source: &str) -> Res<Value> {
             LinkError(t("Seite nicht abrufbar: {error}", &[("error", &e.0)]))
         }
     })?;
-    parse_product_page(&String::from_utf8_lossy(&html), url, source)
+    let html = String::from_utf8_lossy(&html);
+    if source == "penguin" {
+        return crate::penguin::parse_page(&html, url)
+            .ok_or_else(|| LinkError(t("Auf der Seite wurde kein Hörbuch gefunden", &[])));
+    }
+    parse_product_page(&html, url, source)
 }
 
 /// Book data for a link from one of the known shops. Blocking.
@@ -509,8 +516,9 @@ pub fn fetch(url: &str, client: &Client) -> Res<Value> {
         Some("audible") => audible_link(&url, client),
         Some("bookbeat") => bookbeat_link(&url),
         Some("thalia") => page_link(&url, "thalia"),
+        Some("penguin") => page_link(&url, "penguin"),
         _ => Err(LinkError(t(
-            "Nur Links von Audible, BookBeat und Thalia werden unterstützt",
+            "Nur Links von Audible, BookBeat, Thalia und Penguin werden unterstützt",
             &[],
         ))),
     }
