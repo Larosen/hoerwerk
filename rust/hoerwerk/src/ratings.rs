@@ -171,7 +171,12 @@ impl Ratings {
             .filter_map(|e| e["asin"].as_str().filter(|a| !a.is_empty()).map(str::to_string))
             .collect::<HashSet<_>>()
             .into_iter()
-            .filter(|a| self.lock().get(a).is_none_or(|i| now - i.at > MAX_AGE))
+            // rated but without a runtime: a podcast season from before its episodes were counted – asked again
+            .filter(|a| {
+                self.lock()
+                    .get(a)
+                    .is_none_or(|i| now - i.at > MAX_AGE || (i.runtime_min == 0 && i.count > 0))
+            })
             .collect();
         todo.sort();
         *self.progress.lock().unwrap_or_else(|p| p.into_inner()) = (0, todo.len());

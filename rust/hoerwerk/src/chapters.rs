@@ -180,6 +180,51 @@ pub fn tracks_fit(files: &[f64], chapters: &serde_json::Value) -> bool {
     fits * 10 >= n * 9
 }
 
+/// An episode's name without its counter and year: "Flg. 12 - Liebeszelle", "Folge 12: Liebeszelle",
+/// "S01E12 Liebeszelle (2019)" are all "liebeszelle".
+fn episode_key(name: &str) -> String {
+    let n = name.to_lowercase();
+    let n = crate::rx::sub(crate::rx!(r"[\(\[]\s*(?:19|20)\d\d\s*[\)\]]"), &n, " ");
+    let n = crate::rx::sub(
+        crate::rx!(
+            r"^\s*(?:(?:flg|folge|episode|ep|teil|part|kapitel|chapter)\.?\s*\d+|s\d{1,2}\s*e\d{1,3}|#?\d{1,3})\s*[-–:.|]*\s*"
+        ),
+        &n,
+        "",
+    );
+    crate::rx::findall(crate::rx!(r"[\wäöüß]+"), &n).join(" ")
+}
+
+/// How many of a file's chapter names are episodes of a podcast season (0.0 – 1.0): a season is told from the
+/// others by the stories it holds, its length alone is often much like the next one's.
+pub fn episodes_fit<S: AsRef<str>, T: AsRef<str>>(chapters: &[S], episodes: &[T]) -> f64 {
+    let eps: Vec<String> = episodes
+        .iter()
+        .map(|e| episode_key(e.as_ref()))
+        .filter(|e| e.chars().count() >= 4)
+        .collect();
+    let names: Vec<String> = chapters
+        .iter()
+        .map(|c| episode_key(c.as_ref()))
+        .filter(|c| c.chars().count() >= 4)
+        .collect();
+    if names.len() < 3 || eps.is_empty() {
+        return 0.0;
+    }
+    let same = |a: &str, b: &str| {
+        a == b || {
+            let (short, long) = if a.chars().count() <= b.chars().count() {
+                (a, b)
+            } else {
+                (b, a)
+            };
+            short.chars().count() >= 6 && long.contains(short)
+        }
+    };
+    let hits = names.iter().filter(|n| eps.iter().any(|e| same(n, e))).count();
+    hits as f64 / names.len() as f64
+}
+
 /// The chapter names of one book, cleaned together. A chapter name keeps only what tells this chapter from
 /// the others; the order of the chapters is never touched (it comes from the files before this).
 ///
@@ -887,6 +932,33 @@ mod tests {
         assert_eq!(adopt_tracks(&[0.0, 700.0, 1500.0, 2000.0], 2700.0, &tracks), None); // starts do not fit
         assert_eq!(adopt_tracks(&starts, 3600.0, &tracks), None); // another length
         assert_eq!(adopt_tracks(&starts[..3], 2700.0, &tracks), None); // another number of chapters
+    }
+
+    #[test]
+    fn a_seasons_episodes_are_found_among_the_chapters() {
+        let season1 = [
+            "Flg. 1 - Das Verlangen",
+            "Flg. 2 - Tod im Moor",
+            "Flg. 3 - Die Erbin",
+            "Flg. 4 - In seinen Fängen",
+        ];
+        let season3 = [
+            "Flg. 1 - Der Killer von St. Pauli",
+            "Flg. 2 - Der Pate",
+            "Flg. 3 - Schuss in der Nacht",
+        ];
+        let file = [
+            "Das Verlangen (2019)",
+            "Tod im Moor (2019)",
+            "Die Erbin (2019)",
+            "In seinen Fängen (2019)",
+        ];
+        assert_eq!(episodes_fit(&file, &season1), 1.0);
+        assert_eq!(episodes_fit(&file, &season3), 0.0);
+        // numbered chapters say nothing
+        assert_eq!(episodes_fit(&["Kapitel 1", "Kapitel 2", "Kapitel 3"], &season1), 0.0);
+        assert_eq!(super::episode_key("S01E12 Liebeszelle (2019)"), "liebeszelle");
+        assert_eq!(super::episode_key("Folge 12: Bube. Dame. König."), "bube dame könig");
     }
 
     #[test]
