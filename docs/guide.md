@@ -31,7 +31,7 @@
    * accept a match or **edit** it first,
    * search again, also in another Audible store,
    * paste a **link from Audible, BookBeat, Thalia or a publisher** (Penguin, Argon, Der Audio Verlag, Hörbuch
-     Hamburg) – the details are fetched automatically,
+     Hamburg, Penguin Random House, Penguin UK) – the details are fetched automatically,
    * or enter everything yourself.
 
    Books that exist nowhere: put a `metadata.yml` (beets-audible format) into the folder.
@@ -151,8 +151,9 @@ If Audible is unreachable and the ASIN is known, the same data comes from **Audn
 automatically. If Audible finds nothing or only weak matches (works that exist only as a CD), Hörwerk also asks the
 **German National Library** (open SRU interface, audio media only), **Apple Music** (albums, with cover and the
 sum of the track lengths as runtime) and the audiobook publishers' own pages: **penguin.de** (Penguin Random House –
-der Hörverlag, Random House Audio), **Argon**, **Der Audio Verlag** and **Hörbuch Hamburg**, with the publisher's own
-cover, series volume, narrators and runtime. For an ISBN the publishers are asked directly. Their matches have a runtime;
+der Hörverlag, Random House Audio), **Argon**, **Der Audio Verlag**, **Hörbuch Hamburg** and, for English books,
+**Penguin Random House** (US) and **Penguin UK**, with the publisher's own cover, series volume, narrators and runtime.
+For an ISBN the publishers of its language are asked directly. Their matches have a runtime;
 they are filed automatically only when title, author and runtime fit very closely, otherwise they are offered for
 you to pick. A match without a cover borrows the cover of the same work (same title and author, same volume) from
 another source. Switch off with `METADATA_FALLBACK=false`.

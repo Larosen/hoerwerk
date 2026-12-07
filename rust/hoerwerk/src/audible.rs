@@ -2041,9 +2041,9 @@ impl Providers {
             take("Deutsche Nationalbibliothek", hits, &mut found);
         }
         if self.fallbacks.contains(&"publishers") {
-            // the publishers' own shops (Argon, Der Audio Verlag, Hörbuch Hamburg) by the number: a page only for
-            // their own editions, so an unknown number costs one request and finds nothing
-            for p in crate::publishers::ALL.iter() {
+            // the publishers' own shops by the number – those of its language (the ISBN's registration group): a
+            // page only for their own editions, so an unknown number costs a request or two and finds nothing
+            for p in crate::publishers::ALL.iter().filter(|p| p.serves(isbn13)) {
                 if let Some(b) = self.publisher_edition(p, isbn13) {
                     take(p.name, Ok(vec![b]), &mut found);
                 }
@@ -2313,7 +2313,7 @@ impl Providers {
             .collect())
     }
 
-    /// The audio book publishers' own shops (Der Audio Verlag, Hörbuch Hamburg): their search with the title's
+    /// The audio book publishers' own shops (Der Audio Verlag, Hörbuch Hamburg, Penguin Random House): their search with the title's
     /// words, the first few product pages whose address holds the title.
     fn publishers(&self, hints: &Value) -> Vec<(&'static str, Result<Vec<Value>>)> {
         let title = if s(hints, "title").is_empty() {
@@ -2350,7 +2350,14 @@ impl Providers {
     fn publisher_edition(&self, p: &crate::publishers::Publisher, isbn13: &str) -> Option<Value> {
         let url = match p.isbn_url(isbn13) {
             Some(u) => u,
-            None => p.link_of(&(self.get_text)(&p.search_url(isbn13)?).ok()?, isbn13)?,
+            None => {
+                let html = (self.get_text)(&p.search_url(isbn13)?).ok()?;
+                // a search for the number may land on the product page itself (Penguin Random House)
+                if let Some(b) = crate::publishers::parse_page(&html, "", p).filter(|b| s(b, "isbn") == isbn13) {
+                    return Some(b);
+                }
+                p.link_of(&html, isbn13)?
+            }
         };
         crate::publishers::parse_page(&(self.get_text)(&url).ok()?, &url, p).filter(|b| s(b, "isbn") == isbn13)
     }
