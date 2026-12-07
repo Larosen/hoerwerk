@@ -1530,3 +1530,5 @@ label.check.keep-cover small { display: block; color: var(--muted); font-size: 1
 /* "Doppelt": Hörwerk's suggestion which copy can go, and the tidy-up of a folder */
 .lib-row .spare-hint { color: var(--warn); font-weight: 600; }
 .lib-row .lib-tidy { margin-top: 4px; align-self: flex-start; }
+/* a question can list things line by line (the files a tidy-up takes away) */
+#confirmText { white-space: pre-line; overflow-wrap: anywhere; }

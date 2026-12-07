@@ -39,7 +39,9 @@ pub fn is_leftover(name: &str) -> bool {
         || [".tmp", ".temp", ".part", ".partial"].iter().any(|x| stem.ends_with(x))
 }
 
-/// Leftovers directly in a book folder (see `is_leftover`, and empty files): to be cleared away.
+/// Leftovers directly in a book folder (see `is_leftover`, and empty audio files – a download that broke off):
+/// to be cleared away. Other empty files are no leftovers: an empty desc.txt or reader.txt is a sidecar that
+/// Audiobookshelf reads, written by some tool without content – harmless, and not ours to judge.
 pub fn leftovers(folder: &Path) -> Vec<String> {
     let Ok(rd) = std::fs::read_dir(folder) else {
         return Vec::new();
@@ -53,7 +55,9 @@ pub fn leftovers(folder: &Path) -> Vec<String> {
                 e.metadata().map(|m| m.len()).unwrap_or(1),
             )
         })
-        .filter(|(n, size)| !n.starts_with('.') && (is_leftover(n) || *size == 0))
+        .filter(|(n, size)| {
+            !n.starts_with('.') && (is_leftover(n) || (*size == 0 && AUDIO_EXTS.contains(&ext_of(n).as_str())))
+        })
         .map(|(n, _)| n)
         .collect();
     out.sort();
@@ -567,10 +571,13 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("Buch.m4b"), b"audio").unwrap();
         std::fs::write(dir.join("Buch.tmp.m4b"), b"half").unwrap();
-        std::fs::write(dir.join("leer.txt"), b"").unwrap();
-        std::fs::write(dir.join(".ignore"), b"").unwrap();
+        std::fs::write(dir.join("leer.mp3"), b"").unwrap();
+        // empty sidecars of other tools stay: Audiobookshelf reads them, nothing is wrong with them
+        for side in ["desc.txt", "reader.txt", "metadata.json", ".ignore"] {
+            std::fs::write(dir.join(side), b"").unwrap();
+        }
         std::fs::write(dir.join("accessTest"), b"x").unwrap();
-        assert_eq!(super::leftovers(&dir), ["Buch.tmp.m4b", "accessTest", "leer.txt"]);
+        assert_eq!(super::leftovers(&dir), ["Buch.tmp.m4b", "accessTest", "leer.mp3"]);
         // too small to be a whole book: never a copy
         std::fs::write(dir.join("Buch (1).m4b"), b"audio").unwrap();
         assert!(super::copies(&dir, &["Buch.m4b".into(), "Buch (1).m4b".into()]).is_empty());

@@ -367,13 +367,18 @@ test("Bibliothek „Doppelt“: Vorschlag wählt die schwächere Kopie, Aufräum
   await expect(weak.locator(".lib-check input")).toBeChecked();
   expect(deleted).toEqual([]);
   // tidying up: the second file and the leftovers, after asking
-  await page.locator("#libTiles").getByRole("button", { name: "2 Dateien aufräumen" }).click();
-  await expect(page.locator("#confirmText")).toContainText("Die Hörbücher selbst bleiben");
+  await page.locator("#libTiles").getByRole("button", { name: "Doppelte Dateien & Reste entfernen (2)" }).click();
+  await expect(page.locator("#confirmText")).toContainText("Nur diese 2 Dateien entfernen:");
+  await expect(page.locator("#confirmText")).toContainText("• Alt/A - Buch/accessTest");
+  await expect(page.locator("#confirmText")).toContainText("Das Hörbuch selbst bleibt");
   await page.locator("#confirmOk").click();
   await expect.poll(() => deleted.length).toBe(1);
   expect(deleted[0]).toEqual({ paths: ["Alt/A - Buch/Buch (1).mp3", "Alt/A - Buch/accessTest"] });
   // … or one folder at a time
-  await weak.getByRole("button", { name: "Aufräumen" }).click();
+  await weak.getByRole("button", { name: "2 Dateien entfernen" }).click();
+  await expect(page.locator("#confirmText")).toContainText("Nur diese 2 Dateien aus „Buch“ entfernen:");
+  await expect(page.locator("#confirmText")).toContainText("• Buch (1).mp3");
+  await expect(page.locator("#confirmOk")).toHaveText("2 Dateien entfernen");
   await page.locator("#confirmOk").click();
   await expect.poll(() => deleted.length).toBe(2);
   expect(deleted[1]).toEqual({ paths: ["Alt/A - Buch/Buch (1).mp3", "Alt/A - Buch/accessTest"] });
