@@ -1125,6 +1125,7 @@ class Processing(ContractTest):
                         "-ar", "44100", "-ac", "2", "-b:a", "320k", *meta, first], check=True)
         shutil.copyfile(first, os.path.join(old, "Das Doppelbuch (1).mp3"))
         open(os.path.join(old, "accessTest"), "w").close()
+        open(os.path.join(old, "desc.txt"), "w").close()      # an empty sidecar of another tool: no leftover
         with open(os.path.join(old, "Das Doppelbuch.tmp.m4b"), "wb") as f:
             f.write(b"\0" * 1000)
         self.admin.call("POST", "/api/library/scan")
@@ -1154,7 +1155,7 @@ class Processing(ContractTest):
         # tidying up takes the copy and the leftovers out of the folder – the book itself stays
         out = self.admin.call("POST", "/api/library/delete", {"paths": want})
         self.assertEqual((out["deleted"], out["failed"]), (3, []))
-        self.assertEqual(os.listdir(old), ["Das Doppelbuch.mp3"])
+        self.assertEqual(sorted(os.listdir(old)), ["Das Doppelbuch.mp3", "desc.txt"])
         res = self.admin.get("/api/library/books?issue=duplicates&limit=2000")
         again = {b["path"]: b for b in res["books"]}
         self.assertFalse(again.get(old_rel, {}).get("file_copies"), again.get(old_rel))

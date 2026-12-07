@@ -21,7 +21,7 @@ use crate::text::{self, t};
 
 const KEY: &str = "library_check";
 /// bump when the rules change: every book is looked at again
-const VERSION: i64 = 3;
+const VERSION: i64 = 4;
 /// A book longer than this without chapters is hard to navigate.
 const LONG_BOOK: f64 = 1800.0;
 

@@ -3,6 +3,14 @@
 What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`), a GitHub release and an image
 (`ghcr.io/larosen/hoerwerk:1.0.0`); `latest` is always the newest one.
 
+## 1.3.1 – 2026-12-07
+
+### Fixed
+- Empty sidecar files of other tools (`desc.txt`, `reader.txt`, `metadata.json`) no longer count as leftovers in "Doppelt" – Audiobookshelf reads them, and nothing is wrong with them. Only empty audio files (a broken-off download) and tool leftovers (`.tmp`, `.part`, `accessTest`) are offered for removal. Every book is checked once more.
+
+### Changed
+- Removing duplicate files and leftovers now names every file in the question and says plainly that the audiobook itself stays; the buttons say "Remove 2 files" instead of "Tidy up".
+
 ## 1.3.0 – 2026-12-06
 
 ### Added
