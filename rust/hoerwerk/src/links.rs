@@ -525,7 +525,7 @@ pub fn fetch(url: &str, client: &Client) -> Res<Value> {
         Some("penguin") => page_link(&url, "penguin"),
         Some(key) if crate::publishers::by_key(key).is_some() => page_link(&url, key),
         _ => Err(LinkError(t(
-            "Nur Links von Audible, BookBeat, Thalia, Penguin, Argon, Der Audio Verlag und Hörbuch Hamburg werden unterstützt",
+            "Nur Links von Audible, BookBeat, Thalia, Penguin, Argon, Der Audio Verlag, Hörbuch Hamburg, Penguin Random House und Penguin UK werden unterstützt",
             &[],
         ))),
     }

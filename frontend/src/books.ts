@@ -1361,7 +1361,8 @@ interface EnrichPlan { status: string; match?: { title: string; source: string }
 
 const SOURCE_LABEL: Record<string, string> = { audible: "Audible", audnexus: "Audnexus", apple: "Apple Books", applemusic: "Apple Music",
   dnb: "Deutsche Nationalbibliothek", openlibrary: "Open Library", musicbrainz: "MusicBrainz", bookbeat: "BookBeat", thalia: "Thalia", penguin: "Penguin",
-  argon: "Argon", dav: "Der Audio Verlag", hoerbuchhamburg: "Hörbuch Hamburg" };
+  argon: "Argon", dav: "Der Audio Verlag", hoerbuchhamburg: "Hörbuch Hamburg",
+  prh: "Penguin Random House", penguinuk: "Penguin UK" };
 
 /** Every book of the tidy-up tile that is open (all that match, not only the ones loaded): one guided round. */
 async function enrichAllShown(): Promise<void> {

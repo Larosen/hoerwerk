@@ -1,7 +1,7 @@
-//! The audio book publishers' own pages (Argon, Der Audio Verlag, Hörbuch Hamburg): the publisher knows its
-//! editions best – cover, runtime, narrators, ISBN. One reader for all of them (JSON-LD, the page's list of facts
-//! "Laufzeit: 315 Minuten", the page title as a last resort); per publisher only where to search and how its
-//! product pages look.
+//! The audio book publishers' own pages (Argon, Der Audio Verlag, Hörbuch Hamburg, Penguin Random House, Penguin
+//! UK): the publisher knows its editions best – cover, runtime, narrators, ISBN. One reader for all of them
+//! (JSON-LD, the page's list of facts "Laufzeit: 315 Minuten" / "Length: 529 minutes", the page title as a last
+//! resort); per publisher only where to search and how its product pages look.
 
 use serde_json::{Value, json};
 
@@ -21,9 +21,14 @@ pub struct Publisher {
     link: &'static str,
     /// how the German National Library names the publisher (lower case, part of the name)
     known_as: &'static [&'static str],
+    /// the language of its editions
+    language: &'static str,
+    /// the ISBN registration groups it publishes under ("3": German, "0"/"1": English) – a number from another
+    /// group is not asked for
+    groups: &'static [&'static str],
 }
 
-pub const ALL: [Publisher; 3] = [
+pub const ALL: [Publisher; 5] = [
     Publisher {
         key: "argon",
         name: "Argon",
@@ -32,6 +37,8 @@ pub const ALL: [Publisher; 3] = [
         by_isbn: Some("https://www.argon-verlag.de/hoerbuch/x-{isbn}"),
         link: r#"href="((?:https://www\.argon-verlag\.de)?/hoerbuch/[a-z0-9-]+-97[89]\d{10})""#,
         known_as: &["argon"],
+        language: "German",
+        groups: &["3"],
     },
     Publisher {
         key: "dav",
@@ -41,6 +48,8 @@ pub const ALL: [Publisher; 3] = [
         by_isbn: None,
         link: r#"href="(https://der-audio-verlag\.de/hoerbuecher/[a-z0-9-]+-97[89]-[\d-]{11,13}/)""#,
         known_as: &["audio verlag", "dav"],
+        language: "German",
+        groups: &["3"],
     },
     Publisher {
         key: "hoerbuchhamburg",
@@ -50,6 +59,32 @@ pub const ALL: [Publisher; 3] = [
         by_isbn: None,
         link: r#"href="(https://www\.hoerbuch-hamburg\.de/hoerbuch/[a-z0-9-]+-97[89]\d{10}/)""#,
         known_as: &["hörbuch hamburg", "silberfisch", "osterwold"],
+        language: "German",
+        groups: &["3"],
+    },
+    Publisher {
+        // Random House Audio, Penguin Audio, Listening Library … – a search for the number lands on the product page
+        key: "prh",
+        name: "Penguin Random House",
+        host: "www.penguinrandomhouse.com",
+        search: Some("https://www.penguinrandomhouse.com/search/site?q={q}"),
+        by_isbn: None,
+        link: r#"href="((?:https://www\.penguinrandomhouse\.com)?/books/\d+/[a-z0-9-]+/audio/)""#,
+        known_as: &[],
+        language: "English",
+        groups: &["0", "1"],
+    },
+    Publisher {
+        // Penguin Audio UK (its search is drawn by the browser: only by ISBN)
+        key: "penguinuk",
+        name: "Penguin UK",
+        host: "www.penguin.co.uk",
+        search: None,
+        by_isbn: Some("https://www.penguin.co.uk/books/x/x/{isbn}"),
+        link: r#"href="((?:https://www\.penguin\.co\.uk)?/books/\d+/[a-z0-9-]+/97[89]\d{10})""#,
+        known_as: &[],
+        language: "English",
+        groups: &["0", "1"],
     },
 ];
 
@@ -119,6 +154,11 @@ impl Publisher {
         self.links(html, &[]).into_iter().find(|u| digits(u).contains(isbn13))
     }
 
+    /// Whether the publisher has editions under this number's registration group.
+    pub fn serves(&self, isbn13: &str) -> bool {
+        isbn13.len() == 13 && self.groups.iter().any(|g| isbn13[3..].starts_with(g))
+    }
+
     pub fn isbn_url(&self, isbn13: &str) -> Option<String> {
         self.by_isbn.map(|u| u.replace("{isbn}", isbn13))
     }
@@ -135,7 +175,8 @@ fn minutes(text: &str) -> i64 {
         return t.parse().unwrap_or(0);
     }
     let num = |re: &rx::Regex| rx::search(re, t).and_then(|c| c[1].parse::<i64>().ok()).unwrap_or(0);
-    num(rx!(r"(?i)(\d+)\s*(?:stunden|std\.?|h)\b")) * 60 + num(rx!(r"(?i)(\d+)\s*(?:minuten|min\.?)"))
+    num(rx!(r"(?i)(\d+)\s*(?:stunden|std\.?|hours?|hrs?\.?|h)\b")) * 60
+        + num(rx!(r"(?i)(\d+)\s*(?:minuten|minutes?|mins?\.?)"))
 }
 
 /// Names from JSON-LD ("Name", ["A", "B"], [{"name": …}]).
@@ -177,13 +218,93 @@ fn fact(text: &str, label: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The people after a label: the names up to the first text that is no name (the description after the list).
-fn people(text: &str, label: &str) -> Vec<String> {
-    fact(text, label)
+/// The values after a label without a colon ("Length | 11 Hours 56 Minutes", "Read by | A | , | B | and | C"):
+/// every place the label stands, as the label alone may also be a menu entry.
+fn fact_loose(text: &str, label: &str) -> Vec<Vec<String>> {
+    let re =
+        fancy_regex::Regex::new(&format!(r"(?i)\|\s*{label}\s*\|((?:[^|:]{{1,80}}\|){{1,16}})")).expect("valid regex");
+    re.captures_iter(text)
+        .filter_map(Result::ok)
+        .map(|c| {
+            c[1].split('|')
+                .map(|x| x.trim().to_string())
+                .filter(|x| !x.is_empty())
+                .collect()
+        })
+        .collect()
+}
+
+/// A name in a list of credits: a capital first, letters, at most five words, no word of the shop's own.
+fn is_name(n: &str) -> bool {
+    rx::is_match(rx!(r"^\p{Lu}[\p{L}.'’ -]{1,48}$"), n)
+        && n.split(' ').count() <= 5
+        && !rx::is_match(
+            rx!(r"(?i)\b(?:audiobook|audio|download|hörbuch|edition|published|format|by|von|read|cd|mp3)\b"),
+            n,
+        )
+}
+
+/// The names of a list ("A", ",", "B", "and", "C") up to the first text that is no name.
+fn name_list(values: Vec<String>) -> Vec<String> {
+    values
         .into_iter()
         .map(|n| n.trim_end_matches(',').trim().to_string())
-        .take_while(|n| rx::is_match(rx!(r"^\p{Lu}[\p{L}.'’ -]{1,48}$"), n) && n.split(' ').count() <= 5)
+        .filter(|n| !matches!(n.to_lowercase().as_str(), "" | "and" | "und" | "&"))
+        .take_while(|n| is_name(n))
         .collect()
+}
+
+/// The people after a label: the names up to the first text that is no name (the description after the list).
+fn people(text: &str, label: &str) -> Vec<String> {
+    name_list(fact(text, label))
+}
+
+/// The first list of people after a label without a colon.
+fn people_loose(text: &str, label: &str) -> Vec<String> {
+    fact_loose(text, label)
+        .into_iter()
+        .map(name_list)
+        .find(|n| !n.is_empty())
+        .unwrap_or_default()
+}
+
+/// Penguin UK's credits: "by | Mark Hodder | , | Colin Mace (Read by) | Format:" – (authors, narrators).
+fn credits(text: &str) -> (Vec<String>, Vec<String>) {
+    let (mut authors, mut narrators) = (Vec::new(), Vec::new());
+    for list in fact_loose(text, "by") {
+        for v in list {
+            let v = v.trim_end_matches(',').trim();
+            if matches!(v.to_lowercase().as_str(), "" | "and" | "&") {
+                continue;
+            }
+            if let Some(c) = rx::search(rx!(r"(?i)^(.+?)\s*\((?:read by|narrator|narrated by)\)$"), v) {
+                narrators.push(c[1].trim().to_string());
+                continue;
+            }
+            let n = rx::sub(rx!(r"(?i)\s*\((?:author|editor)\)$"), v, "");
+            if !is_name(&n) {
+                break;
+            }
+            authors.push(n);
+        }
+        if !authors.is_empty() || !narrators.is_empty() {
+            break;
+        }
+    }
+    (authors, narrators)
+}
+
+/// The publishers' picture services as big as they make them: Holtzbrinck (Argon) by width, Penguin Random House
+/// has a 700-pixel JPEG of every cover (the page names a small one).
+fn big_cover(url: &str) -> String {
+    if url.contains("holtzbrinck") {
+        return rx::sub(rx!(r"([?&]width=)\d+"), url, "${1}1200");
+    }
+    rx::sub(
+        rx!(r"^(https://images\d*\.penguinrandomhouse\.com/cover/)(\d{13})(?:[?#].*)?$"),
+        url,
+        "${1}700jpg/${2}",
+    )
 }
 
 /// A field of Der Audio Verlag's list of facts: "<span …item-key>ISBN</span><span …item-value>978-…</span>".
@@ -196,6 +317,21 @@ fn pair(html: &str, key: &str) -> Option<String> {
 }
 
 fn iso_date(text: &str) -> String {
+    // "Apr 05, 2022", "April 5, 2022"
+    if let Some(c) = rx::search(
+        rx!(r"(?i)\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\s+(\d{1,2}),?\s+(\d{4})"),
+        text,
+    ) {
+        let months = [
+            "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
+        ];
+        let m = months.iter().position(|x| c[1].eq_ignore_ascii_case(x)).unwrap_or(0) + 1;
+        return format!("{}-{m:02}-{:0>2}", &c[3], &c[2]);
+    }
+    // "25/06/2020" (day first, as in Britain)
+    if let Some(c) = rx::search(rx!(r"\b(\d{1,2})/(\d{1,2})/(\d{4})\b"), text) {
+        return format!("{}-{:0>2}-{:0>2}", &c[3], &c[2], &c[1]);
+    }
     if let Some(c) = rx::search(rx!(r"(\d{1,2})\.(\d{1,2})\.(\d{2,4})"), text) {
         let y = if c[3].len() == 2 {
             format!("20{}", &c[3])
@@ -225,10 +361,17 @@ fn json_ld(html: &str) -> Value {
         let Ok(j) = serde_json::from_str::<Value>(&raw) else {
             continue;
         };
-        let all: Vec<Value> = match &j["@graph"] {
+        let mut all: Vec<Value> = match &j["@graph"] {
             Value::Array(g) => g.clone(),
             _ => vec![j.clone()],
         };
+        // a WebPage whose main entity is the book (Penguin Random House)
+        let inner: Vec<Value> = all
+            .iter()
+            .map(|x| x["mainEntity"].clone())
+            .filter(|x| !x.is_null())
+            .collect();
+        all.extend(inner);
         if let Some(b) = all.into_iter().find(is_book) {
             return b;
         }
@@ -262,13 +405,18 @@ pub fn parse_page(html: &str, url: &str, p: &Publisher) -> Option<Value> {
         .or_else(|| og.first().cloned().filter(|x| !x.is_empty()))
         .map(|x| {
             rx::sub(
-                rx!(r"\s+[-–|]\s+(?:Hörbuch Hamburg|Argon Verlag|Der Audio Verlag)\s*$"),
+                rx!(r"\s+[-–|]\s+(?:Hörbuch Hamburg|Argon Verlag|Der Audio Verlag|PenguinRandomHouse\.com.*)\s*$"),
                 x.trim(),
                 "",
             )
         })?;
     let mut narrators = names(&ld["readBy"]);
-    for n in people(&text, "Sprecher") {
+    let (credited, credited_narrators) = credits(&text);
+    for n in people(&text, "Sprecher")
+        .into_iter()
+        .chain(people_loose(&text, "Read by"))
+        .chain(credited_narrators)
+    {
         if !narrators.contains(&n) {
             narrators.push(n);
         }
@@ -291,12 +439,17 @@ pub fn parse_page(html: &str, url: &str, p: &Publisher) -> Option<Value> {
         let only: Vec<String> = all.iter().filter(|a| !narrators.contains(a)).cloned().collect();
         authors = if only.is_empty() { all } else { only };
     }
+    if authors.is_empty() {
+        authors = credited;
+    }
     if authors.is_empty() && og.len() >= 3 {
         authors = vec![og[1].clone()];
     }
     let runtime = [ld["duration"].as_str().unwrap_or_default().to_string()]
         .into_iter()
         .chain(fact(&text, "Laufzeit").into_iter().take(1))
+        .chain(fact(&text, "Length").into_iter().take(1))
+        .chain(fact_loose(&text, "Length").into_iter().filter_map(|v| v.into_iter().next()))
         .chain(rx::search(rx!(r"(?i)detail-facts__duration\D{1,80}?(\d+)\D{1,120}?unit\D{1,5}?H\b(?:\D{1,120}?duration\D{1,5}?(\d+))?"), html)
             .map(|c| format!("{} h {} min", &c[1], c.get(2).map_or("0", |m| m.as_str()))))
         .map(|x| minutes(&x))
@@ -316,16 +469,27 @@ pub fn parse_page(html: &str, url: &str, p: &Publisher) -> Option<Value> {
         .or_else(|| rx::search(rx!(r"97[89][\d-]{10,14}"), url).map(|c| digits(&c[0])))
         .filter(|d| d.len() == 13)
         .unwrap_or_default();
-    let cover = [&ld["image"], &ld["image"]["url"]]
-        .into_iter()
-        .find_map(|v| v.as_str().map(str::to_string))
-        .or_else(|| Some(meta(html, "og:image")).filter(|x| !x.is_empty()))
-        // the publishers' picture services make it as big as asked
-        .map(|c| rx::sub(rx!(r"([?&]width=)\d+"), &c, "${1}1200"));
-    let publisher = names(&ld["publisher"])
+    let cover = [
+        &ld["image"],
+        &ld["image"]["url"],
+        &ld["image"][0],
+        &ld["image"][0]["url"],
+    ]
+    .into_iter()
+    .find_map(|v| v.as_str().filter(|x| x.starts_with("https://")).map(str::to_string))
+    .or_else(|| Some(meta(html, "og:image")).filter(|x| x.starts_with("https://")))
+    .map(|c| big_cover(&c));
+    // what the page shows first: Penguin Random House's data says only "Audio" for "Random House Audio"
+    let publisher = fact(&text, "Verlag")
         .into_iter()
         .next()
-        .or_else(|| fact(&text, "Verlag").into_iter().next())
+        .or_else(|| fact(&text, "Imprint").into_iter().next())
+        .or_else(|| {
+            fact_loose(&text, "Published by")
+                .into_iter()
+                .find_map(|v| v.into_iter().next())
+        })
+        .or_else(|| names(&ld["publisher"]).into_iter().next())
         .unwrap_or_else(|| p.name.to_string());
     let date = [ld["datePublished"].as_str().unwrap_or_default().to_string()]
         .into_iter()
@@ -334,6 +498,12 @@ pub fn parse_page(html: &str, url: &str, p: &Publisher) -> Option<Value> {
         .chain(fact(&text, "Veröffentlichung").into_iter().take(1))
         // Der Audio Verlag: "VERÖFFENTLICHUNG | 27.09.23" as a pair of fields, without a colon
         .chain(pair(html, "Veröffentlichung"))
+        .chain(fact(&text, "Published").into_iter().take(1))
+        .chain(
+            fact_loose(&text, "Published on")
+                .into_iter()
+                .filter_map(|v| v.into_iter().next()),
+        )
         .map(|x| iso_date(&x))
         .find(|x| !x.is_empty())
         .unwrap_or_default();
@@ -360,6 +530,14 @@ pub fn parse_page(html: &str, url: &str, p: &Publisher) -> Option<Value> {
             Value::Null
         };
     let opt = |x: String| if x.is_empty() { Value::Null } else { json!(x) };
+    // read without its address (a search that landed on the product page): the page's own
+    let page_url = if url.is_empty() {
+        Some(meta(html, "og:url"))
+            .filter(|u| u.starts_with(&format!("https://{}/", p.host)))
+            .unwrap_or_default()
+    } else {
+        url.to_string()
+    };
     Some(crate::audible::book(
         p.key,
         json!({
@@ -368,8 +546,8 @@ pub fn parse_page(html: &str, url: &str, p: &Publisher) -> Option<Value> {
             "narrators": narrators.into_iter().take(8).collect::<Vec<_>>(),
             "series": opt(rx::sub(rx!(r"\s*\(\d+\)\s*$"), &series, "")),
             "series_position": position, "publisher": publisher,
-            "release_date": opt(date), "runtime_min": runtime, "language": "German", "format_type": format_type,
-            "description": description, "isbn": opt(isbn), "cover_url": cover, "url": url,
+            "release_date": opt(date), "runtime_min": runtime, "language": p.language, "format_type": format_type,
+            "description": description, "isbn": opt(isbn), "cover_url": cover, "url": page_url,
         }),
     ))
 }
@@ -452,6 +630,79 @@ mod tests {
             (Some(38 * 60 + 51), Some("9783742429148"))
         );
         assert_eq!(b["release_date"], "2023-09-27");
+    }
+
+    #[test]
+    fn english_publishers_pages_read_alike() {
+        // Penguin Random House: a search for the number lands on the product page; the book is the page's main
+        // entity, the credits and the length stand in the text without a colon
+        let prh = r#"<meta property="og:url" content="https://www.penguinrandomhouse.com/books/677234/lessons-in-chemistry-by-bonnie-garmus/9780593507537"/>
+<script type="application/ld+json">{"@context":"https:\/\/schema.org","@type":"WebPage","mainEntity":{"@type":"Book","author":"Bonnie Garmus","image":"https:\/\/images.penguinrandomhouse.com\/cover\/9780593507537","inLanguage":"English","isbn":"9780593507537","name":"Lessons in Chemistry","publisher":"Audio"}}</script>
+<div>By <a>Bonnie Garmus</a></div><div>Read by <a>Miranda Raison</a>, <a>Bonnie Garmus</a> and <a>Pandora Sykes</a></div><span>Audiobook Download</span>
+<h3>Product Details</h3><dl><dt>ISBN</dt><dd>9780593507537</dd><dt>Published on</dt><dd>Apr 05, 2022</dd><dt>Published by</dt><dd>Random House Audio</dd><dt>Length</dt><dd>11 Hours 56 Minutes</dd></dl>"#;
+        let b = parse_page(prh, "", by_key("prh").unwrap()).unwrap();
+        assert_eq!(
+            (b["title"].as_str(), b["language"].as_str()),
+            (Some("Lessons in Chemistry"), Some("English"))
+        );
+        assert_eq!(b["authors"], json!(["Bonnie Garmus"]));
+        assert_eq!(
+            b["narrators"],
+            json!(["Miranda Raison", "Bonnie Garmus", "Pandora Sykes"])
+        );
+        assert_eq!(
+            (b["runtime_min"].as_i64(), b["release_date"].as_str()),
+            (Some(716), Some("2022-04-05"))
+        );
+        assert_eq!(b["publisher"], "Random House Audio");
+        // the page names a small picture; the service has a 700-pixel JPEG of every cover
+        assert_eq!(
+            b["cover_url"],
+            "https://images.penguinrandomhouse.com/cover/700jpg/9780593507537"
+        );
+        assert!(b["url"].as_str().unwrap().ends_with("/9780593507537"));
+
+        let uk = r#"<meta property="og:title" content="Sexton Blake Versus the Master Crooks">
+<meta property="og:image" content="https://cdn.penguin.co.uk/dam-assets/books/9781786182906/9781786182906-jacket-large.jpg">
+<h1>Sexton Blake Versus the Master Crooks</h1><p>by <a>Mark Hodder</a>, <a>Colin Mace (Read by)</a></p><p>Format:</p><p>Audio Download</p>
+<ul><li>Imprint: Penguin Audio</li><li>Published: 25/06/2020</li><li>ISBN: 9781786182906</li><li>Length: 529 minutes</li></ul>"#;
+        let b = parse_page(
+            uk,
+            "https://www.penguin.co.uk/books/321455/x/9781786182906",
+            by_key("penguinuk").unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            (b["authors"].clone(), b["narrators"].clone()),
+            (json!(["Mark Hodder"]), json!(["Colin Mace"]))
+        );
+        assert_eq!(
+            (b["runtime_min"].as_i64(), b["isbn"].as_str()),
+            (Some(529), Some("9781786182906"))
+        );
+        assert_eq!(
+            (b["publisher"].as_str(), b["release_date"].as_str()),
+            (Some("Penguin Audio"), Some("2020-06-25"))
+        );
+        assert!(b["cover_url"].as_str().unwrap().ends_with("-jacket-large.jpg"));
+    }
+
+    #[test]
+    fn each_publisher_is_asked_only_for_numbers_of_its_language() {
+        let asked = |isbn: &str| ALL.iter().filter(|p| p.serves(isbn)).map(|p| p.key).collect::<Vec<_>>();
+        assert_eq!(asked("9783732410248"), ["argon", "dav", "hoerbuchhamburg"]);
+        assert_eq!(asked("9780593507537"), ["prh", "penguinuk"]);
+        assert_eq!(asked("9781786182906"), ["prh", "penguinuk"]);
+        assert!(asked("9782070360024").is_empty()); // French
+        // the picture services as big as they make them, others left alone
+        assert_eq!(
+            big_cover("https://cdn.holtzbrinck-buchverlage.de/argon/x.png?width=520&fit=crop"),
+            "https://cdn.holtzbrinck-buchverlage.de/argon/x.png?width=1200&fit=crop"
+        );
+        assert_eq!(
+            big_cover("https://example.org/c.jpg?width=300"),
+            "https://example.org/c.jpg?width=300"
+        );
     }
 
     #[test]
