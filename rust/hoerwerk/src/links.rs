@@ -54,6 +54,8 @@ pub fn shop_of(url: &str) -> Option<&'static str> {
         Some("thalia")
     } else if h == crate::penguin::HOST || h == "penguin.de" {
         Some("penguin")
+    } else if let Some(p) = crate::publishers::of_host(&h) {
+        Some(p.key)
     } else {
         None
     }
@@ -492,6 +494,10 @@ fn page_link(url: &str, source: &str) -> Res<Value> {
         return crate::penguin::parse_page(&html, url)
             .ok_or_else(|| LinkError(t("Auf der Seite wurde kein Hörbuch gefunden", &[])));
     }
+    if let Some(p) = crate::publishers::by_key(source) {
+        return crate::publishers::parse_page(&html, url, p)
+            .ok_or_else(|| LinkError(t("Auf der Seite wurde kein Hörbuch gefunden", &[])));
+    }
     parse_product_page(&html, url, source)
 }
 
@@ -517,8 +523,9 @@ pub fn fetch(url: &str, client: &Client) -> Res<Value> {
         Some("bookbeat") => bookbeat_link(&url),
         Some("thalia") => page_link(&url, "thalia"),
         Some("penguin") => page_link(&url, "penguin"),
+        Some(key) if crate::publishers::by_key(key).is_some() => page_link(&url, key),
         _ => Err(LinkError(t(
-            "Nur Links von Audible, BookBeat, Thalia und Penguin werden unterstützt",
+            "Nur Links von Audible, BookBeat, Thalia, Penguin, Argon, Der Audio Verlag und Hörbuch Hamburg werden unterstützt",
             &[],
         ))),
     }

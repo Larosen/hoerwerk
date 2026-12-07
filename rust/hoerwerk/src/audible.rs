@@ -1562,6 +1562,7 @@ fn host_ok(url: &str) -> bool {
                 | "musicbrainz.org"
                 | crate::penguin::HOST
         )
+        || crate::publishers::of_host(&hostname(url)).is_some_and(|p| p.host == hostname(url).to_lowercase())
 }
 
 fn provider_json(url: &str) -> Result<Value> {
@@ -1988,7 +1989,15 @@ impl Default for Providers {
             client: Client::default(),
             get: Box::new(provider_json),
             get_text: Box::new(provider_text),
-            fallbacks: vec!["audnexus", "apple", "openlibrary", "dnb", "applemusic", "penguin"],
+            fallbacks: vec![
+                "audnexus",
+                "apple",
+                "openlibrary",
+                "dnb",
+                "applemusic",
+                "penguin",
+                "publishers",
+            ],
         }
     }
 }
@@ -2030,6 +2039,15 @@ impl Providers {
             let hits = (self.get_text)(&format!("https://services.dnb.de/sru/dnb?{}", form(&params)))
                 .and_then(|x| parse_dnb(&x));
             take("Deutsche Nationalbibliothek", hits, &mut found);
+        }
+        if self.fallbacks.contains(&"publishers") {
+            // the publishers' own shops (Argon, Der Audio Verlag, Hörbuch Hamburg) by the number: a page only for
+            // their own editions, so an unknown number costs one request and finds nothing
+            for p in crate::publishers::ALL.iter() {
+                if let Some(b) = self.publisher_edition(p, isbn13) {
+                    take(p.name, Ok(vec![b]), &mut found);
+                }
+            }
         }
         if self.fallbacks.contains(&"penguin") {
             // the publisher's shop knows only its own editions: an unknown number is a "not found" page, no error
@@ -2295,6 +2313,70 @@ impl Providers {
             .collect())
     }
 
+    /// The audio book publishers' own shops (Der Audio Verlag, Hörbuch Hamburg): their search with the title's
+    /// words, the first few product pages whose address holds the title.
+    fn publishers(&self, hints: &Value) -> Vec<(&'static str, Result<Vec<Value>>)> {
+        let title = if s(hints, "title").is_empty() {
+            s(hints, "query")
+        } else {
+            s(hints, "title")
+        };
+        let words: Vec<String> = rx::findall(rx!(r"[\wäöüßÄÖÜ]+"), title)
+            .into_iter()
+            .filter(|w| w.chars().count() >= 2)
+            .take(6)
+            .collect();
+        if words.is_empty() {
+            return Vec::new();
+        }
+        let mut out = Vec::new();
+        for p in crate::publishers::ALL.iter() {
+            let Some(url) = p.search_url(&words.join(" ")) else {
+                continue;
+            };
+            let hits = (self.get_text)(&url).map(|html| {
+                p.links(&html, &words)
+                    .iter()
+                    .take(3)
+                    .filter_map(|u| crate::publishers::parse_page(&(self.get_text)(u).ok()?, u, p))
+                    .collect()
+            });
+            out.push((p.name, hits));
+        }
+        out
+    }
+
+    /// The publisher's own page of one edition (by its ISBN: the address, else the shop's search for the number).
+    fn publisher_edition(&self, p: &crate::publishers::Publisher, isbn13: &str) -> Option<Value> {
+        let url = match p.isbn_url(isbn13) {
+            Some(u) => u,
+            None => p.link_of(&(self.get_text)(&p.search_url(isbn13)?).ok()?, isbn13)?,
+        };
+        crate::publishers::parse_page(&(self.get_text)(&url).ok()?, &url, p).filter(|b| s(b, "isbn") == isbn13)
+    }
+
+    /// Library records whose publisher has its own shop (Argon, Der Audio Verlag, Hörbuch Hamburg): that shop's
+    /// page of the same ISBN – cover, runtime and narrators the library often lacks.
+    fn publisher_editions(&self, found: &[Value]) -> Vec<Value> {
+        if !self.fallbacks.contains(&"publishers") {
+            return Vec::new();
+        }
+        let mut seen: Vec<String> = Vec::new();
+        let mut out = Vec::new();
+        for b in found.iter().filter(|b| s(b, "source") == "dnb") {
+            let isbn = s(b, "isbn");
+            let Some(p) = crate::publishers::of_name(s(b, "publisher")) else {
+                continue;
+            };
+            if isbn.len() != 13 || seen.iter().any(|x| x == isbn) || seen.len() >= 3 {
+                continue;
+            }
+            seen.push(isbn.to_string());
+            out.extend(self.publisher_edition(p, isbn));
+        }
+        out
+    }
+
     /// Apple Music albums for CDs that are no audiobook anywhere: the first few hits, each with the sum of its
     /// track lengths (one more request per album) – so the runtime can be compared with the files.
     fn apple_albums(&self, hints: &Value, region: &str) -> Result<Vec<Value>> {
@@ -2520,6 +2602,31 @@ impl Providers {
                 }
             }
         }
+        if self.fallbacks.contains(&"publishers") {
+            let mut hits = self.publisher_editions(&found);
+            for (name, h) in self.publishers(hints) {
+                match h {
+                    Err(e) => notes.push(format!("{name}: {e}")),
+                    Ok(h) => hits.extend(h),
+                }
+            }
+            let mut urls: Vec<String> = Vec::new();
+            hits.retain(|b| {
+                let new = !urls.iter().any(|u| u == s(b, "url"));
+                urls.push(s(b, "url").to_string());
+                new
+            });
+            for p in crate::publishers::ALL.iter() {
+                let n = hits.iter().filter(|b| s(b, "source") == p.key).count();
+                if n > 0 {
+                    notes.push(t(
+                        "{n} Treffer bei {source}",
+                        &[("n", &n.to_string()), ("source", p.name)],
+                    ));
+                }
+            }
+            found.extend(hits);
+        }
         if self.fallbacks.contains(&"applemusic") {
             match self.apple_albums(hints, region) {
                 Err(e) => notes.push(format!("Apple Music: {e}")),
@@ -2565,10 +2672,11 @@ pub fn auto_match(ranked: &[Value], threshold: f64) -> Option<Value> {
         return Some(b);
     }
     // A CD from the German National Library has runtime and often narrators too, an album on Apple Music the length
-    // of its tracks, the publisher's own page on penguin.de both: only when title, author and runtime all fit closely and nothing from Audible competes
+    // of its tracks, the publisher's own page (penguin.de, Argon, Der Audio Verlag, Hörbuch Hamburg) both: only when title, author and runtime all fit closely and nothing from Audible competes
     let top = ranked.first()?;
     let m = &top["match"];
-    let strict = matches!(s(top, "source"), "dnb" | "applemusic" | "penguin")
+    let strict = (matches!(s(top, "source"), "dnb" | "applemusic" | "penguin")
+        || crate::publishers::by_key(s(top, "source")).is_some())
         && m["title"].as_f64().unwrap_or(0.0) >= 0.9
         && m["author"].as_f64().unwrap_or(0.0) >= 0.8
         && m["duration"].as_f64().unwrap_or(0.0) >= 0.95;
@@ -2702,6 +2810,72 @@ mod tests {
             r#"<?xml version="1.0" encoding="UTF-8"?><searchRetrieveResponse xmlns="http://www.loc.gov/zing/srw/"><records>{}</records></searchRetrieveResponse>"#,
             records.concat()
         )
+    }
+
+    #[test]
+    fn the_publishers_own_pages_add_cover_and_runtime() {
+        let cd = dnb_record(
+            "1361234567",
+            r#"<datafield tag="245" ind1="1" ind2="0"><subfield code="a">Thomas-Mann-Box</subfield></datafield>
+<datafield tag="100" ind1="1" ind2=" "><subfield code="a">Mann, Thomas</subfield><subfield code="4">aut</subfield></datafield>
+<datafield tag="020" ind1=" " ind2=" "><subfield code="a">9783732410248</subfield></datafield>
+<datafield tag="264" ind1=" " ind2="1"><subfield code="b">Argon Verlag</subfield></datafield>"#,
+        );
+        let answer = dnb_answer(&[cd]);
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let log = asked.clone();
+        let providers = Providers {
+            client: Client::new(Box::new(|_| Ok(json!({"products": []})))),
+            get: Box::new(|_| err("offline".into())),
+            get_text: Box::new(move |url| {
+                log.lock().unwrap().push(url.to_string());
+                if url.contains("services.dnb.de") {
+                    return Ok(answer.clone());
+                }
+                if url == "https://www.argon-verlag.de/hoerbuch/x-9783732410248" {
+                    return Ok(r#"<script type="application/ld+json">{"@type":"Audiobook","name":"Thomas-Mann-Box","author":"Thomas Mann","image":"https://cdn.holtzbrinck-buchverlage.de/argon/x.png?width=520"}</script>
+<li>Laufzeit: 60 Stunden 0 Minuten</li><li>ISBN: 978-3-7324-1024-8</li>"#
+                        .to_string());
+                }
+                if url.starts_with("https://der-audio-verlag.de/?s=") {
+                    return Ok(r#"<a href="https://der-audio-verlag.de/hoerbuecher/thomas-mann-box-mann-thomas-978-3-7424-0000-1/">x</a>
+<a href="https://der-audio-verlag.de/hoerbuecher/die-jahre-ernaux-annie-978-3-7424-1032-0/">y</a>"#
+                        .to_string());
+                }
+                if url.contains("/hoerbuecher/thomas-mann-box") {
+                    return Ok(r#"<meta property="og:title" content="Thomas-Mann-Box – Thomas Mann – Lesung mit Gert Westphal – Hörbuch – Der Audio Verlag">
+<span class="detail-facts__duration">12</span><span class="detail-facts__duration-unit">H</span>"#
+                        .to_string());
+                }
+                Ok("<html></html>".to_string())
+            }),
+            fallbacks: vec!["dnb", "publishers"],
+        };
+        let hints = json!({"title": "Thomas-Mann-Box", "author": "Thomas Mann", "duration": 216000.0});
+        let (ranked, notes) = providers.lookup(&hints, "de", true);
+        let argon = ranked.iter().find(|b| s(b, "source") == "argon").expect("Argon's page");
+        assert_eq!(argon["runtime_min"], 3600);
+        assert!(s(argon, "cover_url").contains("width=1200"));
+        let dav = ranked
+            .iter()
+            .find(|b| s(b, "source") == "dav")
+            .expect("Der Audio Verlag's page");
+        assert_eq!(
+            (dav["runtime_min"].as_i64(), dav["narrators"].clone()),
+            (Some(720), json!(["Gert Westphal"]))
+        );
+        // the runtime fits: Argon's edition is first and taken like a CD from the library
+        assert_eq!(s(&ranked[0], "source"), "argon", "{ranked:?} {notes:?}");
+        assert!(notes.iter().any(|n| n.contains("Argon")), "{notes:?}");
+        // what the search showed besides was not opened
+        assert!(!asked.lock().unwrap().iter().any(|u| u.contains("die-jahre")));
+        assert!(auto_match(&ranked, 0.8).is_some());
+        // by the number alone: the publishers are asked directly, also when the library does not know it
+        let (hits, _) = providers.by_isbn("9783732410248", "de");
+        assert!(
+            hits.iter().any(|b| s(b, "source") == "argon" && b["isbn_hit"] == true),
+            "{hits:?}"
+        );
     }
 
     #[test]
