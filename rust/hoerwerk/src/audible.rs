@@ -843,10 +843,18 @@ impl Client {
                 .unwrap_or(0.0)
         };
         let r = &p["rating"]["overall_distribution"];
+        let mut runtime_min = num(&p["runtime_length_min"]) as i64;
+        if runtime_min == 0 && s(p, "content_delivery_type") == "PodcastParent" {
+            // a podcast season: as long as its episodes – so a file filed as the wrong season shows
+            runtime_min = self
+                .episodes(asin, region)
+                .map(|e| e.iter().map(|x| x.1).sum())
+                .unwrap_or(0);
+        }
         Ok(Basics {
             rating: num(&r["display_average_rating"]),
             ratings: num(&r["num_ratings"]) as i64,
-            runtime_min: num(&p["runtime_length_min"]) as i64,
+            runtime_min,
         })
     }
 
@@ -972,6 +980,44 @@ impl Client {
         };
         books.truncate(limit);
         Ok(json!({"asin": series_asin, "title": title, "books": books}))
+    }
+
+    /// The episodes of a podcast season in their order: (title, minutes). Two requests: the season's list of
+    /// episodes, then their titles and lengths (50 at a time).
+    pub fn episodes(&self, asin: &str, region: &str) -> Result<Vec<(String, i64)>> {
+        let data = self.cached(&format!(
+            "{}/1.0/catalog/products/{asin}?response_groups=relationships",
+            api_host(region)
+        ))?;
+        let mut kids: Vec<(f64, String)> = data["product"]["relationships"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|r| s(r, "relationship_type") == "episode" && !s(r, "asin").is_empty())
+            .map(|r| {
+                (
+                    s(r, "sort").parse::<f64>().unwrap_or(f64::MAX),
+                    s(r, "asin").to_string(),
+                )
+            })
+            .collect();
+        kids.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        let mut known: HashMap<String, (String, i64)> = HashMap::new();
+        for chunk in kids.chunks(50).take(4) {
+            let asins = chunk.iter().map(|k| k.1.as_str()).collect::<Vec<_>>().join(",");
+            let page = self.cached(&format!(
+                "{}/1.0/catalog/products?asins={asins}&response_groups=product_attrs",
+                api_host(region)
+            ))?;
+            for p in page["products"].as_array().into_iter().flatten() {
+                let mins = p["runtime_length_min"]
+                    .as_i64()
+                    .or_else(|| s(p, "runtime_length_min").parse().ok())
+                    .unwrap_or(0);
+                known.insert(s(p, "asin").to_string(), (s(p, "title").trim().to_string(), mins));
+            }
+        }
+        Ok(kids.into_iter().filter_map(|(_, a)| known.remove(&a)).collect())
     }
 
     /// Audnexus chapter data: {accurate, runtime_ms, chapters: [{start, title}]} – None when there is none.
@@ -1485,7 +1531,21 @@ pub fn lookup(client: &Client, hints: &Value, region: &str, limit: usize) -> Res
         );
         hints["query"] = json!(alt);
     }
-    let books: Vec<Value> = order.into_iter().filter_map(|k| results.remove(&k)).collect();
+    let mut books: Vec<Value> = order.into_iter().filter_map(|k| results.remove(&k)).collect();
+    // a podcast season has no runtime of its own: the sum of its episodes, so that the length tells the seasons
+    // apart; their titles stay with it (a file's chapters are named after them)
+    for b in books
+        .iter_mut()
+        .filter(|b| b["podcast_season"] == true && b["runtime_min"].as_i64().unwrap_or(0) == 0)
+        .take(8)
+    {
+        if let Ok(eps) = client.episodes(&text_of(&b["asin"]), region)
+            && !eps.is_empty()
+        {
+            b["runtime_min"] = json!(eps.iter().map(|e| e.1).sum::<i64>());
+            b["episodes"] = json!(eps.iter().take(150).map(|e| e.0.clone()).collect::<Vec<_>>());
+        }
+    }
     Ok(rank(&books, &hints))
 }
 
@@ -2906,6 +2966,39 @@ mod tests {
         assert_eq!(books[0]["narrators"], json!(["David Elevenlabs"]));
         assert_eq!(marc_name("Gerda Strehlow, Gerda"), "Gerda Strehlow");
         assert_eq!(marc_name("Strehlow, Gerda"), "Gerda Strehlow");
+    }
+
+    #[test]
+    fn a_podcast_season_is_as_long_as_its_episodes() {
+        let client = Client::new(Box::new(|url| {
+            if url.contains("response_groups=relationships") {
+                let season = if url.contains("/S1SEASON1") { "1" } else { "5" };
+                return Ok(json!({"product": {"relationships": [
+                    {"relationship_type": "episode", "asin": format!("E{season}B"), "sort": "2"},
+                    {"relationship_type": "episode", "asin": format!("E{season}A"), "sort": "1"},
+                    {"relationship_type": "season", "asin": "X"}]}}));
+            }
+            if url.contains("asins=") {
+                let (a, b) = if url.contains("E1A") { (150, 153) } else { (200, 196) };
+                let pre = if url.contains("E1A") { "E1" } else { "E5" };
+                return Ok(json!({"products": [
+                    {"asin": format!("{pre}B"), "title": "Flg. 2 - Zwei", "runtime_length_min": b.to_string()},
+                    {"asin": format!("{pre}A"), "title": "Flg. 1 - Eins", "runtime_length_min": a}]}));
+            }
+            let season = |asin: &str, n: &str| {
+                json!({"asin": asin, "title": format!("Wahre Verbrechen: Staffel {n}"),
+                "content_delivery_type": "PodcastParent", "language": "german",
+                "authors": [{"name": "Wahre Verbrechen"}]})
+            };
+            Ok(json!({"products": [season("S5SEASON5", "5"), season("S1SEASON1", "1")]}))
+        }));
+        // a file of 5 h 09: season 1 (5 h 03), not season 5 (6 h 36)
+        let hints = json!({"query": "Wahre Verbrechen Original Podcast", "duration": 18540.0});
+        let ranked = lookup(&client, &hints, "de", 10).unwrap();
+        assert_eq!(s(&ranked[0], "asin"), "S1SEASON1", "{ranked:?}");
+        assert_eq!(ranked[0]["runtime_min"], 303);
+        assert_eq!(ranked[0]["episodes"], json!(["Flg. 1 - Eins", "Flg. 2 - Zwei"]));
+        assert_eq!(ranked[1]["runtime_min"], 396);
     }
 
     #[test]

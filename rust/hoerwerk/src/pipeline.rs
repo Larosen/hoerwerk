@@ -2869,6 +2869,62 @@ impl Pipeline {
         Some(b)
     }
 
+    /// A podcast season among the candidates whose episodes are the file's chapters (or the files' titles): the
+    /// one season that holds most of them – at least half, and clearly more than any other.
+    fn by_episodes(&self, slot: &JobRef, ranked: &[Value]) -> Option<(Value, f64)> {
+        let seasons: Vec<&Value> = ranked
+            .iter()
+            .filter(|c| c["episodes"].as_array().is_some_and(|e| !e.is_empty()))
+            .collect();
+        if seasons.is_empty() {
+            return None;
+        }
+        let (source, files) = {
+            let j = slot.lock();
+            (PathBuf::from(&j.source), j.files.clone())
+        };
+        let folder = if source.is_dir() {
+            source.clone()
+        } else {
+            source.parent()?.to_path_buf()
+        };
+        let names: Vec<String> = if files.len() == 1 {
+            crate::encoder::file_chapters(&folder.join(&files[0]))
+                .into_iter()
+                .map(|c| c.title)
+                .collect()
+        } else {
+            files
+                .iter()
+                .map(|f| {
+                    let tag = s(&probe_cached(&folder.join(f))["tags"], "title").trim().to_string();
+                    if tag.is_empty() { base_name(f) } else { tag }
+                })
+                .collect()
+        };
+        let mut scored: Vec<(f64, &Value)> = seasons
+            .into_iter()
+            .map(|c| {
+                let eps: Vec<&str> = c["episodes"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect();
+                (crate::chapters::episodes_fit(&names, &eps), c)
+            })
+            .collect();
+        scored.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
+        let (top, b) = scored[0];
+        let next = scored.get(1).map_or(0.0, |x| x.0);
+        if top < 0.5 || next > top / 2.0 {
+            return None;
+        }
+        let mut b = b.clone();
+        b["match"]["episodes"] = json!(top);
+        Some((b, top))
+    }
+
     fn do_match(&self, app: &Arc<App>, slot: &JobRef) {
         let s_ = app.settings();
         let mode = sval(&s_, "ab_match", "auto");
@@ -2992,6 +3048,26 @@ impl Pipeline {
             slot.say(&t(
                 "Die {n} Tracks passen Sekunde für Sekunde zu „{title}“",
                 &[("n", &slot.lock().files.len().to_string()), ("title", s(&b, "title"))],
+            ));
+            {
+                let mut j = slot.lock();
+                let id = candidate_id(&b);
+                j.candidates.retain(|c| candidate_id(c) != id);
+                j.candidates.insert(0, b.clone());
+            }
+            if mode == "auto" {
+                best = Some(b);
+            }
+        } else if best.is_none()
+            && let Some((b, hits)) = self.by_episodes(slot, &ranked)
+        {
+            // a podcast season: the file's chapters are its episodes
+            slot.say(&t(
+                "{n} % der Kapitel sind Folgen von „{title}“",
+                &[
+                    ("n", &((hits * 100.0).round() as i64).to_string()),
+                    ("title", s(&b, "title")),
+                ],
             ));
             {
                 let mut j = slot.lock();
