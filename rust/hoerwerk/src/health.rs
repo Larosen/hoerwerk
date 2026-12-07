@@ -640,7 +640,7 @@ fn check_entry(app: &App, entry: &Value) -> Item {
     let mut issues = judge(entry, &book, &chapters, duration, &name);
     // inside the folder: the same recording twice, and what tools left behind
     let mut files: Vec<String> = Vec::new();
-    let copies = media::copies(&folder, &media::collect_audio(&folder));
+    let copies = media::duplicates(&folder, &media::collect_audio(&folder));
     if !copies.is_empty() {
         issues.push("copies".into());
         files.extend(copies.into_iter().map(|(c, o)| format!("{c}|{o}")));

@@ -1247,6 +1247,28 @@ class Processing(ContractTest):
         detail = self.admin.get(f'/api/audiobooks/{job["id"]}')
         self.assertTrue(any("Ohne Ton übersprungen" in line for line in detail["log"]), detail["log"])
 
+    def test_the_book_twice_in_its_folder_is_read_once(self):
+        """The book a second time in its folder – its MP3s beside the M4A, a sync tool's "(1)" of a track – is read once:
+        the M4A stays, the copies are left out and named on the job."""
+        tags = {"artist": "Ella Echo", "album_artist": "Ella Echo", "album": "Das Zwillingsbuch", "genre": "Hörbuch"}
+        name = "Ella Echo - Das Zwillingsbuch"
+        tmp = os.path.join(self.server.dir, ".incoming", name)
+        tone(os.path.join(tmp, "01.mp3"), 310, {**tags, "title": "Eins", "track": "1"})
+        tone(os.path.join(tmp, "02.mp3"), 310, {**tags, "title": "Zwei", "track": "2"})
+        shutil.copyfile(os.path.join(tmp, "02.mp3"), os.path.join(tmp, "02 (1).mp3"))
+        meta = [x for k, v in tags.items() for x in ("-metadata", f"{k}={v}")]
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=f=330:d=620",
+                        "-ac", "1", "-b:a", "32k", *meta, os.path.join(tmp, "Das Zwillingsbuch.m4a")], check=True)
+        os.rename(tmp, os.path.join(self.server.inbox, name))
+        self.server.scan_now()
+        job = self.job(name)
+        detail = self.admin.get(f'/api/audiobooks/{job["id"]}')
+        self.assertEqual(detail["files"], ["Das Zwillingsbuch.m4a"], detail["log"])
+        self.assertAlmostEqual(detail["duration"], 620, delta=3)
+        log = "\n".join(detail["log"])
+        self.assertIn("Doppelte Datei übersprungen: 02 (1).mp3", log)
+        self.assertIn("Doppelte Datei übersprungen: 01.mp3 (gleich wie Das Zwillingsbuch.m4a)", log)
+
     def test_pack_becomes_one_job_per_volume(self):
         tmp = os.path.join(self.server.dir, ".incoming", "Paula Pack - Reihe 01-02")
         for vol, title in ((1, "Erster Fall"), (2, "Zweiter Fall")):

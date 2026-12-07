@@ -2074,5 +2074,12 @@
  "Von zwei Fassungen bleibt die vollständigere: M4B, mit Audible-Verknüpfung, mit Cover, in besserem Zustand, die neuere. Doppelte Dateien und Reste von Programmen (.tmp, .part, accessTest) können aus dem Ordner – das Hörbuch bleibt.": "Of two copies the more complete one stays: M4B, linked to Audible, with a cover, in better condition, the newer one. Duplicate files and leftovers of programs (.tmp, .part, accessTest) can leave the folder – the audiobook stays.",
  "Auf der Seite wurde kein Hörbuch gefunden": "No audiobook was found on the page",
  "Die {n} Tracks passen Sekunde für Sekunde zu „{title}“": "All {n} tracks fit “{title}” to the second",
- "{n} % der Kapitel sind Folgen von „{title}“": "{n} % of the chapters are episodes of “{title}”"
+ "{n} % der Kapitel sind Folgen von „{title}“": "{n} % of the chapters are episodes of “{title}”",
+ "Das Buch liegt zweimal im Ordner: {n} Dateien übersprungen (dasselbe wie {orig})": "The book is in the folder twice: {n} files skipped (the same as {orig})",
+ "{n} Dateien ({what})": "{n} files ({what})",
+ "Die Dateien sind doppelt so lang wie „{title}“ ({have} statt {want} min) – das Buch liegt vermutlich zweimal im Ordner, oder eine Datei ist kaputt": "The files are twice as long as “{title}” ({have} instead of {want} min) – the book is probably in the folder twice, or a file is broken",
+ "Die Dateien sind viel länger als „{title}“ ({have} statt {want} min) – ist eine Datei kaputt (eine falsche Länge im Kopf) oder liegt etwas anderes mit im Ordner?": "The files are much longer than “{title}” ({have} instead of {want} min) – is a file broken (a wrong length in its header) or is something else in the folder too?",
+ "Die Dateien sind viel kürzer als „{title}“ ({have} statt {want} min) – fehlen Dateien, oder ist der Download unvollständig?": "The files are much shorter than “{title}” ({have} instead of {want} min) – are files missing, or is the download incomplete?",
+ "Bitte den Ordner prüfen: doppelte oder kaputte Dateien entfernen und neu einlesen – oder trotzdem einen Treffer wählen.": "Please check the folder: remove duplicate or broken files and read it again – or pick a match anyway.",
+ "Dateien neu einlesen": "Read files again"
 }
