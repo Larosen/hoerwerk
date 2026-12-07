@@ -6,6 +6,7 @@ What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`)
 ## Unreleased
 
 ### Added
+- **Track lengths as a fingerprint:** when the name says nothing (a comedy CD under the name of a book, albums of a series that are all about as long), the length of every track is compared with Audible's chapters – of the candidates of about the right length, then of the author's other works. Exactly one book whose chapters fit to a second or two is taken (e.g. a "Stenkelfeld" CD named after the book "Alles verboten" is recognised as the 1995 album).
 - **penguin.de as a source:** the shop of Penguin Random House (der Hörverlag, Random House Audio …) is asked when Audible has nothing convincing, and for an ISBN. Its matches bring the publisher's own cover (600 px), series and volume, narrators, ISBN and runtime – so, like a CD from the German National Library, they are taken by themselves when title, author and runtime fit very closely. A penguin.de link can also be pasted into the search or the manual entry.
 - **Covers shared within a work:** a match without a cover (often the German National Library, whose cover service only knows the book trade's ISBNs) borrows the cover of the same work from another source – same title words, same author, same volume. A different volume never lends its cover.
 

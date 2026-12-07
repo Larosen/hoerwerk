@@ -2806,6 +2806,69 @@ impl Pipeline {
         }
     }
 
+    /// The files' track lengths against Audible's chapters, for works whose name says nothing (a comedy CD under
+    /// the name of a book, the albums of a series all about as long): the candidates of about the right length
+    /// first, then the author's other works. Only a single fitting book counts.
+    fn by_tracks(&self, app: &Arc<App>, slot: &JobRef, ranked: &[Value], region: &str) -> Option<Value> {
+        let (source, files, duration, author, folder) = {
+            let j = slot.lock();
+            (
+                PathBuf::from(&j.source),
+                j.files.clone(),
+                j.duration,
+                j.hint("author"),
+                j.hint("folder"),
+            )
+        };
+        if !source.is_dir() || files.len() < 4 || duration <= 0.0 {
+            return None;
+        }
+        let lens: Vec<f64> = files
+            .iter()
+            .map(|f| probe_cached(&source.join(f))["duration"].as_f64().unwrap_or(0.0))
+            .collect();
+        let near = |c: &Value| {
+            let rt = c["runtime_min"].as_f64().unwrap_or(0.0) * 60.0;
+            audible::AUTO_SOURCES.contains(&s(c, "source"))
+                && !s(c, "asin").is_empty()
+                && rt > 0.0
+                && (rt - duration).abs() <= 0.05 * duration + 90.0
+        };
+        let client = &app.providers.client;
+        let fitting = |pool: &[Value]| -> Vec<Value> {
+            pool.iter()
+                .filter(|c| near(c))
+                .take(8)
+                .filter(|c| {
+                    client
+                        .chapters(s(c, "asin"), region)
+                        .is_some_and(|ch| crate::chapters::tracks_fit(&lens, &ch))
+                })
+                .cloned()
+                .collect()
+        };
+        let mut fits = fitting(ranked);
+        if fits.is_empty() {
+            let who = if author.is_empty() {
+                folder.split(" - ").next().unwrap_or("").trim().to_string()
+            } else {
+                author
+            };
+            let query = audible::clean_query(&who);
+            if query.is_empty() {
+                return None;
+            }
+            let more = audible::lookup(client, &json!({"query": query, "duration": duration}), region, 25).ok()?;
+            fits = fitting(&more);
+        }
+        if fits.len() != 1 {
+            return None;
+        }
+        let mut b = fits.remove(0);
+        b["match"]["tracks"] = json!(true);
+        Some(b)
+    }
+
     fn do_match(&self, app: &Arc<App>, slot: &JobRef) {
         let s_ = app.settings();
         let mode = sval(&s_, "ab_match", "auto");
@@ -2921,6 +2984,24 @@ impl Pipeline {
         if mode == "auto" && best.is_none() && ranked.first().is_some_and(|r| !r["request_id"].is_null()) {
             // a requested book from another shop: clearly the best, certain enough → take it
             best = audible::best_match(&ranked, threshold);
+        }
+        if best.is_none()
+            && let Some(b) = self.by_tracks(app, slot, &ranked, &region)
+        {
+            // the title said nothing, the recording does: every track as long as one of Audible's chapters
+            slot.say(&t(
+                "Die {n} Tracks passen Sekunde für Sekunde zu „{title}“",
+                &[("n", &slot.lock().files.len().to_string()), ("title", s(&b, "title"))],
+            ));
+            {
+                let mut j = slot.lock();
+                let id = candidate_id(&b);
+                j.candidates.retain(|c| candidate_id(c) != id);
+                j.candidates.insert(0, b.clone());
+            }
+            if mode == "auto" {
+                best = Some(b);
+            }
         }
         if let Some(why) = &order
             && best.is_some()
