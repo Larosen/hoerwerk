@@ -3141,7 +3141,9 @@ impl Pipeline {
             }
             self.link_request(app, slot, &b);
         } else if ranked.first().is_some_and(|r| {
-            !audible::AUTO_SOURCES.contains(&s(r, "source")) && !matches!(s(r, "source"), "dnb" | "penguin")
+            !audible::AUTO_SOURCES.contains(&s(r, "source"))
+                && !matches!(s(r, "source"), "dnb" | "penguin")
+                && crate::publishers::by_key(s(r, "source")).is_none()
         }) {
             slot.say(&t(
                 "Nur Treffer außerhalb von Audible – bitte prüfen (ohne Laufzeit und Sprecher)",
