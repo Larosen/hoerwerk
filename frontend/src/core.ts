@@ -799,7 +799,7 @@ function fmtAgo(ts: number | null | undefined): string {
 }
 
 const SOURCE_NAMES: Record<string, string> = {
-  audible: "Audible", audnexus: "Audnexus", bookbeat: "BookBeat", thalia: "Thalia",
+  audible: "Audible", audnexus: "Audnexus", bookbeat: "BookBeat", thalia: "Thalia", penguin: "Penguin",
   apple: "Apple Books", openlibrary: "Open Library", dnb: "Deutsche Nationalbibliothek", applemusic: "Apple Music",
 };
 

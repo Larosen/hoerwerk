@@ -40,6 +40,7 @@ mod notify;
 mod oidc;
 mod packs;
 mod pdftext;
+mod penguin;
 mod pipeline;
 mod quality;
 mod ratings;
