@@ -22,6 +22,7 @@ What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`)
 - "Alle neu erkennen" now also applies what reading a download does today to books that were read before: a copy of a file beside the original no longer doubles the runtime, and a season folder with one episode's tags is looked up as the season.
 - A book on two CDs whose tracks are all equally long (a rip split into parts of the same length) is no longer taken for the same CD twice: the second CD used to be left out of the M4B and was offered for removal in "Doppelt". A second folder now only counts as a copy when it holds the same recording.
 - Publishers' pages: a runtime of "1 Stunde 12 Minuten" is read as 72 minutes (the singular "Stunde" was not understood, so it counted as 12).
+- A chapter title with a carriage return or an invisible NUL character (from a file's tags or a shop) is no longer cut off in the M4B.
 
 ## 1.3.1 – 2026-12-07
 
