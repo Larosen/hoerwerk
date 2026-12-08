@@ -1741,6 +1741,28 @@ class Lifecycle(unittest.TestCase):
         finally:
             s.cleanup()
 
+    def test_failed_first_admin_leaves_no_open_setup(self):
+        """AUTH_USER/AUTH_PASS could not be stored (database busy or broken at the start): the first account must
+        still need the setup code from the log – an empty code must not make anyone on the network the admin."""
+        s = Server(env={"AUTH_USER": "", "AUTH_PASS": ""}).start()
+        try:
+            self.assertEqual(s.stop(signal.SIGTERM), 0, s.output())
+            db = os.path.join(s.config, "hoerwerk.db")
+            with sqlite3.connect(db) as c:
+                c.execute("CREATE TRIGGER no_users BEFORE INSERT ON users BEGIN SELECT RAISE(ABORT, 'busy'); END")
+            s.env.update({"AUTH_USER": ADMIN["name"], "AUTH_PASS": ADMIN["password"]})
+            s.start()
+            with sqlite3.connect(db) as c:
+                c.execute("DROP TRIGGER no_users")
+            for code in ("", "   "):
+                status, _, body = s.request("POST", "/api/auth/setup",
+                                            {"code": code, "name": "mallory", "password": "Fremder-Zugriff-Kaffee-9"},
+                                            headers=OWN)
+                self.assertEqual(status, 403, body)
+        finally:
+            s.stop()
+            s.cleanup()
+
     def test_interrupted_job_is_finished_after_a_restart(self):
         """docker stop during the conversion: the job goes back to the queue, and after the next start it is filed –
         exactly once (docs/JOBS.md)."""

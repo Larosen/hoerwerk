@@ -89,19 +89,31 @@ fn first_account(app: &mut App) {
     if auth {
         let name: String = app.cfg.auth_user.trim().chars().take(40).collect();
         let ts = text::now();
-        let _ = app.db.lock().execute(
+        let stored = app.db.lock().execute(
             "INSERT INTO users(name, pw, role, perms, created, pw_changed) VALUES(?,?,?,?,?,?)",
             rusqlite::params![name, accounts::hash_password(&app.cfg.auth_pass), "admin", "{}", ts, ts],
         );
-        authlog::event("setup", &[("user", &app.cfg.auth_user), ("ip", "env")]);
-        text::info(
-            "Start",
-            &t(
-                "Admin-Konto „{name}“ aus AUTH_USER/AUTH_PASS angelegt.",
-                &[("name", &app.cfg.auth_user)],
+        match stored {
+            Ok(_) => {
+                authlog::event("setup", &[("user", &app.cfg.auth_user), ("ip", "env")]);
+                text::info(
+                    "Start",
+                    &t(
+                        "Admin-Konto „{name}“ aus AUTH_USER/AUTH_PASS angelegt.",
+                        &[("name", &app.cfg.auth_user)],
+                    ),
+                );
+                return;
+            }
+            // without an account the setup below stays closed by its code – never open to anyone
+            Err(e) => text::error(
+                "Start",
+                &t(
+                    "Admin-Konto aus AUTH_USER/AUTH_PASS konnte nicht angelegt werden: {error}",
+                    &[("error", &e.to_string())],
+                ),
             ),
-        );
-        return;
+        }
     }
     let mut b = [0u8; 6];
     rand::rng().fill_bytes(&mut b);

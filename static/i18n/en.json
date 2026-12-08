@@ -440,6 +440,7 @@
  "Abmelden": "Sign out",
  "Admin": "Admin",
  "Admin-Konto anlegen": "Create admin account",
+ "Admin-Konto aus AUTH_USER/AUTH_PASS konnte nicht angelegt werden: {error}": "The admin account from AUTH_USER/AUTH_PASS could not be created: {error}",
  "Admin-Konto „{name}“ aus AUTH_USER/AUTH_PASS angelegt.": "Admin account “{name}” created from AUTH_USER/AUTH_PASS.",
  "Admins dürfen alles. Nutzer sehen": "Admins may do everything. Users see",
  "Alle Anfragen sehen": "See all requests",

@@ -443,7 +443,8 @@ async fn setup(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
     if app.accounts.count(&app.db) > 0 {
         return error(409, t("Es gibt schon ein Konto – bitte anmelden", &[]));
     }
-    if req.str("code").trim().to_uppercase() != app.setup_code {
+    // no code (an account came from AUTH_USER/AUTH_PASS at the start): nothing to set up here
+    if app.setup_code.is_empty() || req.str("code").trim().to_uppercase() != app.setup_code {
         authlog::event(
             "login_failed",
             &[
