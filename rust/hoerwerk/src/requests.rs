@@ -1125,7 +1125,10 @@ impl Requests {
             req["last_search"] = json!(now());
             req["error"] = Value::Null;
             let note = if first {
-                t("Wartet auf das Hörbuch – sobald es im Eingang liegt, wird es zugeordnet", &[])
+                t(
+                    "Wartet auf das Hörbuch – sobald es im Eingang liegt, wird es zugeordnet",
+                    &[],
+                )
             } else {
                 String::new()
             };

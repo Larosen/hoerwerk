@@ -190,7 +190,10 @@ pub fn wait(url: &str) -> Result<(), String> {
     };
     let class = current();
     let now = crate::text::now();
-    let slot = GATE.lock().unwrap_or_else(|p| p.into_inner()).reserve(&rule, class, now);
+    let slot = GATE
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .reserve(&rule, class, now);
     match slot {
         Slot::At(at) => {
             if at > now {
@@ -227,11 +230,25 @@ mod tests {
 
     #[test]
     fn catalogs_are_recognised_and_other_hosts_left_alone() {
-        assert_eq!(rule_for("https://api.audible.de/1.0/catalog/products?x=1").unwrap().group, "Audible");
+        assert_eq!(
+            rule_for("https://api.audible.de/1.0/catalog/products?x=1")
+                .unwrap()
+                .group,
+            "Audible"
+        );
         assert_eq!(rule_for("https://www.audible.co.uk/pd/B0X").unwrap().group, "Audible");
-        assert_eq!(rule_for("https://api.audnex.us/books/B0X/chapters").unwrap().group, "Audnexus");
-        assert_eq!(rule_for("https://api.bookbeat.com/api/books/1").unwrap().group, "BookBeat");
-        assert_eq!(rule_for("https://musicbrainz.org/ws/2/release").unwrap().group, "MusicBrainz");
+        assert_eq!(
+            rule_for("https://api.audnex.us/books/B0X/chapters").unwrap().group,
+            "Audnexus"
+        );
+        assert_eq!(
+            rule_for("https://api.bookbeat.com/api/books/1").unwrap().group,
+            "BookBeat"
+        );
+        assert_eq!(
+            rule_for("https://musicbrainz.org/ws/2/release").unwrap().group,
+            "MusicBrainz"
+        );
         assert!(rule_for("https://m.media-amazon.com/images/I/51abc.jpg").is_none());
         assert!(rule_for("https://archive.org/download/x").is_none());
         assert!(rule_for("https://audible.evil.example.com/").is_none());
@@ -265,11 +282,20 @@ mod tests {
         for _ in 0..BOOKBEAT.daily {
             assert!(matches!(g.reserve(&BOOKBEAT, Class::Background, day), Slot::At(_)));
         }
-        assert!(matches!(g.reserve(&BOOKBEAT, Class::Background, day + 10.0), Slot::DayUsed));
+        assert!(matches!(
+            g.reserve(&BOOKBEAT, Class::Background, day + 10.0),
+            Slot::DayUsed
+        ));
         assert_eq!(g.left_today(&BOOKBEAT, day + 10.0), 0);
         // someone waiting is not refused
-        assert!(matches!(g.reserve(&BOOKBEAT, Class::Interactive, day + 10.0), Slot::At(_)));
-        assert!(matches!(g.reserve(&BOOKBEAT, Class::Background, day + 86400.0), Slot::At(_)));
+        assert!(matches!(
+            g.reserve(&BOOKBEAT, Class::Interactive, day + 10.0),
+            Slot::At(_)
+        ));
+        assert!(matches!(
+            g.reserve(&BOOKBEAT, Class::Background, day + 86400.0),
+            Slot::At(_)
+        ));
     }
 
     #[test]

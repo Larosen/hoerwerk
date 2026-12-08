@@ -157,10 +157,7 @@ impl Autofix {
             .filter(|rel| {
                 let key = format!("~{rel}");
                 let mtime = app.library.entry(rel).and_then(|e| e["mtime"].as_f64()).unwrap_or(0.0);
-                !self
-                    .lock()
-                    .get(&key)
-                    .is_some_and(|t| t.fresh(mtime, now))
+                !self.lock().get(&key).is_some_and(|t| t.fresh(mtime, now))
             })
             .take(LINKS_PER_ROUND)
             .collect();
@@ -188,7 +185,14 @@ impl Autofix {
                     } else {
                         self.lock().get(&key).map_or(0, |t| t.misses) + 1
                     };
-                    self.lock().insert(key, Tried { mtime, at: text::now(), misses });
+                    self.lock().insert(
+                        key,
+                        Tried {
+                            mtime,
+                            at: text::now(),
+                            misses,
+                        },
+                    );
                 }
                 Err(_) => break, // no answer from the net: later
             }
@@ -207,10 +211,7 @@ impl Autofix {
             .into_iter()
             .filter_map(|rel| {
                 let mtime = app.library.entry(&rel)?["mtime"].as_f64().unwrap_or(0.0);
-                let fresh = self
-                    .lock()
-                    .get(&rel)
-                    .is_some_and(|t| t.fresh(mtime, now));
+                let fresh = self.lock().get(&rel).is_some_and(|t| t.fresh(mtime, now));
                 if fresh {
                     // looked at lately and still open: there was nothing sure to do – it does not nag as a finding
                     let had_asin = app
@@ -354,8 +355,15 @@ mod tests {
     #[test]
     fn a_book_that_is_never_settled_is_looked_at_less_and_less_often() {
         let days = |m: u32| retry_after(m) / 86400.0;
-        assert_eq!([days(0), days(1), days(2), days(3), days(4), days(9)], [14.0, 14.0, 28.0, 56.0, 90.0, 90.0]);
-        let t = Tried { mtime: 5.0, at: 0.0, misses: 3 };
+        assert_eq!(
+            [days(0), days(1), days(2), days(3), days(4), days(9)],
+            [14.0, 14.0, 28.0, 56.0, 90.0, 90.0]
+        );
+        let t = Tried {
+            mtime: 5.0,
+            at: 0.0,
+            misses: 3,
+        };
         assert!(t.fresh(5.0, 50.0 * 86400.0));
         assert!(!t.fresh(5.0, 57.0 * 86400.0));
         // changed files: looked at again at once

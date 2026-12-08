@@ -1027,7 +1027,9 @@ impl Usenet {
         match data.get("on") {
             Some(Value::Bool(on)) => *on,
             _ => {
-                data["indexers"].as_array().is_some_and(|a| a.iter().any(|i| truthy(i.get(SECRET), false)))
+                data["indexers"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|i| truthy(i.get(SECRET), false)))
                     || truthy(data["sab"].get(SECRET), false)
             }
         }
@@ -1189,7 +1191,11 @@ impl Usenet {
                              SECRET: if key.is_empty() { old_key } else { key }});
             let mut stored = json!({"indexers": indexers, "sab": sab});
             // the switch: as sent, else as it was (an older installation without it stays without it)
-            if let Some(on) = new.get("on").filter(|v| v.is_boolean()).or_else(|| old.get("on").filter(|v| v.is_boolean())) {
+            if let Some(on) = new
+                .get("on")
+                .filter(|v| v.is_boolean())
+                .or_else(|| old.get("on").filter(|v| v.is_boolean()))
+            {
                 stored["on"] = on.clone();
             }
             let _ = self.db.put("sources", &stored);
@@ -1951,12 +1957,17 @@ mod tests {
 
     #[test]
     fn downloads_are_off_on_a_new_installation_and_follow_the_switch() {
-        let fresh = Usenet::with_getter(Db::memory(), Box::new(|_: &str| Err(UsenetError::Failed("no network".into()))));
+        let fresh = Usenet::with_getter(
+            Db::memory(),
+            Box::new(|_: &str| Err(UsenetError::Failed("no network".into()))),
+        );
         assert!(!fresh.is_on());
         assert_eq!(fresh.public_config()["on"], false);
         // switched off, indexers and SABnzbd entered: nothing is asked, nothing sent
-        fresh.update_config(&json!({"on": false, "indexers": [{"name": "A", "url": "https://a.example", "apikey": "k"}],
-                                    "sab": {"url": "http://sab:8080", "apikey": "s", "category": "audiobooks"}}));
+        fresh.update_config(
+            &json!({"on": false, "indexers": [{"name": "A", "url": "https://a.example", "apikey": "k"}],
+                                    "sab": {"url": "http://sab:8080", "apikey": "s", "category": "audiobooks"}}),
+        );
         assert!(!fresh.has_indexers() && !fresh.has_sab() && fresh.tiers().is_empty() && fresh.sab().is_err());
         // a later save without the switch keeps it as it is
         let id = fresh.public_config()["indexers"][0]["id"].clone();

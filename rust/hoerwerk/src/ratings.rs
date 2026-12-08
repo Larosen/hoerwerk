@@ -22,9 +22,9 @@ const SPREAD: f64 = 30.0 * 86400.0;
 
 /// How long the data of a title stays: a month and a share of `SPREAD` that depends on its ASIN only.
 fn max_age(asin: &str) -> f64 {
-    let h = asin
-        .bytes()
-        .fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    let h = asin.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
     MAX_AGE + SPREAD * (h % 1000) as f64 / 1000.0
 }
 /// pause between two titles; the distance between requests to Audible itself is kept by `polite`
