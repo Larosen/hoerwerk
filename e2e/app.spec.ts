@@ -621,7 +621,7 @@ test("Seiten mit eigener Adresse: vor, zurück, Lesezeichen", async ({ page, bro
   await expect(other.locator("#logView")).toBeVisible();
   // a foreign "next" is ignored
   await other.goto("/login?next=https://evil.example/");
-  await expect(other).toHaveURL(/\/discover$/);
+  await expect(other).toHaveURL(/\/books$/);
   await ctx.close();
   expect(errors).toEqual([]);
 });
@@ -787,7 +787,27 @@ test("Suchen: eine lange Trefferliste liegt ganz im Rahmen, die Seitenleiste ble
   expect(errors).toEqual([]);
 });
 
+test("Suchen: ohne eingeschaltete Downloads bietet „nichts gefunden“ nur LibriVox an, ohne Hinweis auf Indexer", async ({ page }) => {
+  await page.route("**/api/search/books", (r) => r.fulfill({ json: { region: "de", books: [] } }));
+  let free = 0;
+  await page.route("**/api/search/free", (r) => { free++; return r.fulfill({ json: { books: [] } }); });
+  const asked: unknown[] = [];
+  await page.route("**/api/search", (r) => { asked.push(r.request().postDataJSON()); return r.fulfill({ json: { results: [], errors: [], queries: [] } }); });
+  const errors = await open(page);
+  await page.locator("nav.tabs").getByRole("link", { name: "Suchen" }).click();
+  await expect(page.locator("#sourcesInfo")).toBeHidden();                              // a new installation: downloads are off
+  await page.locator("#searchQuery").fill("Gibt es nicht");
+  await page.locator("#bookLookupBtn").click();
+  await page.locator("#bookPick").getByRole("button", { name: /Bei LibriVox suchen/ }).click();
+  await expect.poll(() => free).toBe(1);
+  expect(asked).toEqual([]);
+  await expect(page.locator("#releaseTools")).toBeHidden();
+  expect(errors).toEqual([]);
+});
+
 test("Suchen: nichts gefunden – erst dann die Suche bei den Indexern, ohne Hinweise vorher", async ({ page }) => {
+  await page.route("**/api/sources", (r) => r.request().method() === "GET"
+    ? r.fulfill({ json: { on: true, indexers: [], sab: {}, configured: { indexers: 0, sab: false } } }) : r.continue());
   await page.route("**/api/search/books", (r) => r.fulfill({ json: { region: "de", books: [] } }));
   await page.route("**/api/search/free", (r) => r.fulfill({ json: { books: [] } }));
   const asked: { query: string }[] = [];
@@ -946,7 +966,7 @@ test("Anmeldung: falsches Passwort, dann richtig; ohne Anmeldung keine Daten", a
   await expect(page.locator("#loginError")).toHaveText("Name oder Passwort falsch");
   await form.getByLabel("Passwort").fill(ADMIN.password);
   await form.getByRole("button", { name: "Anmelden" }).click();
-  await expect(page).toHaveURL(/\/discover$/);
+  await expect(page).toHaveURL(/\/books$/);
   await expect(page.locator("nav.tabs").getByRole("link", { name: /Hörbücher/ })).toBeVisible();
   await page.locator("#accountBtn").click();
   await expect(page).toHaveURL(/\/account$/);
@@ -1004,6 +1024,8 @@ function totp(secret: string, offset = 0): string {
 
 test("Anfragen: Familienkonto fragt an, Admin gibt frei, Releases mit Urteil", async ({ page, browser }) => {
   const admin = await open(page);
+  // downloads switched on (no indexer yet): the request searches, and the admin may look at releases
+  expect((await page.request.put("/api/sources", { headers: OWN, data: { on: true, indexers: [], sab: {} } })).status()).toBe(200);
   // a family account (created through the API of the admin session)
   expect((await page.request.post("/api/users", { headers: OWN, data: { name: "Mia", password: "Gelbe-Tasse-123" } })).status()).toBe(200);
   const mia = await browser.newPage();
@@ -1073,6 +1095,13 @@ test("Anfragen: Familienkonto fragt an, Admin gibt frei, Releases mit Urteil", a
   expect(JSON.stringify(await (await mia.request.get("/api/stats")).json())).not.toContain("admin");
   expect((await mia.request.get("/api/requests?scope=all")).status()).toBe(200);
   // a 502 is the cover cache failing to reach the made-up cover address of this offline test – the card falls back to a stand-in tile
+  // downloads switched off again: the request is a wish – no release search for it
+  expect((await page.request.put("/api/sources", { headers: OWN, data: { on: false, indexers: [], sab: {} } })).status()).toBe(200);
+  await mia.reload();
+  await expect(mia.locator(".request")).toContainText("Gewünscht");
+  await page.reload();
+  await expect(req).toContainText("Gewünscht");
+  await expect(req.getByRole("button", { name: "Releases" })).toHaveCount(0);
   expect(admin.concat(miaErrors).filter((e) => !/40[34]|status of 502/.test(e))).toEqual([]);
   await mia.close();
 });
