@@ -60,7 +60,7 @@ test.describe.configure({ mode: "serial" });
 
 test("Bibliothek: alle Bücher, mit Suche", async ({ page }) => {
   const errors = await open(page);
-  await expect(page).toHaveURL(/\/discover$/);                                        // everyone starts with Entdecken
+  await expect(page).toHaveURL(/\/books$/);                                           // admins start with their audiobooks
   await expect(page.locator("#welcome")).toBeHidden();                                 // the guide is for family accounts
   await page.locator("nav.tabs").getByRole("link", { name: /Hörbücher/ }).click();
   await expect(page.locator("nav.tabs").getByRole("link", { name: /Hörbücher/ })).toHaveAttribute("aria-current", "page");
@@ -592,7 +592,7 @@ test("Oberfläche auf Englisch und zurück", async ({ page }) => {
 
 test("Seiten mit eigener Adresse: vor, zurück, Lesezeichen", async ({ page, browser }) => {
   const errors = await open(page);
-  await expect(page).toHaveURL(/\/discover$/);
+  await expect(page).toHaveURL(/\/books$/);
   await page.locator("nav.tabs").getByRole("link", { name: "Suchen" }).click();
   await expect(page).toHaveURL(/\/search$/);
   await page.locator("nav.tabs").getByRole("link", { name: "Anfragen" }).click();
@@ -1610,7 +1610,7 @@ test("Löschen: Anfrage mit laufendem Download abbrechen, fertiges Hörbuch auch
 });
 
 test("Prüfen: ein anderes Buch als angefragt wird nicht einfach abgelegt – löschen und weitersuchen", async ({ page }) => {
-  const job = { id: "job1", source: "/inbox/x", rel: "x", name: "Homer-De Odyssee op Koelsch-WALKMAN", origin: "inbox", status: "review", stage: "convert",
+  const job = { id: "job1", source: "/inbox/x", rel: "x", name: "Homer-De Odyssee op Koelsch-BEISPIEL", origin: "inbox", status: "review", stage: "convert",
     message: "1 mögliche Treffer, keiner eindeutig", progress: 0, files: ["01.mp3"], duration: 3600, hints: { request_id: 7 },
     candidates: [{ id: "c1", asin: "B0KOELSCH1", title: "De Odyssee op Kölsch", authors: ["Homer"], region: "de", source: "audible", match: { score: 0.9 } }],
     match: null, region: "de", dest: null, error: null, converted_info: {}, duplicate: null };
@@ -1715,7 +1715,7 @@ test("Fassungen: das Releases-Fenster zeigt die anderen Aufnahmen, ein unpassend
     quota: { limit: null, used: 0, left: null } } }));
   await page.route("**/api/requests/9/releases", (r) => r.fulfill({ json: { query: "Homer Odyssee", queries: ["Homer Odyssee"], errors: [],
     editions: [{ title: "Odyssee", narrators: ["Christian Brückner"], year: 2009, runtime_min: 1014 }],
-    results: [{ id: "r1", title: "Homer.-.Odyssee.DE.2009.ABook.MP3-PaZ", size: 1, indexer: "x",
+    results: [{ id: "r1", title: "Homer.-.Odyssee.DE.2009.ABook.MP3-Bsp", size: 1, indexer: "x",
       verdict: { ok: false, score: 0, reason: "Andere Fassung: 2009 erschien die von Christian Brückner (2009)", notes: [], kbps: null } }] } }));
   const job = { id: "job2", source: "/inbox/y", rel: "y", name: "Homer.-.Odyssee.DE.2009", origin: "inbox", status: "review", stage: "convert",
     message: "", progress: 0, files: ["01.mp3"], duration: 60840, hints: { request_id: 9, request_conflict: "Die Länge passt zur Fassung von Christian Brückner (2009), nicht zur angefragten" },

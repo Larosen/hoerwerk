@@ -10,7 +10,7 @@ services:
     ports:
       - "8080:8080"
     volumes:
-      - /path/to/audiobook-inbox:/inbox   # new audiobooks go here (also SABnzbd's category folder)
+      - /path/to/audiobook-inbox:/inbox   # new audiobooks go here (CD rips, purchases; optionally SABnzbd's category)
       - /path/to/audiobooks:/audiobooks   # the finished library (point Audiobookshelf/Plex here)
       - ./config:/config                  # database and settings
     environment:

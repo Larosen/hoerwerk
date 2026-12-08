@@ -1,75 +1,54 @@
-# Downloads, free audiobooks, discover and requests
+# Requests, discover and free audiobooks
 
 [← README](../README.md)
 
-## Downloads with SABnzbd
+## Requests
 
-You only need SABnzbd; searching is optional.
+Family members ask for a **book**: click **Request** in *Search* (Audible, BookBeat) or *Discover*. A request is a
+wish to the admin: once the book is in the inbox – bought, ripped from CD, from LibriVox – Hörwerk recognises it,
+files it and tells the person who asked (see *Books that reach the inbox* below). The **Requests** tab shows where it
+stands:
 
-1. In SABnzbd create a category, e.g. `audiobooks`, whose folder is the one mounted as **audiobook inbox** (`/inbox`).
-2. In Hörwerk: **Search → Set up** → SABnzbd address, API key (SABnzbd → Config → General) and category.
-3. Everything SABnzbd finishes in that category flows through M4B → Audible → library automatically. The
-   **Downloads** list shows progress and history of the category.
+`Waiting for approval → Wished for → Processing → Available` (or *Declined* with a reason). With downloads switched
+on (below) "Wished for" reads *Searching*, and *Downloading* and *Failed* can come in between.
 
-**Search** (with a Newznab indexer): you search for an **audiobook**, not a release – matches come from Audible and
-BookBeat. Tap **Request** and Hörwerk does the rest: it asks the indexers from top to bottom in the order set under
-*Settings → Downloads* and loads the first very good release without looking at the others. Releases are merged, ranked
-(preferred language, unabridged before abridged, M4B before MP3) and compared with your library; umlauts in every
-spelling. A tap on the title shows the details: description, year, length, narrator and "Similar to …".
-**Categories:** besides the ones entered (default `3030`), Hörwerk automatically searches each indexer's **whole audio
-area** – old free readings (Goethe & co.) often sit under "Audio > Lossless" or "MP3" – plus its own audiobook
-categories (from its category list, e.g. "Hörbuch DE", "Hörspiele"). Music albums that come along are sorted out by the
-release verdict (author and title). If nothing turns up there, it searches all categories and keeps only results from
-the audio area. *Test* on an indexer shows which categories were found. The ASIN (or title and author) goes along with
-the download – so the inbox recognises the book safely, whatever the release is called.
-Nothing at the shops? Then (admins only) below the hits: **Search the indexers and LibriVox directly** – rarely needed.
+* **Approval:** requests from family accounts wait until an admin approves them (ntfy "New book request", count on
+  the tab). Admins and accounts with the right *no approval* start right away.
+* **Quota:** requests per calendar month (default 5, adjustable per account; declined ones don't count).
+* **Visibility:** everyone sees their own requests; with the right *see all requests* also everybody else's.
+* **Getting it automatically (only with downloads switched on):** Hörwerk searches all indexers and judges every release – right author,
+  right title, unabridged, right language, size fitting the runtime (kbit/s), a pack with exactly this volume? The best
+  match goes to SABnzbd with the ASIN and the request number; Hörwerk then follows the download into the library. If
+  the download fails or the book doesn't fit on import, that release is blocked and the next one taken (at most 5
+  attempts). Without a match it searches again every 12 hours.
+* **Interactive search (only with downloads switched on, and only when needed):** admins and accounts with the right *interactive search* open
+  **Releases** on a request: every match with its verdict – the rejected ones too, with the reason ("abridged
+  edition", "too small for 9 h runtime" …). Download one by hand, block one, or search again with other words.
+* **Telling the requester:** whoever enters their own ntfy topic under *Account* hears when their audiobook has
+  arrived or was declined.
 
-Finished SABnzbd downloads from the search are taken over by the inbox after a few seconds; until then they show up
-as "In the inbox – starts in about … s" at the top of the audiobook list and in the log.
+**Books that reach the inbox** (put into the folder or uploaded in the browser): the recognition also compares
+every book with the open requests. If it clearly is a requested book (at least the configured *minimum certainty*,
+default 80 %), it is linked, filed and the request set to *Available* automatically; the search for it stops. Below
+that it waits under *Audiobooks → To review* for an admin – the requested book is offered first with "Request by …",
+**Take** fulfils the request, **Edit** corrects the recognition first.
 
-**Order of the indexers:** under *Settings → Downloads* the indexers are asked from top to bottom (the ↑ arrow moves one
-up). **First** puts one in front. A search ends at the first indexer that has something that fits the book; the others
-are not asked.
+A "Wanted" list from version 5.3 is taken over as the admin's requests on first start.
 
-**The right edition:** a release that clearly is another recording than the requested book is not loaded – a
-reading named "read by …" when the full-cast production is wanted, another narrator, or (for a new production) a
-release older than the production. Releases that say nothing about it are loaded as before. After the download the
-runtime decides: up to 8 % off is filed, up to 25 % waits for a look, more counts as another edition.
+## Following authors and narrators
 
-**Chapter names:** a chapter keeps only what tells it from the others. Track numbers, the book title, series and
-author, and text that (nearly) every track repeats go – "01 - Book (Full-Cast Edition): Chapter One - The Worst
-Birthday" becomes "Chapter 1: The Worst Birthday". When nothing sensible is left, chapters are numbered ("Chapter 1",
-"Kapitel 1"). The order always comes from the file names; if the track numbers in the tags say otherwise, the book
-waits for a look. **Tidy chapters** in the library applies the same rules to a book that is already there.
+On every card – *Discover*, the picked book in *Search*, *Requests* – the names of authors and narrators can be
+tapped. That opens all their books at Audible, newest first (German, English or all):
 
-**Better release / correct:** every book in the library has **Better release** – Hörwerk searches again and loads
-automatically only a clearly better release (better format, or clearly more bitrate); under *Requests* you can also
-pick one yourself. The new download replaces the book, the old file is archived. **Correct** brings a book back for
-a new assignment, and **Wrong edition** on a filed book also lets its request search on.
-
-**Cancel and delete:** when Hörwerk is not sure which book a download is, it waits under *To review* – it is converted only
-after a match was chosen. For every request Hörwerk knows the other recordings of the same title (other narrators and years, from Audible and
-BookBeat): the Releases window shows them, and a release with the narrator or year of another recording is not loaded.
-When a download does not fit the request (length, another recording's length, another book), Hörwerk asks: **Discard**
-deletes it and blocks the release for this book, **Keep** files it as the book it is – the request searches on; **Wrong release** on the job does this by hand; picking another book than the requested one while reviewing asks whether the download should be deleted. For short titles Hörwerk does not grab a
-release by itself when its name says more than author and title ("Odyssee op Kölsch") – it can still be chosen under
-*Releases*. A request can be deleted at any time: a running download is cancelled in SABnzbd, a running import stopped,
-and for a book that arrived Hörwerk asks whether it should leave the library too. Family accounts delete their own
-requests, admins all; admins also delete audiobooks in the details of the library (to `_ersetzt` in the inbox or for good,
-as set).
-
-Tip: in SABnzbd set *Config → Switches → Unwanted extensions* (`exe, bat, cmd, scr, lnk, js, vbs, ps1, msi, com`)
-to **Abort**.
-
-## Free audiobooks (LibriVox)
-
-[LibriVox](https://librivox.org) volunteers read books that are in the public domain – thousands in English, hundreds
-in German, all free and legal to download. Hörwerk searches LibriVox (via the Internet Archive) alongside the shop
-search: type a title or author, pick German or English, and the free recordings appear below the shop results. One
-click loads the MP3s straight into the inbox with a `metadata.json` (title, author, reader, description, cover); the
-inbox turns them into an M4B and files them like any other book. Books you already have are marked.
-
-Only the LibriVox collection is searched and only from archive.org – nothing else can be loaded this way.
+* **Tick and request:** "All missing" or a selection goes out as **one** request – it counts once for the monthly
+  limit and needs one approval, like a whole series. What is in the library or already requested can't be ticked.
+* **Follow:** once a day Hörwerk looks at Audible for everybody you follow. A book that came out after you started
+  following is **requested by itself** – as your request, so your monthly limit and the approval apply. Switch off
+  "Request new books automatically" and new books are only marked under *Discover → Following*.
+* **Discover → Following** lists everybody you follow with what came of it (requested so far, new books, a note when
+  the monthly limit stopped a request – it is tried again the next day) and a field to look up any name.
+* Everyone follows for themselves; only books that really name the person count (Audible's search is fuzzy), and one
+  book is requested once – the unabridged edition in the chosen language first.
 
 ## Discover
 
@@ -111,47 +90,77 @@ Lists are put together in the background, refreshed at most once a day (or with 
 Outbound connections: only the Audible API of the chosen store, `www.deutschlandfunkkultur.de`, `www.deutschlandfunk.de`,
 `bilder.deutschlandfunk.de` (the best-of list PDFs) and `www.perlentaucher.de` (HTTPS).
 
-### Requests
+## Free audiobooks (LibriVox)
 
-Family members ask for a **book**, not a release: click **Request** in *Search* (Audible, BookBeat) or *Discover*.
-Hörwerk does the rest – the **Requests** tab shows where it stands:
+[LibriVox](https://librivox.org) volunteers read books that are in the public domain – thousands in English, hundreds
+in German, all free and legal to download. Hörwerk searches LibriVox (via the Internet Archive) alongside the shop
+search: type a title or author, pick German or English, and the free recordings appear below the shop results. One
+click loads the MP3s straight into the inbox with a `metadata.json` (title, author, reader, description, cover); the
+inbox turns them into an M4B and files them like any other book. Books you already have are marked.
 
-`Waiting for approval → Searching → Downloading → Processing → Available` (or *Declined* with a reason, *Failed*)
+Only the LibriVox collection is searched and only from archive.org – nothing else can be loaded this way.
 
-* **Approval:** requests from family accounts wait until an admin approves them (ntfy "New book request", count on
-  the tab). Admins and accounts with the right *no approval* start right away.
-* **Quota:** requests per calendar month (default 5, adjustable per account; declined ones don't count).
-* **Visibility:** everyone sees their own requests; with the right *see all requests* also everybody else's.
-* **Getting it automatically:** Hörwerk searches all indexers and judges every release – right author,
-  right title, unabridged, right language, size fitting the runtime (kbit/s), a pack with exactly this volume? The best
-  match goes to SABnzbd with the ASIN and the request number; Hörwerk then follows the download into the library. If
-  the download fails or the book doesn't fit on import, that release is blocked and the next one taken (at most 5
-  attempts). Without a match it searches again every 12 hours.
-* **Interactive search (only when needed):** admins and accounts with the right *interactive search* open
-  **Releases** on a request: every match with its verdict – the rejected ones too, with the reason ("abridged
-  edition", "too small for 9 h runtime" …). Download one by hand, block one, or search again with other words.
-* **Telling the requester:** whoever enters their own ntfy topic under *Account* hears when their audiobook has
-  arrived or was declined.
+## Optional: downloads with your own SABnzbd
 
-**Books that reach the inbox another way** (uploaded, from JDownloader or similar): the recognition also compares
-every book with the open requests. If it clearly is a requested book (at least the configured *minimum certainty*,
-default 80 %), it is linked, filed and the request set to *Available* automatically; the search for it stops. Below
-that it waits under *Audiobooks → To review* for an admin – the requested book is offered first with "Request by …",
-**Take** fulfils the request, **Edit** corrects the recognition first.
+Hörwerk contains no audiobooks and no sources for them. An admin who already runs a Usenet downloader (SABnzbd) and
+has access to indexers can connect them, so that requests are handed over to it. This is **switched off on a new
+installation**: *Settings → Indexer & SABnzbd → Switch on downloads*. Use it only for content you are allowed to
+download and use. Installations from before the switch that had indexers or SABnzbd entered keep them switched on.
 
-A "Wanted" list from version 5.3 is taken over as the admin's requests on first start.
+You only need SABnzbd; searching is optional.
 
-### Following authors and narrators
+1. In SABnzbd create a category, e.g. `audiobooks`, whose folder is the one mounted as **audiobook inbox** (`/inbox`).
+2. In Hörwerk: *Settings → Indexer & SABnzbd* → switch on downloads, then SABnzbd address, API key (SABnzbd → Config → General) and category.
+3. Everything SABnzbd finishes in that category flows through M4B → Audible → library automatically. The
+   **Downloads** list shows progress and history of the category.
 
-On every card – *Discover*, the picked book in *Search*, *Requests* – the names of authors and narrators can be
-tapped. That opens all their books at Audible, newest first (German, English or all):
+**Search** (with a Newznab indexer): you search for an **audiobook**, not a release – matches come from Audible and
+BookBeat. Tap **Request** and Hörwerk does the rest: it asks the indexers from top to bottom in the order set under
+*Settings → Downloads* and loads the first very good release without looking at the others. Releases are merged, ranked
+(preferred language, unabridged before abridged, M4B before MP3) and compared with your library; umlauts in every
+spelling. A tap on the title shows the details: description, year, length, narrator and "Similar to …".
+**Categories:** besides the ones entered (default `3030`), Hörwerk automatically searches each indexer's **whole audio
+area** – old free readings (Goethe & co.) often sit under "Audio > Lossless" or "MP3" – plus its own audiobook
+categories (from its category list, e.g. "Hörbuch DE", "Hörspiele"). Music albums that come along are sorted out by the
+release verdict (author and title). If nothing turns up there, it searches all categories and keeps only results from
+the audio area. *Test* on an indexer shows which categories were found. The ASIN (or title and author) goes along with
+the download – so the inbox recognises the book safely, whatever the release is called.
+Nothing at the shops? Then (admins only) below the hits: **Search the indexers and LibriVox directly** – rarely needed.
+With downloads switched off the same place offers the LibriVox search alone.
 
-* **Tick and request:** "All missing" or a selection goes out as **one** request – it counts once for the monthly
-  limit and needs one approval, like a whole series. What is in the library or already requested can't be ticked.
-* **Follow:** once a day Hörwerk looks at Audible for everybody you follow. A book that came out after you started
-  following is **requested by itself** – as your request, so your monthly limit and the approval apply. Switch off
-  "Request new books automatically" and new books are only marked under *Discover → Following*.
-* **Discover → Following** lists everybody you follow with what came of it (requested so far, new books, a note when
-  the monthly limit stopped a request – it is tried again the next day) and a field to look up any name.
-* Everyone follows for themselves; only books that really name the person count (Audible's search is fuzzy), and one
-  book is requested once – the unabridged edition in the chosen language first.
+Finished SABnzbd downloads from the search are taken over by the inbox after a few seconds; until then they show up
+as "In the inbox – starts in about … s" at the top of the audiobook list and in the log.
+
+**Order of the indexers:** under *Settings → Downloads* the indexers are asked from top to bottom (the ↑ arrow moves one
+up). **First** puts one in front. A search ends at the first indexer that has something that fits the book; the others
+are not asked.
+
+**The right edition:** a release that clearly is another recording than the requested book is not loaded – a
+reading named "read by …" when the full-cast production is wanted, another narrator, or (for a new production) a
+release older than the production. Releases that say nothing about it are loaded as before. After the download the
+runtime decides: up to 8 % off is filed, up to 25 % waits for a look, more counts as another edition.
+
+**Chapter names:** a chapter keeps only what tells it from the others. Track numbers, the book title, series and
+author, and text that (nearly) every track repeats go – "01 - Book (Full-Cast Edition): Chapter One - The Worst
+Birthday" becomes "Chapter 1: The Worst Birthday". When nothing sensible is left, chapters are numbered ("Chapter 1",
+"Kapitel 1"). The order always comes from the file names; if the track numbers in the tags say otherwise, the book
+waits for a look. **Tidy chapters** in the library applies the same rules to a book that is already there.
+
+**Better release / correct:** every book in the library has **Better release** – Hörwerk searches again and loads
+automatically only a clearly better release (better format, or clearly more bitrate); under *Requests* you can also
+pick one yourself. The new download replaces the book, the old file is archived. **Correct** brings a book back for
+a new assignment, and **Wrong edition** on a filed book also lets its request search on.
+
+**Cancel and delete:** when Hörwerk is not sure which book a download is, it waits under *To review* – it is converted only
+after a match was chosen. For every request Hörwerk knows the other recordings of the same title (other narrators and years, from Audible and
+BookBeat): the Releases window shows them, and a release with the narrator or year of another recording is not loaded.
+When a download does not fit the request (length, another recording's length, another book), Hörwerk asks: **Discard**
+deletes it and blocks the release for this book, **Keep** files it as the book it is – the request searches on; **Wrong release** on the job does this by hand; picking another book than the requested one while reviewing asks whether the download should be deleted. For short titles Hörwerk does not grab a
+release by itself when its name says more than author and title ("Odyssee op Kölsch") – it can still be chosen under
+*Releases*. A request can be deleted at any time: a running download is cancelled in SABnzbd, a running import stopped,
+and for a book that arrived Hörwerk asks whether it should leave the library too. Family accounts delete their own
+requests, admins all; admins also delete audiobooks in the details of the library (to `_ersetzt` in the inbox or for good,
+as set).
+
+Tip: in SABnzbd set *Config → Switches → Unwanted extensions* (`exe, bat, cmd, scr, lnk, js, vbs, ps1, msi, com`)
+to **Abort**.

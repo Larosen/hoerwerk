@@ -600,7 +600,7 @@ mod tests {
             &others,
         );
         assert!(no.unwrap().contains("Brückner"));
-        let (no, _) = sibling_verdict("Homer.-.Odyssee.DE.2009.ABook.MP3-PaZ", &book, &others);
+        let (no, _) = sibling_verdict("Homer.-.Odyssee.DE.2009.ABook.MP3-Bsp", &book, &others);
         assert!(no.unwrap().contains("2009"));
         let (no, yes) = sibling_verdict("Homer - Odyssee (Manfred Schradi) 2013", &book, &others);
         assert!(no.is_none() && yes.unwrap().contains("Manfred Schradi"));

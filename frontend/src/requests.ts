@@ -21,13 +21,15 @@ interface RequestLive {
 interface RequestGroup { id: string; title: string; asin?: string | null; count: number }
 interface SeriesAnswer { series: { asin: string; title: string; region: string }; books: (Book & { requested?: string | null })[] }
 interface Quota { limit: number | null; used: number; left: number | null }
-interface RequestList { items: BookRequest[]; quota: Quota; sees_all: boolean; may_search: boolean; pending: number | null; interval: number }
+interface RequestList { items: BookRequest[]; quota: Quota; sees_all: boolean; may_search: boolean; pending: number | null; interval: number;
+  downloads?: boolean }
 interface Verdict { ok: boolean; score: number; reason: string | null; notes: string[]; kbps: number | null }
 interface JudgedRelease extends Release { verdict: Verdict }
 
 const REQ_STATUS: Record<RequestStatus, () => string> = {
   pending: () => t("Wartet auf Freigabe"),
-  searching: () => t("Wird gesucht"),
+  // without downloads a request is a wish: it is fulfilled when the book reaches the inbox
+  searching: () => requests.data?.downloads === false ? t("Gewünscht") : t("Wird gesucht"),
   downloading: () => t("Lädt"),
   processing: () => t("Wird verarbeitet"),
   available: () => t("Verfügbar"),
@@ -293,10 +295,11 @@ function requestCard(r: BookRequest): HTMLLIElement {
     actions.push(el("button", { type: "button", class: "btn small primary", onclick: () => decide(r, "approve") }, icon("check"), t("Freigeben")));
     actions.push(el("button", { type: "button", class: "btn small", onclick: () => decide(r, "decline") }, t("Ablehnen")));
   }
-  if (requests.data?.may_search && ["searching", "failed", "downloading", "processing"].includes(r.status)) {
+  const downloads = requests.data?.downloads !== false;
+  if (downloads && requests.data?.may_search && ["searching", "failed", "downloading", "processing"].includes(r.status)) {
     actions.push(el("button", { type: "button", class: "btn small", onclick: () => openReleases(r) }, icon("search"), t("Releases")));
   }
-  if (IS_ADMIN && ["failed", "searching"].includes(r.status)) {
+  if (downloads && IS_ADMIN && ["failed", "searching"].includes(r.status)) {
     actions.push(el("button", { type: "button", class: "btn small ghost", onclick: () => decide(r, "retry") }, icon("refresh"), t("Jetzt suchen")));
   }
   if (r.mine || IS_ADMIN) {
@@ -304,7 +307,7 @@ function requestCard(r: BookRequest): HTMLLIElement {
       ? t("Abbrechen und löschen") : r.status === "available" ? t("Nur die Anfrage löschen – das Hörbuch bleibt") : t("Anfrage löschen"), onclick: () => deleteRequest(r) }, icon("x")));
   }
   const detail = r.status === "declined" && r.reason ? t("Grund: {reason}", { reason: r.reason })
-    : r.status === "searching" && r.last_search ? t("Zuletzt gesucht {when} – nichts Passendes ({checked})", { when: fmtAgo(r.last_search),
+    : downloads && r.status === "searching" && r.last_search ? t("Zuletzt gesucht {when} – nichts Passendes ({checked})", { when: fmtAgo(r.last_search),
       checked: plural(r.seen || 0, t("1 Release geprüft"), t("{n} Releases geprüft", { n: r.seen || 0 })) }) + (r.resting?.length ? " · " + restingText(r.resting) : "")
       : r.status === "downloading" && r.release ? r.release
         : r.error || (last ? last.text : "");
@@ -427,9 +430,9 @@ function volumeRow(r: BookRequest): HTMLLIElement {
       detail ? el("span", { class: "muted small", title: detail }, detail) : null,
       liveInfo(r)),
     el("span", { class: `rtag req-${r.status}` }, REQ_STATUS[r.status]()),
-    requests.data?.may_search && ["searching", "failed", "downloading", "processing"].includes(r.status)
+    requests.data?.downloads !== false && requests.data?.may_search && ["searching", "failed", "downloading", "processing"].includes(r.status)
       ? el("button", { type: "button", class: "icon-btn", title: t("Releases"), onclick: () => openReleases(r) }, icon("search")) : null,
-    IS_ADMIN && ["failed", "searching"].includes(r.status)
+    requests.data?.downloads !== false && IS_ADMIN && ["failed", "searching"].includes(r.status)
       ? el("button", { type: "button", class: "icon-btn", title: t("Jetzt suchen"), onclick: () => decide(r, "retry") }, icon("refresh")) : null,
     r.mine || IS_ADMIN
       ? el("button", { type: "button", class: "icon-btn", title: t("Diesen Band löschen"), onclick: () => deleteRequest(r) }, icon("x")) : null);

@@ -518,11 +518,14 @@ class System(ContractTest):
         d = self.admin.get("/api/diagnostics")
         ids = [c["id"] for c in d["checks"]]
         for want in ("ip", "proxy", "public_url", "hosts", "totp", "totp_required", "authlog", "blocked",
-                     "dir-Eingang", "dir-Bibliothek", "dir-Konfiguration", "indexers", "sab", "ntfy", "audible",
+                     "dir-Eingang", "dir-Bibliothek", "dir-Konfiguration", "indexers", "ntfy", "audible",
                      "version", "ffmpeg", "sandbox", "queues"):
             self.assertIn(want, ids)
         by = {c["id"]: c for c in d["checks"]}
         self.assertEqual(by["ip"]["title"], "Hörwerk sieht dich als 127.0.0.1")
+        if not self.admin.get("/api/sources")["on"]:                        # downloads off: one line, no SABnzbd line
+            self.assertEqual(by["indexers"]["status"], "info")
+            self.assertNotIn("sab", ids)
         self.assertEqual((by["authlog"]["status"], by["blocked"]["status"]), ("ok", "ok"))
         self.assertEqual(by["totp"]["status"], "warn")                     # the admin has no second factor
         self.assertEqual(by["dir-Eingang"]["status"], "ok")
@@ -549,12 +552,12 @@ class System(ContractTest):
     def test_first_steps_for_the_admin(self):
         s = self.admin.get("/api/setup")
         steps = {x["id"]: x for x in s["steps"]}
-        self.assertEqual(list(steps), ["folders", "media", "first_book", "totp", "downloads", "family"])
+        self.assertEqual(list(steps), ["folders", "media", "first_book", "totp", "family"])
         self.assertTrue(steps["folders"]["done"])                          # the test folders are there and writable
         self.assertFalse(steps["media"]["done"])                           # no Audiobookshelf, no Plex
         self.assertFalse(steps["totp"]["done"])
         self.assertEqual(steps["first_book"]["done"], s["books"] > 0)
-        self.assertEqual([k for k, x in steps.items() if x["optional"]], ["downloads", "family"])
+        self.assertEqual([k for k, x in steps.items() if x["optional"]], ["family"])
         self.assertEqual(s["open"], sum(1 for x in steps.values() if not x["done"] and not x["optional"]))
         self.assertFalse(s["hidden"])
         # folded away per account, and back

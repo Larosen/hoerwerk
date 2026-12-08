@@ -15,8 +15,6 @@ function setupText(id: string): { title: string; why: string; href: string; acti
       why: t("Einen Ordner mit MP3s oder einem CD-Rip in den Eingang legen oder hochladen – Hörwerk macht daraus eine M4B mit Kapiteln, Cover und Angaben.") };
     case "totp": return { title: t("Zweitfaktor für dein Konto"), href: "/account", action: t("Einrichten"),
       why: t("Schützt das Admin-Konto, auch wenn jemand dein Passwort kennt.") };
-    case "downloads": return { title: t("Indexer und SABnzbd eintragen"), href: "/settings/downloads", action: t("Eintragen"),
-      why: t("Nur nötig, wenn Hörwerk Anfragen selbst besorgen soll.") };
     case "family": return { title: t("Familie einladen"), href: "/settings/users", action: t("Einladen"),
       why: t("Jeder bekommt ein eigenes Konto zum Stöbern und Anfragen.") };
     default: return { title: id, why: "", href: "/settings", action: t("Öffnen") };

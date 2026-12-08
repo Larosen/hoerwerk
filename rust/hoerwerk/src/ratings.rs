@@ -1,5 +1,5 @@
 //! Audible's data for the books of the library: the listeners' rating and the runtime, fetched once per book (by
-//! its ASIN) in the background, slowly, kept for a month. The rating sorts the library – so badly rated books can
+//! its ASIN) in the background, slowly, kept for one to two months. The rating sorts the library – so badly rated books can
 //! be found – and the runtime shows books that are another recording than the one Audible lists. Books without an
 //! ASIN have neither.
 
@@ -15,9 +15,19 @@ use crate::db::Db;
 use crate::text::{self, t};
 
 const KEY: &str = "library_ratings";
-/// ratings change slowly: looked up again after this long
+/// ratings change slowly: looked up again after this long – plus up to `SPREAD`, different for each title, so a
+/// big library fetched in one go is not fetched again all on the same day a month later
 const MAX_AGE: f64 = 30.0 * 86400.0;
-/// pause between two requests (Audible's public catalog is not hammered)
+const SPREAD: f64 = 30.0 * 86400.0;
+
+/// How long the data of a title stays: a month and a share of `SPREAD` that depends on its ASIN only.
+fn max_age(asin: &str) -> f64 {
+    let h = asin
+        .bytes()
+        .fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    MAX_AGE + SPREAD * (h % 1000) as f64 / 1000.0
+}
+/// pause between two titles; the distance between requests to Audible itself is kept by `polite`
 const PAUSE: Duration = Duration::from_millis(700);
 /// this many failures in a row (Audible not reachable): the run ends
 const MAX_FAILS: usize = 5;
@@ -175,7 +185,7 @@ impl Ratings {
             .filter(|a| {
                 self.lock()
                     .get(a)
-                    .is_none_or(|i| now - i.at > MAX_AGE || (i.runtime_min == 0 && i.count > 0))
+                    .is_none_or(|i| now - i.at > max_age(a) || (i.runtime_min == 0 && i.count > 0))
             })
             .collect();
         todo.sort();
@@ -243,5 +253,19 @@ impl Ratings {
                 &[("done", &done.to_string()), ("total", &total.to_string())],
             ),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_big_library_is_not_fetched_again_all_on_one_day() {
+        let ages: Vec<f64> = (0..200).map(|n| max_age(&format!("B0{n:08}"))).collect();
+        assert!(ages.iter().all(|a| (MAX_AGE..MAX_AGE + SPREAD).contains(a)));
+        let days: std::collections::HashSet<i64> = ages.iter().map(|a| (a / 86400.0) as i64).collect();
+        assert!(days.len() > 20, "{days:?}");
+        assert_eq!(max_age("B012345678"), max_age("B012345678"));
     }
 }

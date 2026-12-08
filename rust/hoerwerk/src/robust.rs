@@ -201,7 +201,7 @@ const NAMES: &[&str] = &[
     "Stephenie Meyer-Twilight-Saga 5 - Biss zum Abendrot",
     "Doyle, Arthur Conan - Sherlock Holmes Teil 2 CD1",
     "E. T. A. Hoffmann - Der Sandmann (gelesen von Max Muster) 2012 ISBN 978-3-8371-5049-2",
-    "Homer-De Odyssee op Koelsch-WALKMAN",
+    "Homer-De Odyssee op Koelsch-BEISPIEL",
 ];
 
 fn book(rng: &mut Rng) -> Value {

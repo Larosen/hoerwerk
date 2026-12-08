@@ -131,7 +131,7 @@ interface PlexConfig {
   url: string; section: string; section_name: string; empty_trash: boolean; token_set: boolean; configured: boolean; last: string | null;
 }
 interface Sources {
-  indexers: Indexer[]; sab: { url?: string; category?: string; apikey_set?: boolean };
+  on?: boolean; indexers: Indexer[]; sab: { url?: string; category?: string; apikey_set?: boolean };
   configured: { indexers: number; sab: boolean }; abs?: AbsConfig; plex?: PlexConfig;
 }
 interface Release {
