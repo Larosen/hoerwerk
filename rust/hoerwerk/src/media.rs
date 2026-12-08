@@ -139,8 +139,10 @@ fn namesakes(a: &str, b: &str) -> bool {
 
 /// The whole book a second time beside the first, file by file another one: an M4B beside its MP3s, the same CD in
 /// two folders. (name, seconds, bytes) of every file → the files of the second copy and what they copy. The two
-/// halves must be equally long to a second per track (folders) or to half a percent in sum (formats).
-pub fn second_set(files: &[(String, f64, u64)]) -> Option<(Vec<String>, String)> {
+/// halves must be equally long to a second per track (folders) or to half a percent in sum (formats). Two folders
+/// must also hold the same recording (`same`, asked for their longest tracks): two CDs of a book that were split
+/// into tracks of equal length are just as long, but they are not a copy.
+pub fn second_set(files: &[(String, f64, u64)], same: &dyn Fn(&str, &str) -> bool) -> Option<(Vec<String>, String)> {
     let total: f64 = files.iter().map(|f| f.1).sum();
     if files.len() < 2 || total < 600.0 {
         return None;
@@ -202,7 +204,16 @@ pub fn second_set(files: &[(String, f64, u64)]) -> Option<(Vec<String>, String)>
             l
         };
         let (la, lb) = (lengths(&a), lengths(&b));
-        if a.len() == b.len() && sum(&a) >= 300.0 && la.iter().zip(&lb).all(|(x, y)| (x - y).abs() <= 1.5) {
+        let longest = |g: &[&(String, f64, u64)]| {
+            g.iter()
+                .max_by(|x, y| x.1.total_cmp(&y.1))
+                .map_or(String::new(), |f| f.0.clone())
+        };
+        if a.len() == b.len()
+            && sum(&a) >= 300.0
+            && la.iter().zip(&lb).all(|(x, y)| (x - y).abs() <= 1.5)
+            && same(&longest(&a), &longest(&b))
+        {
             // the copy is the folder with the worse name ("… (1)", "Kopie"), else the later one
             let worse = |d: &str| copy_stem(d) != d.to_lowercase();
             let (keep, drop) = if worse(&dirs[0]) && !worse(&dirs[1]) {
@@ -232,7 +243,7 @@ pub fn duplicates(folder: &Path, files: &[String]) -> Vec<(String, String)> {
             )
         })
         .collect();
-    if let Some((drop, orig)) = second_set(&rest) {
+    if let Some((drop, orig)) = second_set(&rest, &|a, b| same_bytes(&folder.join(a), &folder.join(b))) {
         out.extend(drop.into_iter().map(|d| (d, orig.clone())));
     }
     out
@@ -721,6 +732,50 @@ mod tests {
 
     use super::*;
 
+    /// A book on two CDs whose tracks are all equally long (a rip split every minute) is no second copy of one
+    /// CD – only a folder with the same recording is. Needs ffmpeg.
+    #[test]
+    fn two_cds_with_equally_long_tracks_are_no_copy() {
+        let dir = std::env::temp_dir().join(format!("hw-media-twocds-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut files = Vec::new();
+        for (cd, base) in [("CD1", 300), ("CD2", 700)] {
+            std::fs::create_dir_all(dir.join(cd)).unwrap();
+            for i in 1..=6 {
+                let name = format!("{cd}/{i:02}.mp3");
+                let made = std::process::Command::new("ffmpeg")
+                    .args(["-v", "error", "-y", "-f", "lavfi", "-i"])
+                    .arg(format!("sine=frequency={}:duration=60", base + i * 37))
+                    .args(["-c:a", "libmp3lame", "-b:a", "64k"])
+                    .arg(dir.join(&name))
+                    .status();
+                if !made.is_ok_and(|s| s.success()) {
+                    eprintln!("ffmpeg missing – two_cds_with_equally_long_tracks_are_no_copy skipped");
+                    let _ = std::fs::remove_dir_all(&dir);
+                    return;
+                }
+                files.push(name);
+            }
+        }
+        assert_eq!(duplicates(&dir, &files), vec![], "two different CDs");
+        // the same CD a second time (a sync tool's "CD1 (1)") is still a copy
+        let copy = dir.join("copy");
+        std::fs::create_dir_all(copy.join("CD1")).unwrap();
+        std::fs::create_dir_all(copy.join("CD1 (1)")).unwrap();
+        let mut twice = Vec::new();
+        for i in 1..=6 {
+            let src = dir.join(format!("CD1/{i:02}.mp3"));
+            for cd in ["CD1", "CD1 (1)"] {
+                std::fs::copy(&src, copy.join(format!("{cd}/{i:02}.mp3"))).unwrap();
+                twice.push(format!("{cd}/{i:02}.mp3"));
+            }
+        }
+        let dups = duplicates(&copy, &twice);
+        assert_eq!(dups.len(), 6, "{dups:?}");
+        assert!(dups.iter().all(|(d, _)| d.starts_with("CD1 (1)/")), "{dups:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn a_second_copy_of_the_whole_book_is_found() {
         let f = |n: &str, s: f64, b: u64| (n.to_string(), s, b);
@@ -730,7 +785,7 @@ mod tests {
             .collect();
         let mut all = mp3s.clone();
         all.push(f("Das Schweigen des Wassers.m4b", 35_820.0, 300_000_000));
-        let (drop, orig) = second_set(&all).unwrap();
+        let (drop, orig) = second_set(&all, &|_, _| true).unwrap();
         assert_eq!((drop.len(), orig.as_str()), (12, "Das Schweigen des Wassers.m4b"));
         // the same CD in two folders, the copy has the worse name
         let cd: Vec<_> = (1..=10)
@@ -742,7 +797,7 @@ mod tests {
                 ]
             })
             .collect();
-        let (drop, orig) = second_set(&cd).unwrap();
+        let (drop, orig) = second_set(&cd, &|_, _| true).unwrap();
         assert!(drop.iter().all(|d| d.starts_with("CD1 (1)/")), "{drop:?}");
         assert_eq!(orig, "10 Dateien (CD1)");
         // two CDs of a book are no copy: other tracks
@@ -754,9 +809,9 @@ mod tests {
                 ]
             })
             .collect();
-        assert!(second_set(&two).is_none());
+        assert!(second_set(&two, &|_, _| true).is_none());
         // an intro in MP3 beside the book in M4B: other lengths
-        assert!(second_set(&[f("Intro.mp3", 300.0, 1), f("Buch.m4b", 30_000.0, 1)]).is_none());
+        assert!(second_set(&[f("Intro.mp3", 300.0, 1), f("Buch.m4b", 30_000.0, 1)], &|_, _| true).is_none());
         // what copying adds to a name
         assert!(namesakes("03.mp3", "03 (1).mp3") && namesakes("CD1/03 - Kopie.mp3", "CD1/03.mp3"));
         assert!(
