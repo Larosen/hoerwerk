@@ -992,6 +992,8 @@ mod tests {
         ];
         let meta = ffmetadata(&chapters, 4.0, &[]);
         assert!(!meta.contains('\0'), "{meta:?}");
+        assert!(meta.contains("title=One\\\rTwo\n"), "{meta:?}");
+        assert!(meta.contains("title=Three\n"), "{meta:?}");
         let dir = std::env::temp_dir().join(format!("hw-encoder-meta-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("meta.txt"), &meta).unwrap();
