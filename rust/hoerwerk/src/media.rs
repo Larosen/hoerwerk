@@ -140,8 +140,9 @@ fn namesakes(a: &str, b: &str) -> bool {
 /// The whole book a second time beside the first, file by file another one: an M4B beside its MP3s, the same CD in
 /// two folders. (name, seconds, bytes) of every file → the files of the second copy and what they copy. The two
 /// halves must be equally long to a second per track (folders) or to half a percent in sum (formats). Two folders
-/// must also hold the same recording (`same`, asked for their longest tracks): two CDs of a book that were split
-/// into tracks of equal length are just as long, but they are not a copy.
+/// count only when they hold the same files, a byte copy (`same`, asked for the longest track of the first folder
+/// and its namesake in the second): two CDs of a book split into tracks of equal length are just as long, but no
+/// copy. A re-encoded copy is left to the length warning of the job, not removed automatically.
 pub fn second_set(files: &[(String, f64, u64)], same: &dyn Fn(&str, &str) -> bool) -> Option<(Vec<String>, String)> {
     let total: f64 = files.iter().map(|f| f.1).sum();
     if files.len() < 2 || total < 600.0 {
@@ -209,10 +210,18 @@ pub fn second_set(files: &[(String, f64, u64)], same: &dyn Fn(&str, &str) -> boo
                 .max_by(|x, y| x.1.total_cmp(&y.1))
                 .map_or(String::new(), |f| f.0.clone())
         };
+        // the longest track of the first folder against its namesake in the second (tracks are often equally long),
+        // else against the second folder's longest
+        let first = longest(&a);
+        let file_name = |p: &str| p.rsplit('/').next().unwrap_or(p).to_string();
+        let twin = b
+            .iter()
+            .find(|f| file_name(&f.0) == file_name(&first))
+            .map_or_else(|| longest(&b), |f| f.0.clone());
         if a.len() == b.len()
             && sum(&a) >= 300.0
             && la.iter().zip(&lb).all(|(x, y)| (x - y).abs() <= 1.5)
-            && same(&longest(&a), &longest(&b))
+            && same(&first, &twin)
         {
             // the copy is the folder with the worse name ("… (1)", "Kopie"), else the later one
             let worse = |d: &str| copy_stem(d) != d.to_lowercase();
@@ -776,6 +785,29 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// Tracks of the same length: the longest track of the first folder is compared with its namesake in the
+    /// second folder, not with whichever equally long track comes first there.
+    #[test]
+    fn a_copy_is_compared_with_its_namesake() {
+        let f = |n: &str, s: f64| (n.to_string(), s, 1u64);
+        let name = |p: &str| p.rsplit('/').next().unwrap_or("").to_string();
+        // only files of the same name hold the same bytes
+        let same_name = |a: &str, b: &str| name(a) == name(b);
+        let mut cd: Vec<_> = (1..=6).map(|i| f(&format!("CD1/{i:02}.mp3"), 300.0)).collect();
+        cd.extend((1..=6).rev().map(|i| f(&format!("CD1 (1)/{i:02}.mp3"), 300.0)));
+        let (drop, _) = second_set(&cd, &same_name).expect("the copy is found");
+        assert!(drop.iter().all(|d| d.starts_with("CD1 (1)/")), "{drop:?}");
+        // no namesake in the second folder: its longest track is asked
+        let mut other: Vec<_> = (1..=6).map(|i| f(&format!("A/{i:02}.mp3"), 300.0 + i as f64)).collect();
+        other.extend((1..=6).map(|i| f(&format!("B/t{i}.mp3"), 300.0 + i as f64)));
+        let asked = std::cell::RefCell::new(Vec::new());
+        let _ = second_set(&other, &|a, b| {
+            asked.borrow_mut().push((a.to_string(), b.to_string()));
+            false
+        });
+        assert_eq!(*asked.borrow(), [("A/06.mp3".to_string(), "B/t6.mp3".to_string())]);
+    }
+
     #[test]
     fn a_second_copy_of_the_whole_book_is_found() {
         let f = |n: &str, s: f64, b: u64| (n.to_string(), s, b);
@@ -799,6 +831,8 @@ mod tests {
             .collect();
         let (drop, orig) = second_set(&cd, &|_, _| true).unwrap();
         assert!(drop.iter().all(|d| d.starts_with("CD1 (1)/")), "{drop:?}");
+        // as long, but not the same files: no copy
+        assert!(second_set(&cd, &|_, _| false).is_none());
         assert_eq!(orig, "10 Dateien (CD1)");
         // two CDs of a book are no copy: other tracks
         let two: Vec<_> = (1..=10)
