@@ -164,7 +164,7 @@ impl Publisher {
     }
 }
 
-/// "60 Stunden 0 Minuten", "315 Minuten", "38 H 51 MIN", "5 Std. 15 Min.", "PT5H15M", "315": minutes.
+/// "60 Stunden 0 Minuten", "1 Stunde", "315 Minuten", "38 H 51 MIN", "5 Std. 15 Min.", "PT5H15M", "315": minutes.
 fn minutes(text: &str) -> i64 {
     let t = text.trim();
     if let Some(c) = rx::search(rx!(r"^PT(?:(\d+)H)?(?:(\d+)M)?"), t) {
@@ -175,7 +175,7 @@ fn minutes(text: &str) -> i64 {
         return t.parse().unwrap_or(0);
     }
     let num = |re: &rx::Regex| rx::search(re, t).and_then(|c| c[1].parse::<i64>().ok()).unwrap_or(0);
-    num(rx!(r"(?i)(\d+)\s*(?:stunden|std\.?|hours?|hrs?\.?|h)\b")) * 60
+    num(rx!(r"(?i)(\d+)\s*(?:stunden?|std\.?|hours?|hrs?\.?|h)\b")) * 60
         + num(rx!(r"(?i)(\d+)\s*(?:minuten|minutes?|mins?\.?)"))
 }
 
@@ -555,6 +555,13 @@ pub fn parse_page(html: &str, url: &str, p: &Publisher) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_single_hour_is_read() {
+        assert_eq!(minutes("1 Stunde 12 Minuten"), 72);
+        assert_eq!(minutes("1 Stunde"), 60);
+        assert_eq!(minutes("60 Stunden 0 Minuten"), 3600);
+    }
 
     #[test]
     fn argon_hoerbuch_hamburg_and_dav_pages_read_alike() {
