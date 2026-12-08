@@ -77,7 +77,8 @@ Found but deliberately not fixed (see the report at the end of the session):
 **Interfaces:**
 - `pub fn second_set(files: &[(String, f64, u64)], same: &dyn Fn(&str, &str) -> bool) -> Option<(Vec<String>, String)>`
   – `same(a, b)` says whether two files (relative names) hold the same recording; used only in the folder branch,
-  on the longest track of each folder (paired by sorted length).
+  on the longest track of the first folder and its namesake in the second (else the second folder's longest);
+  only a byte copy counts, a re-encoded copy is left to the job's length warning.
 - `duplicates` passes `|a, b| same_bytes(&folder.join(a), &folder.join(b))`.
 
 - [ ] Step 1: test `two_cds_with_equally_long_tracks_are_no_copy`: with ffmpeg, `CD1/01..06.mp3` and
@@ -104,7 +105,7 @@ Found but deliberately not fixed (see the report at the end of the session):
 
 **Files:** Modify/Test: `rust/hoerwerk/src/encoder.rs` (`esc`, tests module)
 
-- [ ] Step 1: test `chapter_titles_keep_carriage_returns_and_drop_nul`: `ffmetadata` of chapters
+- [ ] Step 1: test `chapter_titles_survive_carriage_returns_and_nul`: `ffmetadata` of chapters
   `"One\rTwo"` and `"Th\0ree"` contains `title=One\\\rTwo` and `title=Three` and no NUL byte; with ffmpeg, an M4B
   built from it has the chapter titles `"One\rTwo"` and `"Three"` (read back with ffprobe).
 - [ ] Step 2: run → FAIL. Step 3: `esc` escapes `\r` and leaves out `\0`. Step 4: run → PASS.

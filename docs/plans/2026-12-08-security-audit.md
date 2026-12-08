@@ -17,17 +17,20 @@ instance or external service was contacted.
 
 - **Who / what:** an unauthenticated visitor who can reach the port.
 - **Condition:** `AUTH_USER`/`AUTH_PASS` are set (the README's compose file and the Unraid template offer them for
-  the first admin), the database has no account yet, and inserting that admin fails at the start (database busy,
-  e.g. a second container or a SQLite browser on `/config`, or a damaged database).
+  the first admin), the database has no account yet, and inserting that admin fails at the start. The connection
+  waits up to 30 s for a lock (`busy_timeout` in `db.rs`), so a short-lived lock is not enough; the realistic
+  triggers are a damaged database or a full or read-only `/config` (a second process holding a write lock for
+  longer than 30 s would also do).
 - **Path:** `main.rs` `first_account` ignored the result of the `INSERT` (`let _ = …`) and returned before a setup
   code was made, so `app.setup_code` stayed `""`. `web/api.rs` `setup` only checked "no account yet" and
   `code.trim().to_uppercase() != app.setup_code` – an empty or blank code matched.
 - **Result (reproduced locally):** `POST /api/auth/setup {"code": "", "name": "mallory", …}` → 200, `mallory` is
   admin with a session cookie. Admin rights include settings, downloads, users and deleting books.
 - **Fix:** the failed insert is logged and the normal setup code is made (the owner can still set up from the log);
-  `setup` refuses whenever there is no setup code. Regression test:
+  `setup` refuses whenever there is no setup code and compares the code in constant time (`accaaf9`). Regression
+  tests: `web::api::setup_code_tests::the_setup_code_needs_to_exist_and_match` and
   `contract/test_contract.py` `Lifecycle.test_failed_first_admin_leaves_no_open_setup` (an insert-aborting trigger
-  stands in for the busy database).
+  stands in for the failing insert).
 - **Severity reasoning:** full takeover of the instance by an unauthenticated actor, but only in a start-up failure
   state that is uncommon – high rather than critical.
 
@@ -59,5 +62,9 @@ instance or external service was contacted.
   diagnostics; `require` is available for those who want to refuse instead.
 - **The setup code has 48 bits** and each wrong try costs one second; with at most 96 connections that is far
   beyond reach, so no extra brake is needed.
+- **Follow-up: `Accounts::count` turns a database error into 0** (`accounts.rs`, `count`: `.unwrap_or(0)`). Where
+  "no accounts" opens something – the first-account setup, `first_account` at the start – a failing query reads as
+  an empty install. The setup is closed by its code now (S1), so this is not exploitable on its own, but `count`
+  should report the error and the callers should treat it as "accounts may exist". Not changed in this pass.
 - **Plain HTTP on port 8080** is the default; access from outside is documented through a reverse proxy
   (`docs/configuration.md`), which also makes the session cookie `Secure`.
