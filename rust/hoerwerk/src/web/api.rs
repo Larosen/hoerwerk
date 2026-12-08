@@ -439,11 +439,17 @@ async fn auth_status(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Rep
     json_reply(json!({"setup": setup, "setup_code": setup, "user": req.user.as_ref().map(me), "sso": sso}))
 }
 
+/// The setup code as typed (spaces around it, any case) against the one in the log – in constant time, and never
+/// when there is none (an account came from AUTH_USER/AUTH_PASS at the start: nothing to set up here).
+fn setup_code_ok(typed: &str, code: &str) -> bool {
+    !code.is_empty() && crate::oidc::same(&typed.trim().to_uppercase(), code)
+}
+
 async fn setup(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
     if app.accounts.count(&app.db) > 0 {
         return error(409, t("Es gibt schon ein Konto – bitte anmelden", &[]));
     }
-    if req.str("code").trim().to_uppercase() != app.setup_code {
+    if !setup_code_ok(&req.str("code"), &app.setup_code) {
         authlog::event(
             "login_failed",
             &[
@@ -1359,5 +1365,19 @@ async fn invite_accept(app: Arc<App>, req: Req, params: HashMap<String, String>)
         }
         Err((true, e)) => refuse_invite(&app, &req.ip, e, &name).await,
         Err((false, e)) => error(400, e),
+    }
+}
+
+#[cfg(test)]
+mod setup_code_tests {
+    use super::setup_code_ok;
+
+    #[test]
+    fn the_setup_code_needs_to_exist_and_match() {
+        assert!(setup_code_ok(" ec5e-482b-5f88 ", "EC5E-482B-5F88"));
+        assert!(!setup_code_ok("EC5E-482B-5F89", "EC5E-482B-5F88"));
+        assert!(!setup_code_ok("EC5E-482B", "EC5E-482B-5F88"));
+        assert!(!setup_code_ok("", ""));
+        assert!(!setup_code_ok("   ", ""));
     }
 }

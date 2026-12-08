@@ -284,10 +284,12 @@ pub fn parse_chapters_txt(text: &str) -> Vec<Chapter> {
     chapters
 }
 
+/// A value for ffmpeg's metadata file. A carriage return ends a value there unless escaped; a NUL cannot be
+/// escaped at all (it ends the line, the rest becomes a line of its own) and is left out.
 fn esc(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
-    for c in s.chars() {
-        if matches!(c, '=' | ';' | '#' | '\\' | '\n') {
+    for c in s.chars().filter(|c| *c != '\0') {
+        if matches!(c, '=' | ';' | '#' | '\\' | '\n' | '\r') {
             out.push('\\');
         }
         out.push(c);
@@ -973,6 +975,65 @@ pub fn looks_generic(chapters: &[Chapter]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ffmpeg ends a value at a carriage return or a NUL: the title "One\rTwo" became "One", and after a NUL the
+    /// rest of the title was read as a line of its own. Needs ffmpeg for the round trip.
+    #[test]
+    fn chapter_titles_survive_carriage_returns_and_nul() {
+        let chapters = [
+            Chapter {
+                start: 0.0,
+                title: "One\rTwo".into(),
+            },
+            Chapter {
+                start: 2.0,
+                title: "Th\0ree".into(),
+            },
+        ];
+        let meta = ffmetadata(&chapters, 4.0, &[]);
+        assert!(!meta.contains('\0'), "{meta:?}");
+        assert!(meta.contains("title=One\\\rTwo\n"), "{meta:?}");
+        assert!(meta.contains("title=Three\n"), "{meta:?}");
+        let dir = std::env::temp_dir().join(format!("hw-encoder-meta-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("meta.txt"), &meta).unwrap();
+        let made = std::process::Command::new("ffmpeg")
+            .args([
+                "-v",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "sine=duration=4",
+                "-f",
+                "ffmetadata",
+                "-i",
+            ])
+            .arg(dir.join("meta.txt"))
+            .args(["-map", "0:a", "-map_chapters", "1", "-c:a", "aac"])
+            .arg(dir.join("out.m4b"))
+            .status();
+        if !made.is_ok_and(|s| s.success()) {
+            eprintln!("ffmpeg missing – chapter_titles_survive_carriage_returns_and_nul skipped");
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
+        let out = std::process::Command::new("ffprobe")
+            .args(["-v", "error", "-show_chapters", "-of", "json"])
+            .arg(dir.join("out.m4b"))
+            .output()
+            .unwrap();
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let titles: Vec<&str> = v["chapters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["tags"]["title"].as_str().unwrap_or(""))
+            .collect();
+        assert_eq!(titles, ["One\rTwo", "Three"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn chapters_txt_and_metadata() {

@@ -15,11 +15,15 @@ What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`)
 - **Covers shared within a work:** a match without a cover (often the German National Library, whose cover service only knows the book trade's ISBNs) borrows the cover of the same work from another source – same title words, same author, same volume. A different volume never lends its cover.
 
 ### Fixed
+- **Security:** when the admin account from `AUTH_USER`/`AUTH_PASS` could not be stored at the start (database busy or damaged), the first-account setup accepted an empty setup code – anyone who reached Hörwerk could make themselves the admin. The failure is now logged, the setup code is shown as on a new install, and the setup never works without it.
 - **A book twice in its folder is read once:** besides an exact copy of a big file, a second copy now also counts when it is the book as other files – its MP3s beside the M4B (the M4B stays), the same CD in a second folder ("CD1 (1)") – and a sync tool's "(1)" or "Kopie" of a single track. The library check finds them the same way.
 - **An alarm when the files are far off the book:** when the files are twice as long as the book they clearly are (title and author fit), much longer (a broken file with a wrong length in its header) or much shorter (files missing), the job says so in red above the choices, nothing is taken without a look, and "Dateien neu einlesen" reads the folder again once it is tidied up. Before, only the single candidate said "Passt vermutlich nicht", and a library record without a runtime could still be offered as the best match.
 - German National Library: a digital copy of a CD ("Digitale Übertragung", no ISBN of its own, so no cover) now gets the ISBN and cover of the CD it was made from; when both are found they are one candidate. Runtimes written in lower case ("circa 1440 min") are read too.
 - Numbers that count something are no longer taken for a volume: "Jahrhundertstimmen 1900-1945 – Deutsche Geschichte in über 200 Originalaufnahmen" is not "Band 200" (also "100 Geschichten", "rund 50 Gedichte", year spans like "1900-1945").
 - "Alle neu erkennen" now also applies what reading a download does today to books that were read before: a copy of a file beside the original no longer doubles the runtime, and a season folder with one episode's tags is looked up as the season.
+- A book on two CDs whose tracks are all equally long (a rip split into parts of the same length) is no longer taken for the same CD twice: the second CD used to be left out of the M4B and was offered for removal in "Doppelt". A second folder now only counts as a copy when it holds the same files (a byte copy); a re-encoded copy is pointed out by the length warning of the job instead of being left out automatically.
+- Publishers' pages: a runtime of "1 Stunde 12 Minuten" is read as 72 minutes (the singular "Stunde" was not understood, so it counted as 12).
+- A chapter title with a carriage return or an invisible NUL character (from a file's tags or a shop) is no longer cut off in the M4B.
 
 ## 1.3.1 – 2026-12-07
 
