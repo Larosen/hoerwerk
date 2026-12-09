@@ -158,6 +158,7 @@ fn handler_for(method: &str, path: &str) -> Handler {
         ("DELETE", "/api/users/{uid}/sso") => h!(super::sso::user_unlink),
         ("GET", "/api/sso") => h!(super::sso::settings_get),
         ("PUT", "/api/sso") => h!(super::sso::settings_put),
+        ("POST", "/api/sso/check") => h!(super::sso::check),
         ("POST", "/api/auth/totp/setup") => h!(totp_setup),
         ("POST", "/api/auth/totp/confirm") => h!(totp_confirm),
         ("POST", "/api/auth/totp/disable") => h!(totp_disable),

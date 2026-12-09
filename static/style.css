@@ -655,8 +655,6 @@ table.users select { height: 28px; }
 .health-action { margin-top: 6px; }
 .health-action a, #sourcesInfo a { color: var(--accent); }
 .lib-status .inline-setting, .dialog-body .lib-status label.inline-setting { display: inline-flex; flex-direction: row; align-items: center; gap: 6px; margin: 0; }
-#blockedBox { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
-#blockedBox > span small { display: block; line-height: 1.45; margin-top: 2px; }
 .blocked-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .blocked-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
 .blocked-list code { font-size: 13px; }
@@ -1536,3 +1534,29 @@ label.check.keep-cover small { display: block; color: var(--muted); font-size: 1
 .lib-row .lib-tidy { margin-top: 4px; align-self: flex-start; }
 /* a question can list things line by line (the files a tidy-up takes away) */
 #confirmText { white-space: pre-line; overflow-wrap: anywhere; }
+
+/* -- settings: a field that needs another look, settings that belong to the one above -- */
+.field-err { display: block; color: var(--err); font-size: 12.5px; line-height: 1.4; }
+input[aria-invalid="true"], select[aria-invalid="true"], textarea[aria-invalid="true"] { border-color: var(--err); }
+input[aria-invalid="true"]:focus, textarea[aria-invalid="true"]:focus { box-shadow: 0 0 0 3px var(--err-soft); }
+.dialog-body .sub-setting { margin-left: 26px; }
+.dialog-body .resting { opacity: .55; }
+.grid2.checks { align-items: start; }
+.dialog-body label.inline-setting { flex-direction: row; align-items: center; flex-wrap: wrap; gap: 6px; white-space: normal; }
+.dialog-body label.inline-setting input[type=number] { width: 5em; }
+.input-row { display: flex; align-items: center; gap: 8px; }
+.input-row > input { flex: 1 1 auto; min-width: 0; }
+.input-row > .btn { flex: none; }
+@media (max-width: 900px) { .grid2 > span:empty { display: none; } }
+/* the note about keys only where keys are entered (not on the indexer page while downloads are off) */
+#sourcesForm[data-section="downloads"]:not(.dl-on) .secrets-note { display: none; }
+
+/* -- sign-in & security: the provider (OpenID Connect) -- */
+#ssoAdmin .grid2 { align-items: start; }      /* a message under one field does not push its neighbour down */
+.sso-state { color: var(--muted); }
+.sso-state.on { color: var(--ok); font-weight: 550; }
+.sso-redirect { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.sso-redirect code { overflow-wrap: anywhere; font-size: 12.5px; padding: 2px 6px; border-radius: 6px; background: var(--panel-2); border: 1px solid var(--border); }
+.sso-check { display: flex; align-items: center; gap: 6px; margin-top: -4px; color: var(--muted); }
+.sso-check.ok { color: var(--ok); }
+.sso-check .ico { width: 15px; height: 15px; flex: none; }

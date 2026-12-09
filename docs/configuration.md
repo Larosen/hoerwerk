@@ -61,7 +61,7 @@ setup code from `docker logs hoerwerk`; it is created anew on every start until 
 * **Account** (your name, top right, `/account`, everyone): change password, set up a **second factor** (authenticator app such
   as Aegis, 2FAS, Google/Microsoft Authenticator), own ntfy topic, see and sign out devices, and
   **How Hörwerk sees you** (your address, through which proxy, HTTPS) – to check a reverse proxy.
-  With *Admins need a second factor* (settings) admins without one only reach their account.
+  With *Admins need a second factor* (*Settings → Sign-in & security*) admins without one only reach their account.
 * "Stay signed in" lasts 30 days (extended while used), otherwise 12 hours.
 
 ### Sign-in through a provider (OpenID Connect)
@@ -75,13 +75,18 @@ EdDSA; never `none` or a shared-secret HS*).
 
 1. At the provider, create a **confidential client** (with a secret) for the authorization-code flow with PKCE S256,
    scopes `openid profile email groups`, and enter this **redirect URI** exactly:
-   `https://<your public address>/api/auth/sso/callback` (*Settings → Accounts* shows it, taken from the public
-   address under *Settings → General*).
-2. Under *Settings → Accounts → Sign-in through a provider*, enter the **name on the button** (e.g. "Authelia"), the
-   **issuer**, client ID and secret, then *Save & check*. Hörwerk fetches the discovery document and the keys right
-   away and says what is wrong if something does not fit (the issuer must match the document exactly, `https://` is
-   required – only `http://localhost` is allowed for tests). The secret stays on the server; it is kept when you
-   save again, and dropped when the issuer moves to another address.
+   `https://<your public address>/api/auth/sso/callback` (*Settings → Sign-in & security* shows it with a button to
+   copy it, taken from the public address under *Settings → General*). A public client without a secret works too
+   (PKCE only), if the provider offers one. Hörwerk asks only for the scopes the provider lists as supported.
+2. Under *Settings → Sign-in & security → Sign-in through a provider*, enter the **issuer** – the provider's address.
+   When you leave the field (or click *Check*), Hörwerk looks the provider up: a pasted address of the discovery
+   document (`…/.well-known/openid-configuration`) or one without `https://` is tidied up, the line below says
+   whether sign-in page and keys answer, and for Authentik, Keycloak, Authelia, Pocket ID, Zitadel and Kanidm the
+   **name on the button** is filled in where still empty (for Kanidm also the client ID, part of its issuer). Enter
+   client ID and secret, then *Save & check*: Hörwerk fetches the discovery document and the keys again. What is
+   missing or does not fit is said at the field, and nothing typed is lost (the issuer must match the document –
+   Hörwerk takes over its spelling –, `https://` is required, only `http://localhost` is allowed for tests). The
+   secret stays on the server; it is kept when you save again, and dropped when the issuer moves to another address.
 3. Choose how accounts are found:
    * **Connect yourself (default):** everyone signs in once with their password and clicks *Connect* under
      *Account*. From then on the button signs them in.
@@ -96,6 +101,9 @@ EdDSA; never `none` or a shared-secret HS*).
      is never demoted this way.
 5. **Only through the provider:** family accounts can no longer use a password. Admins keep theirs as an emergency
    way in should the provider be down.
+
+*Turn off* takes the button off the login page and keeps the details: *Save & check* turns sign-in on again.
+*Delete details* (offered once it is off) removes the provider's details and the secret.
 
 A Hörwerk second factor is still asked for after the provider, unless the provider reports a second factor itself
 (`amr` contains `mfa`, `otp`, `hwk`, `swk`, `fpt`, `face` …). Sign-ins through the provider (and refusals, with the reason) are in `auth.log`
@@ -130,8 +138,10 @@ refuses. Issuer: `https://authentik.example.com/application/o/<slug>/` (the slas
 with the `profile` scope.
 
 **Keycloak:** issuer `https://keycloak.example.com/realms/<realm>`. Client with *Client authentication* on,
-*Standard flow* only, *PKCE method* S256 (Advanced). Keycloak refuses unknown scopes: create a client scope named
-`groups` with a *Group Membership* mapper (*Add to ID token* and *Add to userinfo* on) and add it to the client.
+*Standard flow* only, *PKCE method* S256 (Advanced). For groups, create a client scope named `groups` with a
+*Group Membership* mapper (*Add to ID token* and *Add to userinfo* on) and add it to the client – Keycloak refuses
+a scope the client does not have. Without a `groups` scope in the realm, Hörwerk does not ask for it: sign-in works,
+just without groups.
 
 **Pocket ID:** issuer = Pocket ID's address; add an OIDC client with the callback URL above and *PKCE* on. Pocket ID
 signs in with passkeys; if it does not report that in `amr`, Hörwerk still asks for its own second factor for
@@ -156,7 +166,8 @@ both supported. Map the scopes with `kanidm system oauth2 update-scope-map <clie
 
 Almost everything can be changed in **⚙︎ Settings** (`/settings`); the environment only provides the starting values.
 Settings are a page of their own with an overview: system check, general, inbox & library, M4B conversion, indexers &
-SABnzbd, Audiobookshelf & Plex, discover & requests, notifications, accounts and log – each area with its own address
+SABnzbd, downloads (while downloads are on), Audiobookshelf & Plex, discover & requests, notifications, accounts,
+sign-in & security and log – each area with its own address
 (e.g. `/settings/health`), so bookmarks and the browser's back/forward work. The same goes for the tabs: `/books`,
 `/search`, `/discover`, `/requests`.
 
@@ -166,7 +177,7 @@ SABnzbd, Audiobookshelf & Plex, discover & requests, notifications, accounts and
   whether the address in notifications fits. Proxies in the own network that send `X-Forwarded-For` but are not
   trusted (e.g. Newt after a restart with a new IP) show up here and in the log.
 * **Security:** admins without a second factor, sign-in log for CrowdSec, addresses blocked right now. Hörwerk blocks
-  an address for 15 minutes after 5 failed logins; *Settings → Accounts → Security* lists them and **Unblock** frees
+  an address for 15 minutes after 5 failed logins; *Settings → Sign-in & security* lists them and **Unblock** frees
   one at once – no terminal needed. Blocks by CrowdSec or a firewall are managed there.
 * **Storage:** inbox, library, config present, writable, free space.
 * **Services:** indexers, SABnzbd, Audiobookshelf, Plex (tested live), ntfy, Audible.

@@ -472,7 +472,8 @@ test("Einstellungen: Übersicht, Systemprüfung mit ffmpeg und Proxy, Design ble
   const errors = await open(page);
   await page.locator("#settingsBtn").click();
   await expect(page).toHaveURL(/\/settings$/);
-  await expect(page.locator("#settingsHub .hub-tile")).toHaveCount(12);
+  await expect(page.locator("#settingsHub .hub-tile")).toHaveCount(13);
+  await expect(page.locator("#settingsHub").getByRole("link", { name: /Anmeldung & Sicherheit/ })).toHaveAttribute("href", "/settings/security");
   await page.locator("#settingsHub").getByRole("link", { name: /Systemprüfung/ }).click();
   await expect(page).toHaveURL(/\/settings\/health$/);
   await expect(page.locator("#healthList")).toContainText("ffmpeg");
@@ -1163,10 +1164,12 @@ test("Einladung per Link: Admin erstellt, Eingeladene wählt Name und Passwort",
   const member = page.locator("#userRows tr", { hasText: "Oma" });
   await expect(member).toContainText("Über Einladung „Oma“");
   await expect(member).not.toContainText("Noch nie");
-  // the second-factor rule sits with the accounts now, not under Entdecken
+  await expect(page.locator("#inviteUses option")).toHaveCount(22);                   // 1 … 20, 30, unbegrenzt
+  // the second-factor rule has its page with the other sign-in settings – not a field of the settings form
+  await page.goto("/settings/security");
   await expect(page.locator("#adminTotpRequired")).toBeVisible();
   await expect(page.locator("#settingsForm [name=admin_totp_required]")).toHaveCount(0);
-  await expect(page.locator("#inviteUses option")).toHaveCount(22);                   // 1 … 20, 30, unbegrenzt
+  await expect(page.locator("#blockedList")).toContainText("Gerade ist keine Adresse gesperrt.");
 });
 
 test("Anmeldung über einen Anbieter: Knopf, Fehler, nur über den Anbieter, eigener Zweitfaktor danach", async ({ page }) => {
@@ -1203,33 +1206,66 @@ test("Anmeldung über einen Anbieter: Knopf, Fehler, nur über den Anbieter, eig
   expect(errors.filter((e) => !e.includes("401"))).toEqual([]);
 });
 
-test("Anmeldung über einen Anbieter: einrichten unter Konten, verbinden unter Konto", async ({ page }) => {
+test("Anmeldung über einen Anbieter: einrichten unter Anmeldung & Sicherheit, verbinden unter Konto", async ({ page }) => {
   const errors = await open(page);
   let saved: Record<string, unknown> = {};
+  let refuse = true;
   const config = { issuer: "", client_id: "", secret_set: false, name: "", create: false, admin_group: "", allowed_group: "",
-    match_name: false, only: false, configured: false, redirect_uri: "https://hoerwerk.example.de/api/auth/sso/callback", linked: 0 };
+    match_name: false, only: false, off: false, configured: false, redirect_uri: "https://hoerwerk.example.de/api/auth/sso/callback", linked: 0 };
   await page.route("**/api/sso", (r) => {
     if (r.request().method() === "PUT") {
+      if (refuse) { refuse = false; return r.fulfill({ status: 400, json: { error: "Anbieter nicht nutzbar: Zeitüberschreitung", field: "issuer" } }); }
       saved = r.request().postDataJSON();
       Object.assign(config, saved, { configured: true, secret_set: true, linked: 1 });
     }
     return r.fulfill({ json: config });
   });
-  await page.goto("/settings/users");
+  const looked: string[] = [];
+  await page.route("**/api/sso/check", (r) => {
+    looked.push(r.request().postDataJSON().issuer);
+    return r.fulfill({ json: { issuer: "https://auth.example.de", product: "Authelia", client_id: "" } });
+  });
+  await page.goto("/settings/security");
   await expect(page.locator("#ssoRedirect")).toHaveText("https://hoerwerk.example.de/api/auth/sso/callback");
   await expect(page.locator("#ssoState")).toHaveText("Nicht eingerichtet");
-  await page.locator("#ssoName").fill("Authelia");
-  await page.locator("#ssoIssuer").fill("https://auth.example.de");
-  await page.locator("#ssoClientId").fill("hoerwerk");
+  await expect(page.locator("#ssoOff")).toBeHidden();
+  // nothing entered: the issuer is asked for at its field – nothing is sent, nothing called "saved"
+  await page.locator("#ssoSave").click();
+  await expect(page.locator("#ssoIssuer")).toHaveAttribute("aria-invalid", "true");
+  await expect(page.locator("#ssoIssuer-problem")).toContainText("Bitte den Aussteller angeben");
+  await expect(page.locator("#ssoIssuer")).toBeFocused();
+  // the issuer is looked up once it is left: the pasted address tidied, the button named after the product
+  await page.locator("#ssoIssuer").fill("auth.example.de/.well-known/openid-configuration");
+  await expect(page.locator("#ssoIssuer-problem")).toHaveCount(0);                   // typing clears the mark
+  await page.locator("#ssoSecret").focus();
+  await expect(page.locator("#ssoCheck")).toHaveText("Authelia antwortet – Anmeldeseite und Schlüssel sind erreichbar.");
+  await expect(page.locator("#ssoIssuer")).toHaveValue("https://auth.example.de");
+  await expect(page.locator("#ssoName")).toHaveValue("Authelia");
+  expect(looked).toEqual(["auth.example.de/.well-known/openid-configuration"]);
+  // the client ID missing: said at that field, everything typed so far stays
   await page.locator("#ssoSecret").fill("geheim");
+  await page.locator("#ssoSave").click();
+  await expect(page.locator("#ssoClientId-problem")).toHaveText("Bitte die Client-ID angeben");
+  await expect(page.locator("#ssoIssuer")).toHaveValue("https://auth.example.de");
+  await expect(page.locator("#ssoSecret")).toHaveValue("geheim");
+  await page.locator("#ssoClientId").fill("hoerwerk");
   await page.locator("#ssoAdminGroup").fill("admins");
   await page.locator("#ssoCreate").check();
+  // the provider not answering when saving: the answer at the issuer, the fields as they were
+  await page.locator("#ssoSave").click();
+  await expect(page.locator("#ssoIssuer-problem")).toHaveText("Anbieter nicht nutzbar: Zeitüberschreitung");
+  await expect(page.locator("#ssoClientId")).toHaveValue("hoerwerk");
+  await expect(page.locator("#ssoSecret")).toHaveValue("geheim");
+  await expect(page.locator("#ssoState")).toHaveText("Nicht eingerichtet");
   await page.locator("#ssoSave").click();
   await expect.poll(() => saved).toMatchObject({ name: "Authelia", issuer: "https://auth.example.de", client_id: "hoerwerk",
     client_secret: "geheim", admin_group: "admins", create: true, match_name: false, only: false });
+  await expect(page.locator("#toast")).toContainText("Gespeichert – die Anmeldung über Authelia ist eingerichtet");
   await expect(page.locator("#ssoState")).toHaveText("Eingerichtet · 1 Konto verbunden");
+  await expect(page.locator("#ssoIssuer-problem")).toHaveCount(0);
   await expect(page.locator("#ssoSecret")).toHaveValue("");                           // the secret is not shown again
   await expect(page.locator("#ssoOff")).toBeVisible();
+  await expect(page.locator("#ssoForget")).toBeHidden();                              // deleting is for after switching off
   // Konto: link once, then the button on the login page is enough
   let linked = false;
   await page.route("**/api/auth/me", async (r) => {
@@ -1242,7 +1278,7 @@ test("Anmeldung über einen Anbieter: einrichten unter Konten, verbinden unter K
   await expect(page.locator("#toast")).toContainText("Mit Authelia verbunden");
   await expect(page.locator("#ssoAccountBox")).toContainText("Verbunden – du kannst dich mit Authelia anmelden.");
   await expect(page).toHaveURL(/\/account$/);                                        // the note leaves the address bar
-  expect(errors).toEqual([]);
+  expect(errors.filter((e) => !e.includes("400"))).toEqual([]);                      // the refused save answers 400
 });
 
 test("Zweitfaktor: einrichten, dann Anmeldung nur mit Code", async ({ page, browser }) => {

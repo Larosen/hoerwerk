@@ -30,7 +30,9 @@ function renderDownloads(): void {
   const items = (data.items || []).filter((d) => !(hide && d.done));
   const finished = (data.items || []).filter((d) => d.done).length;
   $<HTMLButtonElement>("#dlClear").disabled = !data.configured || !finished;
-  if (!data.configured) list.append(el("li", { class: "empty" }, t("SABnzbd ist nicht eingerichtet.")));
+  // without SABnzbd there is nothing to hide or tidy up: only the way to set it up
+  $("#dlTools").hidden = $("#dlNote").hidden = data.configured === false;
+  if (!data.configured) list.append(el("li", { class: "empty" }, t("SABnzbd ist nicht eingerichtet."), " ", el("a", { href: "/settings/downloads" }, t("Einrichten"))));
   else if (data.error) list.append(el("li", { class: "empty err" }, data.error));
   else if (!items.length) list.append(el("li", { class: "empty" }, data.items.length ? t("Nichts läuft gerade.") : t("Keine Downloads in dieser Kategorie.")));
   for (const d of items) {

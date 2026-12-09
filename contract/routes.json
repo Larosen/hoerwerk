@@ -876,6 +876,12 @@
    "path": "/api/sso",
    "access": "admin",
    "raw_body": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/sso/check",
+   "access": "admin",
+   "raw_body": false
   }
  ]
 }

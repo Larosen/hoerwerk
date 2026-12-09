@@ -223,7 +223,8 @@
         <a href="/settings/services" data-section="services">Audiobookshelf &amp; Plex <small>Bibliothek nach dem Ablegen neu einlesen</small></a>
         <a href="/settings/discover" data-section="discover">Entdecken &amp; Anfragen <small>Qualität, Monatslimit</small></a>
         <a href="/settings/notify" data-section="notify">Benachrichtigungen <small>Push-Nachrichten über ntfy</small></a>
-        <a href="/settings/users" data-section="users">Konten <small>Familie, Rechte, Admin-Protokoll</small></a>
+        <a href="/settings/users" data-section="users">Konten <small>Familie, Rechte, Einladungen</small></a>
+        <a href="/settings/security" data-section="security">Anmeldung &amp; Sicherheit <small>Zweitfaktor, Sperren, OpenID Connect</small></a>
         <a href="/stats">Statistik <small>Wer wie viel angefragt und gehört hat</small></a>
         <a href="/settings/logs" data-section="logs">Protokoll <small>Was gerade passiert</small></a>
       </nav>
@@ -238,7 +239,7 @@
       <legend>Allgemein</legend>
       <label>Öffentliche Adresse <small>Für Einladungslinks. Leer: wird beim ersten Aufruf übernommen.</small>
         <input name="public_url" type="url" placeholder="https://hoerwerk.example.de" spellcheck="false" autocomplete="off"></label>
-      <label class="lang-pick">Oberfläche und Benachrichtigungen
+      <label class="lang-pick">Sprache <small>Oberfläche &amp; Nachrichten</small>
         <select name="language">
           <option value="de">Deutsch</option>
           <option value="en">English</option>
@@ -293,6 +294,12 @@
         <p class="muted small">Neue Hörbücher kommen beim Ablegen sofort dazu. Das Einlesen findet Hörbücher, die an Hörwerk vorbei in die Bibliothek gelegt wurden.</p>
       </div>
       <label class="check"><input type="checkbox" name="ab_watch"> Eingangsordner automatisch überwachen</label>
+      <label>Wartezeit, bis ein Ordner als fertig kopiert gilt <small>Sekunden ohne Änderung</small>
+        <input name="ab_settle" type="number" min="0" step="1">
+      </label>
+    </fieldset>
+    <fieldset data-section="library">
+      <legend>Erkennung</legend>
       <div class="grid2">
         <label>Audible-Shop
           <select name="ab_region">
@@ -333,6 +340,41 @@
             <option value="keep">Trotzdem zusätzlich ablegen</option>
           </select>
         </label>
+      </div>
+      <label class="check"><input type="checkbox" name="ab_fallback"><span>Weitere Quellen fragen, wenn Audible nichts Passendes findet
+        <small class="muted">Deutsche Nationalbibliothek, Apple Music (CDs), die Hörbuchverlage (Penguin, Argon, Der Audio Verlag, Hörbuch Hamburg, Penguin Random House, Penguin UK), Apple Books und Open Library</small></span></label>
+      <label class="check"><input type="checkbox" name="library_autofix"><span>Bücher der Bibliothek im Hintergrund selbst zuordnen und ergänzen, wo die Fassung sicher ist</span></label>
+      <label class="inline-setting sub-setting" title="Auch einen unsicheren Vorschlag im Hintergrund selbst übernehmen, wenn er mindestens diese Trefferquote hat und die Laufzeit passt. 0: nur, was zweifelsfrei ist.">Unsichere Vorschläge selbst übernehmen ab
+        <input name="library_autofix_min" type="number" min="0" max="100" step="1" aria-label="Trefferquote in Prozent"> % Treffer <small>0 = nie</small></label>
+    </fieldset>
+    <fieldset data-section="library">
+      <legend>Ablage</legend>
+      <label>Ordner in der Bibliothek <small>{author} {series} {series_position:2} {title} {year} {narrator} {asin} – [ … ] entfällt, wenn leer</small>
+        <input name="ab_folder_template" type="text" spellcheck="false">
+      </label>
+      <label>Dateiname <small>Ohne .m4b</small>
+        <input name="ab_file_template" type="text" spellcheck="false">
+      </label>
+      <div class="path-preview" id="pathPreview"></div>
+      <div class="small">Zusätzliche Dateien im Ordner</div>
+      <div class="grid2 checks">
+        <label class="check"><input type="checkbox" name="write_cover"> cover.jpg</label>
+        <label class="check"><input type="checkbox" name="write_abs"> metadata.json (Audiobookshelf)</label>
+        <label class="check"><input type="checkbox" name="write_desc"> desc.txt (Beschreibung, nur nötig ohne metadata.json)</label>
+        <label class="check"><input type="checkbox" name="write_reader"> reader.txt (Sprecher)</label>
+      </div>
+      <div class="row gap wrap"><button type="button" id="libraryCleanBtn" class="btn small"><svg class="ico" aria-hidden="true"><use href="#i-refresh"/></svg>desc.txt und reader.txt aufräumen</button>
+        <span class="muted small">Einmalig: löscht diese Dateien in der Bibliothek, wo metadata.json schon alles enthält (mit Vorschau).</span></div>
+      <div class="small">Tags in der M4B</div>
+      <div class="grid2 checks">
+        <label class="check"><input type="checkbox" name="keep_series_in_title"> „, Band 3“ im Titel lassen</label>
+        <label class="check"><input type="checkbox" name="keep_series_in_subtitle"> Serien-Untertitel behalten</label>
+        <label class="check"><input type="checkbox" name="narrator_in_artist"> Sprecher im Interpreten-Tag</label>
+      </div>
+    </fieldset>
+    <fieldset data-section="library">
+      <legend>Originale &amp; Papierkorb</legend>
+      <div class="grid2">
         <label>Alte Fassung beim Umwandeln der Bibliothek
           <select name="ab_library_originals">
             <option value="archive">Nach _ersetzt im Eingang verschieben</option>
@@ -354,32 +396,6 @@
         <label class="check"><input type="checkbox" name="bin_nas"> Den Papierkorb des NAS benutzen, wenn die Freigabe einen hat (Synology, QNAP, Unraid, TrueNAS) – dann gibt es keinen zweiten</label>
         <p class="muted small" id="binNas" hidden></p>
       </div>
-      <label>Ordner in der Bibliothek <small>{author} {series} {series_position:2} {title} {year} {narrator} {asin} – [ … ] entfällt, wenn leer</small>
-        <input name="ab_folder_template" type="text" spellcheck="false">
-      </label>
-      <label>Dateiname <small>Ohne .m4b</small>
-        <input name="ab_file_template" type="text" spellcheck="false">
-      </label>
-      <div class="path-preview" id="pathPreview"></div>
-      <div class="grid2">
-        <label class="check"><input type="checkbox" name="write_desc"> desc.txt (Beschreibung, nur nötig ohne metadata.json)</label>
-        <label class="check"><input type="checkbox" name="write_reader"> reader.txt (Sprecher)</label>
-        <label class="check"><input type="checkbox" name="write_cover"> cover.jpg</label>
-        <label class="check"><input type="checkbox" name="write_abs"> metadata.json (Audiobookshelf)</label>
-        <label class="check"><input type="checkbox" name="library_autofix"> Bücher der Bibliothek im Hintergrund selbst zuordnen und ergänzen, wo die Fassung sicher ist</label>
-        <label title="Auch einen unsicheren Vorschlag im Hintergrund selbst übernehmen, wenn er mindestens diese Trefferquote hat und die Laufzeit passt. 0: nur, was zweifelsfrei ist.">Vorschläge selbst übernehmen ab <small>% Treffer, 0 = nie</small>
-          <input name="library_autofix_min" type="number" min="0" max="100" step="1">
-        </label>
-        <label class="check"><input type="checkbox" name="ab_fallback"> Deutsche Nationalbibliothek, Apple Music (CDs), die Hörbuchverlage (Penguin, Argon, Der Audio Verlag, Hörbuch Hamburg, Penguin Random House, Penguin UK), Apple Books und Open Library, wenn Audible nichts Passendes findet</label>
-        <label class="check"><input type="checkbox" name="narrator_in_artist"> Sprecher im Interpreten-Tag</label>
-        <label class="check"><input type="checkbox" name="keep_series_in_title"> „, Band 3“ im Titel lassen</label>
-        <label class="check"><input type="checkbox" name="keep_series_in_subtitle"> Serien-Untertitel behalten</label>
-      </div>
-      <div class="row gap wrap"><button type="button" id="libraryCleanBtn" class="btn small"><svg class="ico" aria-hidden="true"><use href="#i-refresh"/></svg>desc.txt und reader.txt aufräumen</button>
-        <span class="muted small">Einmalig: löscht diese Dateien in der Bibliothek, wo metadata.json schon alles enthält (mit Vorschau).</span></div>
-      <label>Wartezeit, bis ein Ordner fertig kopiert gilt <small>Sekunden ohne Änderung</small>
-        <input name="ab_settle" type="number" min="0" step="1">
-      </label>
     </fieldset>
     <fieldset data-section="discover">
       <legend>Entdecken &amp; Anfragen</legend>
@@ -392,10 +408,6 @@
         </label>
         <label class="check"><input type="checkbox" name="discover_unabridged"> Nur ungekürzte Hörbücher</label>
         <label class="check"><input type="checkbox" name="discover_german"> Nur deutschsprachige</label>
-        <label class="check"><input type="checkbox" name="discover_nonfiction_store"> Alle Sachbücher in „Für dich“ zeigen</label>
-        <label>Weitere anerkannte Sachbuch-Autoren <small>Ihre Sachbücher erscheinen in „Für dich“. Ein Name pro Zeile oder durch Komma getrennt.</small>
-          <textarea name="discover_trusted_authors" rows="3" spellcheck="false" placeholder="z. B. Mai Thi Nguyen-Kim, Harald Lesch"></textarea>
-        </label>
         <label>Monatslimit <small>Anfragen pro Familienkonto</small>
           <input name="request_quota" type="number" min="0" max="1000" step="1">
         </label>
@@ -403,6 +415,10 @@
           <input name="wanted_interval_hours" type="number" min="1" max="168" step="1">
         </label>
       </div>
+      <label class="check"><input type="checkbox" name="discover_nonfiction_store"> Alle Sachbücher in „Für dich“ zeigen</label>
+      <label class="sub-setting" data-unless="discover_nonfiction_store">Weitere anerkannte Sachbuch-Autoren <small>Ihre Sachbücher erscheinen in „Für dich“. Ein Name pro Zeile oder durch Komma getrennt.</small>
+        <textarea name="discover_trusted_authors" rows="3" spellcheck="false" placeholder="z. B. Mai Thi Nguyen-Kim, Harald Lesch"></textarea>
+      </label>
     </fieldset>
     <fieldset id="notifyBox" data-section="notify">
       <legend>Benachrichtigungen (ntfy)</legend>
@@ -429,7 +445,7 @@
     </form>
     <form id="sourcesForm" class="dialog-body page-body">
     <fieldset data-section="downloads">
-      <legend>Downloads</legend>
+      <legend>Indexer &amp; SABnzbd</legend>
       <label class="check"><input type="checkbox" name="downloads_on" id="downloadsOn"> Downloads über eigene Indexer und SABnzbd einschalten</label>
       <p class="muted small">Hörwerk enthält keine Hörbücher und keine Quellen dafür. Eingeschaltet gibt es Anfragen an deinen eigenen SABnzbd weiter – nur für Inhalte, die du rechtmäßig herunterladen und nutzen darfst. Ausgeschaltet ist eine Anfrage ein Wunsch: Sobald das Hörbuch im Eingang liegt, gekauft, von CD gerippt oder gemeinfrei, wird sie erfüllt.</p>
     </fieldset>
@@ -481,7 +497,7 @@
         <label class="check"><input type="checkbox" name="plex_empty_trash"> Danach Papierkorb der Mediathek leeren</label>
       </div>
     </fieldset>
-    <p class="muted small">API-Keys und Token liegen nur auf dem Server (<code>/config</code>) und werden nicht mehr angezeigt. Leer lassen behält den gespeicherten Wert.</p>
+    <p class="muted small secrets-note">API-Keys und Token liegen nur auf dem Server (<code>/config</code>) und werden nicht mehr angezeigt. Leer lassen behält den gespeicherten Wert.</p>
     <div class="save-bar"><button type="submit" class="btn primary">Speichern &amp; testen</button></div>
     </form>
     <div class="dialog-body page-body" data-page="users">
@@ -506,39 +522,6 @@
           <tbody id="listenMapRows"></tbody>
         </table>
       </div>
-    </fieldset>
-    <fieldset>
-      <legend>Sicherheit</legend>
-      <label class="check"><input type="checkbox" id="adminTotpRequired"><span>Admins brauchen einen Zweitfaktor
-        <small class="muted">Ohne Authenticator-App kommen sie nur an ihr eigenes Konto.</small></span></label>
-      <div id="blockedBox">
-        <span class="small">Gesperrte Adressen <small class="muted">Nach 5 falschen Anmeldungen in 15 Minuten sperrt Hörwerk die Adresse
-          für 15 Minuten, danach ist sie von selbst wieder frei. Sperren von CrowdSec oder der Firewall stehen dort.</small></span>
-        <ul id="blockedList" class="blocked-list"></ul>
-      </div>
-    </fieldset>
-    <fieldset id="ssoAdmin">
-      <legend>Anmeldung über einen Anbieter <small class="muted">Optional · OpenID Connect</small></legend>
-      <p class="muted small">Authelia, Authentik, Keycloak, Pocket ID, Zitadel, Kanidm und andere OpenID-Connect-Dienste.
-        Beim Anbieter einen Client anlegen (vertraulich, Authorization Code mit PKCE S256, Scopes <code>openid profile email groups</code>)
-        und als Redirect-URI eintragen: <code id="ssoRedirect"></code></p>
-      <div class="grid2">
-        <label>Name auf dem Knopf <small>z. B. Authelia</small><input id="ssoName" type="text" maxlength="40" autocomplete="off"></label>
-        <label>Aussteller (Issuer) <small>z. B. https://auth.example.de</small><input id="ssoIssuer" type="text" spellcheck="false" autocomplete="off"></label>
-        <label>Client-ID <input id="ssoClientId" type="text" spellcheck="false" autocomplete="off"></label>
-        <label>Client-Secret <small>Leer lassen behält das gespeicherte</small><input id="ssoSecret" type="password" autocomplete="off" spellcheck="false"></label>
-        <label>Nur diese Gruppe <small>Leer = jeder mit Konto beim Anbieter</small><input id="ssoAllowed" type="text" spellcheck="false" autocomplete="off"></label>
-        <label>Admin-Gruppe <small>Leer = Rollen nur in Hörwerk</small><input id="ssoAdminGroup" type="text" spellcheck="false" autocomplete="off"></label>
-      </div>
-      <label class="check"><input type="checkbox" id="ssoCreate"><span>Konten bei der ersten Anmeldung anlegen
-        <small class="muted">Sonst verbindet jede Person ihr Konto einmal selbst unter „Konto“.</small></span></label>
-      <label class="check"><input type="checkbox" id="ssoMatchName"><span>Bestehende Konten über den Benutzernamen zuordnen
-        <small class="muted">Nur wenn beim Anbieter niemand seinen Benutzernamen selbst wählen kann – sonst könnte jemand ein fremdes Konto übernehmen.</small></span></label>
-      <label class="check"><input type="checkbox" id="ssoOnly"><span>Nur noch über den Anbieter anmelden
-        <small class="muted">Admins behalten ihr Passwort als Notzugang, falls der Anbieter ausfällt.</small></span></label>
-      <p id="ssoState" class="muted small"></p>
-      <div class="row gap"><button type="button" class="btn primary" id="ssoSave">Speichern &amp; prüfen</button>
-        <button type="button" class="btn ghost" id="ssoOff" hidden>Abschalten</button></div>
     </fieldset>
     <fieldset>
       <legend>Einladungen</legend>
@@ -581,14 +564,57 @@
       <ul id="auditList" class="audit-list"></ul>
     </details>
     </div>
+    <div class="dialog-body page-body" data-page="security">
+    <fieldset>
+      <legend>Zweitfaktor</legend>
+      <label class="check"><input type="checkbox" id="adminTotpRequired"><span>Admins brauchen einen Zweitfaktor
+        <small class="muted">Ohne Authenticator-App kommen sie nur an ihr eigenes Konto. Einrichten kann ihn jede Person unter „Konto“.</small></span></label>
+    </fieldset>
+    <fieldset id="blockedBox">
+      <legend>Gesperrte Adressen</legend>
+      <p class="muted small">Nach 5 falschen Anmeldungen in 15 Minuten sperrt Hörwerk die Adresse für 15 Minuten, danach ist sie von selbst
+        wieder frei. Sperren von CrowdSec oder der Firewall stehen dort.</p>
+      <ul id="blockedList" class="blocked-list"></ul>
+    </fieldset>
+    <fieldset id="ssoAdmin">
+      <legend>Anmeldung über einen Anbieter <small class="muted">Optional · OpenID Connect</small></legend>
+      <p class="muted small">Authelia, Authentik, Keycloak, Pocket ID, Zitadel, Kanidm und andere OpenID-Connect-Dienste. Beim Anbieter
+        einen Client anlegen: Authorization Code mit PKCE S256, Scopes <code>openid profile email groups</code>, die Redirect-URI von hier.
+        Hörwerk liest den Rest aus dem Discovery-Dokument des Anbieters.</p>
+      <p id="ssoState" class="sso-state small"></p>
+      <div class="sso-redirect small"><span class="muted">Redirect-URI für den Anbieter</span>
+        <code id="ssoRedirect"></code><button type="button" class="btn small" id="ssoCopy">Kopieren</button></div>
+      <label>Aussteller (Issuer) <small>Die Adresse des Anbieters</small>
+        <div class="input-row"><input id="ssoIssuer" type="text" inputmode="url" spellcheck="false" autocomplete="off" placeholder="https://auth.example.de">
+          <button type="button" class="btn small" id="ssoCheckBtn">Prüfen</button></div></label>
+      <p id="ssoCheck" class="sso-check small" hidden></p>
+      <div class="grid2">
+        <label>Client-ID <input id="ssoClientId" type="text" spellcheck="false" autocomplete="off"></label>
+        <label>Client-Secret <small>Leer lassen behält das gespeicherte. Ohne Secret: ein öffentlicher Client (nur PKCE).</small><input id="ssoSecret" type="password" autocomplete="off" spellcheck="false"></label>
+        <label>Name auf dem Knopf <small>Leer = „SSO“</small><input id="ssoName" type="text" maxlength="40" autocomplete="off" placeholder="z. B. Authelia"></label>
+        <span></span>
+        <label>Nur diese Gruppe <small>Leer = jeder mit Konto beim Anbieter</small><input id="ssoAllowed" type="text" spellcheck="false" autocomplete="off"></label>
+        <label>Admin-Gruppe <small>Leer = Rollen nur in Hörwerk</small><input id="ssoAdminGroup" type="text" spellcheck="false" autocomplete="off"></label>
+      </div>
+      <label class="check"><input type="checkbox" id="ssoCreate"><span>Konten bei der ersten Anmeldung anlegen
+        <small class="muted">Sonst verbindet jede Person ihr Konto einmal selbst unter „Konto“.</small></span></label>
+      <label class="check"><input type="checkbox" id="ssoMatchName"><span>Bestehende Konten über den Benutzernamen zuordnen
+        <small class="muted">Nur wenn beim Anbieter niemand seinen Benutzernamen selbst wählen kann – sonst könnte jemand ein fremdes Konto übernehmen.</small></span></label>
+      <label class="check"><input type="checkbox" id="ssoOnly"><span>Nur noch über den Anbieter anmelden
+        <small class="muted">Admins behalten ihr Passwort als Notzugang, falls der Anbieter ausfällt.</small></span></label>
+      <div class="row gap"><button type="button" class="btn primary" id="ssoSave">Speichern &amp; prüfen</button>
+        <button type="button" class="btn ghost" id="ssoOff" hidden>Abschalten</button>
+        <button type="button" class="btn ghost" id="ssoForget" hidden>Angaben löschen</button></div>
+    </fieldset>
+    </div>
     <div class="dialog-body page-body" data-page="transfers">
-    <div class="dl-tools">
+    <div class="dl-tools" id="dlTools">
       <span id="dlSpeed" class="muted small"></span>
       <label class="check"><input type="checkbox" id="dlHideDone"> Fertige ausblenden</label>
       <button id="dlClear" class="btn small" type="button" title="Fertige und fehlgeschlagene Downloads aus dem Verlauf entfernen">Fertige aufräumen</button>
     </div>
     <ul id="dlList" class="job-list dl-list"><li class="empty">Lade …</li></ul>
-    <p class="muted small">Nur die Hörbuch-Kategorie. Aufräumen entfernt Einträge aus dem SABnzbd-Verlauf, die Dateien bleiben.</p>
+    <p class="muted small" id="dlNote">Nur die Hörbuch-Kategorie. Aufräumen entfernt Einträge aus dem SABnzbd-Verlauf, die Dateien bleiben.</p>
     </div>
     <div class="dialog-body page-body" data-page="logs">
     <div class="log-tools">
