@@ -287,18 +287,13 @@ pub async fn empty_bins(app: Arc<App>, req: Req, _: Params) -> Reply {
 }
 
 /// "Erste Schritte" for admins: which steps of the setup are done. The page names, explains and links each step;
-/// the optional ones (downloads, family) never keep the list open.
+/// the optional one (family) never keeps the list open.
 pub async fn setup_steps(app: Arc<App>, req: Req, _: Params) -> Reply {
     let folders = [&app.cfg.inbox, &app.cfg.library]
         .iter()
         .all(|p| p.is_dir() && writable(p));
     let configured = |c: &Value| !c["url"].as_str().unwrap_or("").is_empty() && c["token_set"] == true;
     let media = configured(&app.abs.public_config()) || configured(&app.plex.public_config());
-    let src = app.usenet.public_config();
-    let indexer = src["indexers"]
-        .as_array()
-        .is_some_and(|a| a.iter().any(|i| i["enabled"] != false && i["apikey_set"] == true));
-    let sab = src["sab"]["apikey_set"] == true && src["sab"]["url"].as_str().is_some_and(|u| !u.is_empty());
     let books = app.library.stats()["books"].as_u64().unwrap_or(0);
     let users = app.accounts.list(&app.db);
     let totp = users
@@ -314,7 +309,6 @@ pub async fn setup_steps(app: Arc<App>, req: Req, _: Params) -> Reply {
         ("media", media, false),
         ("first_book", books > 0, false),
         ("totp", totp, false),
-        ("downloads", indexer && sab, true),
         ("family", family, true),
     ];
     let open = steps.iter().filter(|(_, done, optional)| !done && !optional).count();
@@ -754,7 +748,16 @@ pub async fn diagnostics(app: Arc<App>, req: Req, _: Params) -> Reply {
         app.plex.public_config(),
         app.notifier.public_config(),
     );
-    if src["indexers"].as_array().is_none_or(|a| a.is_empty()) {
+    if src["on"] != true {
+        add(
+            "services",
+            "info",
+            t("Downloads über Indexer und SABnzbd sind ausgeschaltet", &[]),
+            none(),
+            none(),
+            "indexers",
+        );
+    } else if src["indexers"].as_array().is_none_or(|a| a.is_empty()) {
         add(
             "services",
             "info",
@@ -767,7 +770,7 @@ pub async fn diagnostics(app: Arc<App>, req: Req, _: Params) -> Reply {
             "indexers",
         );
     }
-    if src["sab"]["apikey_set"] != true {
+    if src["on"] == true && src["sab"]["apikey_set"] != true {
         add(
             "services",
             "info",
@@ -938,7 +941,7 @@ pub async fn diagnostics(app: Arc<App>, req: Req, _: Params) -> Reply {
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|i| i["enabled"] != false && i["apikey_set"] == true)
+        .filter(|i| src["on"] == true && i["enabled"] != false && i["apikey_set"] == true)
         .map(|i| json!({"id": i["id"], "name": if i["name"].as_str().is_some_and(|n| !n.is_empty()) { i["name"].clone() } else { i["url"].clone() }}))
         .collect();
     let ntfy_cfg = app
@@ -949,7 +952,7 @@ pub async fn diagnostics(app: Arc<App>, req: Req, _: Params) -> Reply {
     explain(&mut checks, &sb, app.accounts.blocked_count());
     json_reply(json!({
         "checks": checks, "server_time": now(), "app_url": app.notifier.link_base(&ntfy_cfg), "version": settings::version(),
-        "services": {"indexers": indexers, "sab": src["sab"]["apikey_set"] == true && src["sab"]["url"].as_str().is_some_and(|u| !u.is_empty()),
+        "services": {"indexers": indexers, "sab": src["on"] == true && src["sab"]["apikey_set"] == true && src["sab"]["url"].as_str().is_some_and(|u| !u.is_empty()),
                      "abs": !abs_cfg["url"].as_str().unwrap_or("").is_empty() && abs_cfg["token_set"] == true,
                      "plex": !plex_cfg["url"].as_str().unwrap_or("").is_empty() && plex_cfg["token_set"] == true},
     }))

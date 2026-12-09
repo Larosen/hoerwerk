@@ -32,7 +32,9 @@ async function loadSources(): Promise<boolean> {
   let s: Sources;
   try { s = search.sources = await api<Sources>("GET", "/api/sources"); } catch (e) { toast(errMsg(e), true); return false; }
   // the connections themselves live under Einstellungen; here only a note when something is missing for the search
+  // (nothing at all while downloads are switched off – the search for books works without them)
   const missing: string[] = [];
+  if (s.on === false) { $("#sourcesInfo").hidden = true; return true; }
   if (!s.indexers.some((i) => i.enabled && i.apikey_set)) missing.push(t("ein Indexer"));
   if (!s.configured.sab) missing.push("SABnzbd");
   const box = $("#sourcesInfo");
@@ -82,7 +84,10 @@ function showChosenName(input: HTMLInputElement, name?: string): void {
 }
 
 function fillSources(): void {
-  const s: Sources = search.sources || { indexers: [], sab: {}, configured: { indexers: 0, sab: false } };
+  const s: Sources = search.sources || { on: false, indexers: [], sab: {}, configured: { indexers: 0, sab: false } };
+  const on = field($<HTMLFormElement>("#sourcesForm"), "downloads_on");
+  on.checked = !!s.on;
+  $("#sourcesForm").classList.toggle("dl-on", on.checked);
   $("#indexerRows").replaceChildren(...(s.indexers.length ? s.indexers : [{}]).map((i) => indexerRow(i)));
   const f = $<HTMLFormElement>("#sourcesForm");
   field(f, "sab_url").value = s.sab.url || "";
@@ -130,7 +135,8 @@ async function saveSources(): Promise<void> {
     empty_trash: field(f, "plex_empty_trash").checked };
   let saved: Sources;
   try {
-    saved = search.sources = await api<Sources>("PUT", "/api/sources", { indexers, sab, abs, plex });
+    saved = search.sources = await api<Sources>("PUT", "/api/sources",
+      { on: field(f, "downloads_on").checked, indexers, sab, abs, plex });
   } catch (e) { toast(errMsg(e), true); return; }
   await loadSources();
   // test everything that is set up, report in one toast
@@ -192,6 +198,7 @@ async function lookupBooks(e?: Event): Promise<void> {
     renderHits(res.books);
     // a new search: the old release list and the free books are gone; the first hit fills the detail column on wide screens
     $("#releaseTools").hidden = true;
+    $("#freePick").hidden = true;
     search.results = [];
     if (res.books.length && window.matchMedia(WIDE).matches && !$("#viewSearch").hidden) showDetail(res.books[0], false);
   } catch (err) { if (!isSuperseded(err)) toast(errMsg(err), true); }
@@ -204,7 +211,7 @@ function renderHits(books: Book[]): void {
   if (!books.length) {
     box.replaceChildren(el("p", { class: "muted" }, t("Nichts gefunden. Anders schreiben oder einen Shop-Link einfügen.")),
       ...(IS_ADMIN ? [el("p", { class: "small" }, el("button", { type: "button", class: "linkish", onclick: directSearch },
-        t("Direkt bei den Indexern und LibriVox suchen")))] : []));
+        search.sources?.on ? t("Direkt bei den Indexern und LibriVox suchen") : t("Bei LibriVox suchen (gemeinfreie Hörbücher)")))] : []));
     return;
   }
   box.replaceChildren(seriesRow(books) || "", el("ul", { class: "discover-grid" }, ...books.map((b) => suggestionCard(b as Suggestion))));
@@ -268,6 +275,7 @@ function seriesRow(books: Book[]): HTMLElement | null {
 function directSearch(): void {
   const q = $<HTMLInputElement>("#searchQuery").value.trim();
   if (!q) return;
+  if (!search.sources?.on) { void lookupFree(q); return; }      // downloads switched off: LibriVox only
   $("#releaseTools").hidden = false;
   $<HTMLInputElement>("#releaseQuery").value = q;
   void runSearch(undefined, true);
@@ -444,12 +452,18 @@ function initSearch(): void {
       const res = await api<{ result: { added: number; known: number; skipped: number }; sources: Sources }>("POST", "/api/sources/prowlarr",
         { url: $<HTMLInputElement>("#prowlarrUrl").value, apikey: $<HTMLInputElement>("#prowlarrKey").value });
       search.sources = res.sources;
+      const wanted = field($<HTMLFormElement>("#sourcesForm"), "downloads_on").checked;   // switched on, not saved yet
       fillSources();
+      field($<HTMLFormElement>("#sourcesForm"), "downloads_on").checked = wanted;
+      $("#sourcesForm").classList.toggle("dl-on", wanted);
       $<HTMLInputElement>("#prowlarrKey").value = "";
       toast(t("Aus Prowlarr: {added} neu, {known} schon vorhanden, {skipped} übersprungen (Torrent oder aus)", res.result));
     } catch (err) { toast(errMsg(err), true); } finally { go.disabled = false; }
   });
   $("#sourcesForm").addEventListener("submit", (e) => { e.preventDefault(); saveSources(); });
+  field($<HTMLFormElement>("#sourcesForm"), "downloads_on").addEventListener("change", (e) => {
+    $("#sourcesForm").classList.toggle("dl-on", (e.target as HTMLInputElement).checked);
+  });
   document.addEventListener("viewchange", (e) => {
     if ((e as CustomEvent<string>).detail === "search" && IS_ADMIN) loadSources();
   });

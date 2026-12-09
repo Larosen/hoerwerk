@@ -1118,6 +1118,22 @@ impl Requests {
         if req["upgrade"].is_null() && Self::owned(app, &req["book"]) {
             return Some(self.save(app, &req, Some("available"), &t("Schon in der Bibliothek", &[])));
         }
+        if !app.usenet.is_on() {
+            // downloads switched off: the request is a wish – it is fulfilled when the book reaches the inbox
+            let first = req["waiting_noted"] != true;
+            req["waiting_noted"] = json!(true);
+            req["last_search"] = json!(now());
+            req["error"] = Value::Null;
+            let note = if first {
+                t(
+                    "Wartet auf das Hörbuch – sobald es im Eingang liegt, wird es zugeordnet",
+                    &[],
+                )
+            } else {
+                String::new()
+            };
+            return Some(self.save(app, &req, None, &note));
+        }
         if !app.usenet.has_indexers() {
             req["last_search"] = json!(now());
             req["error"] = json!(t("Noch kein Indexer eingerichtet", &[]));
@@ -1141,7 +1157,11 @@ impl Requests {
         }
         // the first search of a request asks the indexers themselves (an older book is not in their newest releases);
         // the repeated ones search the daily copy of the indexers in feed mode
-        let direct = req["last_search"].is_null();
+        // (a request that only waited while downloads were switched off counts as not searched yet)
+        let direct = req["last_search"].is_null() || req["waiting_noted"] == true;
+        if let Some(o) = req.as_object_mut() {
+            o.remove("waiting_noted");
+        }
         let (ranked, queries, errors, resting) = match Self::find(app, &req, None, direct) {
             Ok(x) => x,
             Err(e) => {
@@ -1843,9 +1863,12 @@ pub fn search_soon(app: &Arc<App>, ids: Vec<i64>) {
     }
     let app = app.clone();
     std::thread::spawn(move || {
-        for rid in ids {
-            app.requests.search(&app, rid);
-        }
+        // someone just asked (or approved): their lookups go before the background trickle
+        crate::polite::as_class(crate::polite::Class::Work, || {
+            for rid in ids {
+                app.requests.search(&app, rid);
+            }
+        });
     });
 }
 

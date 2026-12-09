@@ -225,7 +225,7 @@ const NOISE: &[&str] = &[
 /// For a book with a very short title ("Odyssee"), a release that names more than author and title is often
 /// another work or another adaptation ("Odyssee op Kölsch", "Odyssee – ein Weltgedicht"): the first such word.
 fn other_work_word(name: &str, book: &Value, title: &[String]) -> Option<String> {
-    // the release group at the end of a scene name ("…-2023-WALKMAN") is no word of the title
+    // the release group at the end of a scene name ("…-2023-BEISPIEL") is no word of the title
     let name = sub(rx!(r"-[A-Za-z0-9]{2,14}$"), name.trim(), "");
     let mut known: BTreeSet<String> = title.iter().cloned().collect();
     let mut add = |text: &str| known.extend(match_words(&searchable(&same_name(text))));
@@ -1036,15 +1036,15 @@ mod tests {
         let sure = |name: &str| name_doubt(name, &book).is_none();
         assert_eq!(
             name_doubt(
-                "Homer-De Odyssee op Koelsch ( De Odyssee op Koelsch)-16BIT-44.1KHZ-WEB-FLAC-2023-WALKMAN",
+                "Homer-De Odyssee op Koelsch ( De Odyssee op Koelsch)-16BIT-44.1KHZ-WEB-FLAC-2023-BEISPIEL",
                 &book
             )
             .as_deref(),
             Some("Koelsch")
         );
-        assert!(!sure("Homer.-.Odyssee-Ein.Weltgedicht.DE.2009.ABook.MP3-PaZ"));
+        assert!(!sure("Homer.-.Odyssee-Ein.Weltgedicht.DE.2009.ABook.MP3-Bsp"));
         assert!(sure("Homer - Odyssee (Manfred Schradi) - Hoerbuch MP3"));
-        assert!(sure("Homer-Odyssee-DE-2013-WEB-FLAC-WALKMAN"));
+        assert!(sure("Homer-Odyssee-DE-2013-WEB-FLAC-BEISPIEL"));
         let afrika = json!({"title": "Afrika", "authors": ["Daniel Kehlmann"]});
         assert!(name_doubt("Daniel Kehlmann - Afrika (Ungekuerzt)", &afrika).is_none());
         let stenkelfeld = json!({"title": "Stenkelfeld", "authors": ["Harald Wehmeier", "Detlev Gröning"]});
@@ -1088,7 +1088,7 @@ mod tests {
         ));
         assert!(ok("Die Drei Fragezeichen - Folge 003 - und der Karpatenhund"));
         assert!(!ok(
-            "Karpatenhund-Karpatenhund 2 Gegen den Rest-16BIT-44-KHZ-WEB-FLAC-2007-WALKMAN"
+            "Karpatenhund-Karpatenhund 2 Gegen den Rest-16BIT-44-KHZ-WEB-FLAC-2007-BEISPIEL"
         ));
         assert!(!ok("Die Drei Fragezeichen-F004 Und Der Karpatenhund")); // another episode number
         let stages = search_stages(&book);

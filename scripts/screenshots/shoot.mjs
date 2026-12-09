@@ -68,7 +68,11 @@ const DISCOVER = {
     ["Die Schatzinsel", ["Moby Dick"]], ["Eine Weihnachtsgeschichte", ["Oliver Twist"]], ["Die Zeitmaschine", ["Der Krieg der Welten"]],
     ["Alice im Wunderland", ["Pinocchio"]], ["Jane Eyre", ["Emma"]], ["Der Zauberberg", ["Buddenbrooks"]]],
 };
-const RELEASE = { de: "Jules.Verne-20000.Meilen.unter.dem.Meer.Hoerbuch.Ungekuerzt", en: "Jules.Verne-Twenty.Thousand.Leagues.Under.the.Sea.Unabridged" };
+// the wished-for book arrives the way books arrive at home: ripped from CD and put into the inbox
+const WISH_NOTE = {
+  de: "Wartet auf das Hörbuch – sobald es im Eingang liegt, wird es zugeordnet",
+  en: "Waiting for the audiobook – as soon as it is in the inbox, it is matched",
+};
 
 function demo(lang) {
   const books = booksFor(lang);
@@ -101,17 +105,17 @@ function demo(lang) {
       request(1, "Die Schatzinsel", "pending", "Mia", 0.3 * H),
       arrived
         ? request(2, "20.000 Meilen unter dem Meer", "available", "Jonas", 1.2 * H, { done: NOW - 30 })
-        : request(2, "20.000 Meilen unter dem Meer", "downloading", "Jonas", 1.2 * H, {
-          release: RELEASE[lang],
-          live: { kind: "download", state: "Downloading", progress, mb: 612, mbleft: Math.round(612 * (1 - progress)), left: `0:0${Math.max(1, Math.round(6 * (1 - progress)))}:10`, speed: 11800 },
+        : request(2, "20.000 Meilen unter dem Meer", "processing", "Jonas", 1.2 * H, {
+          live: { kind: "import", state: "converting", progress },
         }),
       request(3, "Der Zauberberg", "processing", "Lena", 2 * H, { live: { kind: "import", state: "converting", progress: 0.34 } }),
-      request(4, "Moby Dick", "searching", "admin", 5 * H, { last_search: NOW - 600, seen: 14 }),
+      request(4, "Moby Dick", "searching", "Mia", 5 * H, { history: [{ time: NOW - 5 * H, text: WISH_NOTE[lang] }] }),
       ...[["Dracula", "Mia", 3, 0.7], ["Frankenstein", "Jonas", 6, 1.5], ["Heidi", "Lena", 50, 41], ["Effi Briest", "admin", 75, 70],
         ["Emma", "Mia", 98, 92], ["Pinocchio", "Lena", 130, 121], ["Faust", "admin", 170, 165], ["Der Process", "Jonas", 220, 214]]
         .map(([k, u, asked, found], i) => request(10 + i, k, "available", u, asked * H, { done: NOW - found * H })),
     ];
-    return { items, quota: { limit: null, used: 0, left: null }, sees_all: true, may_search: true, pending: 1, interval: 30 };
+    return { items, quota: { limit: null, used: 0, left: null }, sees_all: true, may_search: false, pending: 1, interval: 30,
+      downloads: false };
   };
   return { books, library, discover: DISCOVER[lang].map(suggestion), requests, rip: byKey("Reise um die Erde in 80 Tagen"),
     region: lang === "en" ? "uk" : "de", narrator: NARRATORS[lang][4], covers: null };
@@ -226,7 +230,7 @@ async function phone(lang, dir, route, name, theme, ready) {
   await page.context().close();
 }
 
-// the animation: a CD rip becomes one M4B → the library with its tidy-up tiles → a request arrives → discover
+// the animation: a CD rip becomes one M4B → the library with its tidy-up tiles → a wished-for book arrives → discover
 const FPS = 8;
 async function animation(lang, dir) {
   const frames = join(tmpdir(), `hw-anim-${lang}`);

@@ -46,6 +46,10 @@ Filed the wrong book? **Correct** takes it back out of the library into the revi
 
 ### Upload (e.g. from CD)
 
+A ripper such as Exact Audio Copy, fre:ac, XLD, whipper or abcde turns each CD into a folder of tracks (`CD1`,
+`CD2` …, often named `Track 01`); a purchased MP3 download usually arrives as a ZIP with dozens of files. Both are
+what the inbox is made for: put the folder in as it is.
+
 Audiobooks you own – say ripped from CD – can be uploaded right in the browser: *Audiobooks → Inbox → **Upload***.
 Drag in or choose one folder per audiobook, ideally "Author – Title", sub-folders `CD1`, `CD2` … welcome; single files
 work too (then enter the name). Hörwerk takes audio files, covers, cue sheets and `chapters.txt`/`metadata.yml`;
@@ -157,6 +161,22 @@ For an ISBN the publishers of its language are asked directly. Their matches hav
 they are filed automatically only when title, author and runtime fit very closely, otherwise they are offered for
 you to pick. A match without a cover borrows the cover of the same work (same title and author, same volume) from
 another source. Switch off with `METADATA_FALLBACK=false`.
+
+**Asking politely.** These catalogs are public services, and Hörwerk treats them that way. Every request keeps a
+distance to the one before, depending on who is waiting for it:
+
+| | someone waiting on a page | new books in the inbox | background work |
+|---|---|---|---|
+| Audible | 0.25 s | 1 s | 6 s (600 an hour), at most 5000 a day |
+| Audnexus | 0.5 s | 2 s | 10 s (360 an hour), at most 2000 a day |
+| BookBeat | 0.5 s | 2 s | 15 s (240 an hour), at most 1000 a day |
+| MusicBrainz | 1.1 s for everybody (their rule: one request per second) | | |
+
+Background work is everything nobody is waiting for: ratings and runtimes of the library, the self-tidying library,
+followed authors, the Discover lists, repeated searches for requests. Once a day's share is used up, it waits for the
+next day. Ratings are looked up again after one to two months, spread over the titles, so a big library is not asked
+about all on the same day; a book the tidy-up could not settle is looked at again after two weeks, then after four,
+eight and at most every three months (at once when its files change).
 
 ### Audiobookshelf
 

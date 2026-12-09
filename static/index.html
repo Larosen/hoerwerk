@@ -54,10 +54,10 @@
     <span>Hörwerk</span>
   </div>
   <nav class="tabs" aria-label="Bereich">
+    <a class="tab admin-only" href="/books" data-view="books" title="Eingang, Verarbeitung und Bibliothek – nur für Admins"><svg class="ico" aria-hidden="true"><use href="#i-books"/></svg><span>Hörbücher</span> <span id="reviewBadge" class="pill" hidden></span></a>
     <a class="tab" href="/discover" data-view="discover"><svg class="ico" aria-hidden="true"><use href="#i-compass"/></svg><span>Entdecken</span></a>
     <a class="tab" href="/search" data-view="search"><svg class="ico" aria-hidden="true"><use href="#i-search"/></svg><span>Suchen</span></a>
     <a class="tab" href="/requests" data-view="requests"><svg class="ico" aria-hidden="true"><use href="#i-inbox"/></svg><span>Anfragen</span> <span id="requestBadge" class="pill" hidden></span></a>
-    <a class="tab admin-only" href="/books" data-view="books" title="Eingang, Verarbeitung und Bibliothek – nur für Admins"><svg class="ico" aria-hidden="true"><use href="#i-books"/></svg><span>Hörbücher</span> <span id="reviewBadge" class="pill" hidden></span></a>
     <a class="tab more-tab" href="/more" data-view="more"><svg class="ico" aria-hidden="true"><use href="#i-more"/></svg><span>Mehr</span></a>
   </nav>
   <section id="workbench" class="workbench" aria-label="Werkbank" hidden>
@@ -117,8 +117,8 @@
         <button class="btn primary" type="submit" id="bookLookupBtn">Suchen</button>
       </form>
       <div id="bookPick" class="book-pick pad-x" hidden></div>
+      <div id="freePick" class="book-pick pad-x admin-only" hidden></div>
       <div id="releaseTools" class="admin-only" hidden>
-        <div id="freePick" class="book-pick pad-x" hidden></div>
         <form id="releaseForm" class="search-row pad release-row">
           <label class="release-label">Bei den Indexern als
             <input id="releaseQuery" type="search" aria-label="Suchbegriff für die Indexer" spellcheck="false"></label>
@@ -143,10 +143,10 @@
     <details class="panel how admin-only">
       <summary class="panel-head"><h2>So funktioniert's</h2><svg class="ico" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
       <ol class="steps">
-        <li>SABnzbd und mindestens einen Newznab-Indexer in den Einstellungen eintragen.</li>
-        <li>In SABnzbd eine Kategorie (z. B. <code>audiobooks</code>) anlegen, deren Ordner der <b>Hörbuch-Eingang</b> ist.</li>
-        <li>Hörbuch suchen und auf <b>Anfragen</b> tippen. Hörwerk fragt dann die Indexer in der eingestellten Reihenfolge und lädt das erste sehr gute Release.</li>
-        <li>Nichts gefunden? Unter den Treffern lässt sich direkt bei den Indexern suchen und ein Release von Hand wählen.</li>
+        <li>Ein Hörbuch suchen und auf Anfragen tippen. Die Anfrage steht dann als Wunsch in der Liste.</li>
+        <li>Das Hörbuch besorgen, wie du es kennst: von CD rippen, ohne Kopierschutz kaufen oder gemeinfrei bei LibriVox laden.</li>
+        <li>Den Ordner in den Eingang legen oder hochladen. Hörwerk erkennt den Wunsch, legt das Hörbuch ab und sagt Bescheid.</li>
+        <li>Eigener SABnzbd? Unter Einstellungen → Indexer &amp; SABnzbd lässt er sich einschalten.</li>
       </ol>
     </details>
   </div>
@@ -218,7 +218,7 @@
         <a href="/settings/general" data-section="general">Allgemein <small>Adresse, Sprache</small></a>
         <a href="/settings/library" data-section="library">Eingang &amp; Bibliothek <small>Erkennung, Ordner, Dateien</small></a>
         <a href="/settings/convert" data-section="convert">M4B-Konvertierung <small>Bitrate, Kapitel</small></a>
-        <a href="/settings/downloads" data-section="downloads">Indexer &amp; SABnzbd <small>Suche und Download</small></a>
+        <a href="/settings/downloads" data-section="downloads">Indexer &amp; SABnzbd <small>Optional, standardmäßig aus</small></a>
         <a href="/settings/transfers" data-section="transfers">Downloads <small>Laufende Downloads, Verlauf aufräumen</small></a>
         <a href="/settings/services" data-section="services">Audiobookshelf &amp; Plex <small>Bibliothek nach dem Ablegen neu einlesen</small></a>
         <a href="/settings/discover" data-section="discover">Entdecken &amp; Anfragen <small>Qualität, Monatslimit</small></a>
@@ -429,6 +429,11 @@
     </form>
     <form id="sourcesForm" class="dialog-body page-body">
     <fieldset data-section="downloads">
+      <legend>Downloads</legend>
+      <label class="check"><input type="checkbox" name="downloads_on" id="downloadsOn"> Downloads über eigene Indexer und SABnzbd einschalten</label>
+      <p class="muted small">Hörwerk enthält keine Hörbücher und keine Quellen dafür. Eingeschaltet gibt es Anfragen an deinen eigenen SABnzbd weiter – nur für Inhalte, die du rechtmäßig herunterladen und nutzen darfst. Ausgeschaltet ist eine Anfrage ein Wunsch: Sobald das Hörbuch im Eingang liegt, gekauft, von CD gerippt oder gemeinfrei, wird sie erfüllt.</p>
+    </fieldset>
+    <fieldset data-section="downloads" class="dl-only">
       <legend>Newznab-Indexer</legend>
       <p class="muted small">Optional, nur für die Suche: Newznab-Adresse des Indexers (z. B. <code>https://indexer.example/api</code>) und API-Key. Kategorie 3030 = Hörbuch.</p>
       <p class="muted small">Die Indexer werden von oben nach unten gefragt. Sobald einer ein sehr gutes Release hat, ist die Suche zu Ende. Mit „Zuerst“ rückt ein Indexer an die erste Stelle.</p>
@@ -444,7 +449,7 @@
         </div>
       </details>
     </fieldset>
-    <fieldset data-section="downloads">
+    <fieldset data-section="downloads" class="dl-only">
       <legend>SABnzbd</legend>
       <div class="grid2">
         <label>Adresse <input name="sab_url" type="text" placeholder="http://192.168.1.10:8080" spellcheck="false"></label>

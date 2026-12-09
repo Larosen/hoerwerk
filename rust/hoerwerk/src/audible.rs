@@ -200,6 +200,10 @@ pub fn http_get(
         let mut target = url.to_string();
         let mut answer = None;
         for _ in 0..6 {
+            // the catalogs are asked politely: a distance between requests, a daily share for the background
+            if let Err(m) = crate::polite::wait(&target) {
+                return err(m);
+            }
             let mut call = http::get(&target)
                 .header("User-Agent", USER_AGENT)
                 .header("Accept", if accept_json { "application/json" } else { "*/*" })

@@ -42,6 +42,7 @@ mod packs;
 mod pdftext;
 mod penguin;
 mod pipeline;
+mod polite;
 mod publishers;
 mod quality;
 mod ratings;

@@ -2,7 +2,9 @@
 //! is beyond doubt its ASIN and the missing details (year, narrators, publisher, series, description, cover) are
 //! written into the M4B – the same as "Daten ergänzen", only without anybody asking. What could not be settled stays
 //! on the tidy-up tiles: that is the short list a person has to look at. A book that was looked at without success is
-//! looked at again only when its files changed or after two weeks (new releases appear).
+//! looked at again only when its files changed or after two weeks (new releases appear) – and each further look
+//! without success waits twice as long, up to three months, so a big library of niche titles does not ask the
+//! shops the same questions again and again.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,6 +20,8 @@ use crate::text::{self, t};
 
 const KEY: &str = "library_autofix";
 const RETRY: f64 = 14.0 * 86400.0;
+/// the longest wait between two looks at a book that was never settled
+const RETRY_MAX: f64 = 90.0 * 86400.0;
 const PAUSE: Duration = Duration::from_millis(1500);
 /// Audible and the other sources not answering: this many failures in a row end the run.
 const MAX_FAILS: usize = 5;
@@ -41,6 +45,20 @@ fn leave_alone(app: &App, rel: &str, had_asin: bool) {
 struct Tried {
     mtime: f64,
     at: f64,
+    /// looks in a row without a sure result
+    misses: u32,
+}
+
+impl Tried {
+    /// Looked at lately enough (and the files are the same): not looked at again yet.
+    fn fresh(&self, mtime: f64, now: f64) -> bool {
+        (self.mtime - mtime).abs() < 0.001 && now - self.at < retry_after(self.misses)
+    }
+}
+
+/// Two weeks after the first look without success, then twice as long after each further one, at most `RETRY_MAX`.
+fn retry_after(misses: u32) -> f64 {
+    (RETRY * f64::from(1u32 << misses.saturating_sub(1).min(4))).min(RETRY_MAX)
 }
 
 pub struct Autofix {
@@ -61,6 +79,7 @@ impl Autofix {
                     Tried {
                         mtime: v["m"].as_f64().unwrap_or(0.0),
                         at: v["t"].as_f64().unwrap_or(0.0),
+                        misses: v["n"].as_u64().unwrap_or(0) as u32,
                     },
                 );
             }
@@ -90,7 +109,7 @@ impl Autofix {
         let map: serde_json::Map<String, Value> = self
             .lock()
             .iter()
-            .map(|(p, i)| (p.clone(), json!({"m": i.mtime, "t": i.at})))
+            .map(|(p, i)| (p.clone(), json!({"m": i.mtime, "t": i.at, "n": i.misses})))
             .collect();
         let _ = db.put(KEY, &Value::Object(map));
     }
@@ -138,10 +157,7 @@ impl Autofix {
             .filter(|rel| {
                 let key = format!("~{rel}");
                 let mtime = app.library.entry(rel).and_then(|e| e["mtime"].as_f64()).unwrap_or(0.0);
-                !self
-                    .lock()
-                    .get(&key)
-                    .is_some_and(|t| (t.mtime - mtime).abs() < 0.001 && now - t.at < RETRY)
+                !self.lock().get(&key).is_some_and(|t| t.fresh(mtime, now))
             })
             .take(LINKS_PER_ROUND)
             .collect();
@@ -154,7 +170,7 @@ impl Autofix {
             }
             match enrich::retarget(app, &rel) {
                 Ok(found) => {
-                    if let Some(r) = found {
+                    if let Some(r) = &found {
                         let msg = t(
                             "Zuordnung korrigiert: {book} war mit {old} verknüpft, die Datei ist aber „{title}“ ({new}) – die Länge passt",
                             &[("book", &rel), ("old", &r.old), ("title", &r.title), ("new", &r.new)],
@@ -163,7 +179,20 @@ impl Autofix {
                         app.audit("Hörwerk", "", "library_relinked", &msg);
                     }
                     let mtime = app.library.entry(&rel).and_then(|e| e["mtime"].as_f64()).unwrap_or(0.0);
-                    self.lock().insert(format!("~{rel}"), Tried { mtime, at: text::now() });
+                    let key = format!("~{rel}");
+                    let misses = if found.is_some() {
+                        0
+                    } else {
+                        self.lock().get(&key).map_or(0, |t| t.misses) + 1
+                    };
+                    self.lock().insert(
+                        key,
+                        Tried {
+                            mtime,
+                            at: text::now(),
+                            misses,
+                        },
+                    );
                 }
                 Err(_) => break, // no answer from the net: later
             }
@@ -182,10 +211,7 @@ impl Autofix {
             .into_iter()
             .filter_map(|rel| {
                 let mtime = app.library.entry(&rel)?["mtime"].as_f64().unwrap_or(0.0);
-                let fresh = self
-                    .lock()
-                    .get(&rel)
-                    .is_some_and(|t| (t.mtime - mtime).abs() < 0.001 && now - t.at < RETRY);
+                let fresh = self.lock().get(&rel).is_some_and(|t| t.fresh(mtime, now));
                 if fresh {
                     // looked at lately and still open: there was nothing sure to do – it does not nag as a finding
                     let had_asin = app
@@ -220,6 +246,7 @@ impl Autofix {
             match outcome {
                 Ok(o) => {
                     fails = 0;
+                    let missed = matches!(o, Outcome::Unsure | Outcome::Skipped);
                     let mut now_mtime = *mtime;
                     match o {
                         Outcome::Added {
@@ -262,14 +289,20 @@ impl Autofix {
                         }
                         // nothing sure enough (a niche work, a recording of one's own, an edition the shop does not
                         // know) or not one M4B: the book is left alone and does not nag as a finding – looked at
-                        // again after two weeks, or when the admin asks for it
+                        // again after two weeks (then less and less often), or when the admin asks for it
                         Outcome::Unsure | Outcome::Skipped => leave_alone(app, rel, had_asin),
                     }
+                    let misses = if missed {
+                        self.lock().get(rel).map_or(0, |t| t.misses) + 1
+                    } else {
+                        0
+                    };
                     self.lock().insert(
                         rel.clone(),
                         Tried {
                             mtime: now_mtime,
                             at: text::now(),
+                            misses,
                         },
                     );
                 }
@@ -312,5 +345,28 @@ impl Autofix {
         );
         // another round only when this one got somewhere (a book that could not be settled is not asked again soon)
         more && !aborted && !self.stop.load(Ordering::SeqCst)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_book_that_is_never_settled_is_looked_at_less_and_less_often() {
+        let days = |m: u32| retry_after(m) / 86400.0;
+        assert_eq!(
+            [days(0), days(1), days(2), days(3), days(4), days(9)],
+            [14.0, 14.0, 28.0, 56.0, 90.0, 90.0]
+        );
+        let t = Tried {
+            mtime: 5.0,
+            at: 0.0,
+            misses: 3,
+        };
+        assert!(t.fresh(5.0, 50.0 * 86400.0));
+        assert!(!t.fresh(5.0, 57.0 * 86400.0));
+        // changed files: looked at again at once
+        assert!(!t.fresh(6.0, 86400.0));
     }
 }

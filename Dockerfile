@@ -77,7 +77,7 @@ EXPOSE 8080
 LABEL org.opencontainers.image.title="Hörwerk" \
       org.opencontainers.image.description="Hörbuch-Automatik: Eingang -> M4B mit Kapiteln -> Audible-Tags -> Bibliothek (Audiobookshelf, Plex)" \
       org.opencontainers.image.source="https://github.com/Larosen/hoerwerk" \
-      org.opencontainers.image.licenses="PolyForm-Noncommercial-1.0.0" \
+      org.opencontainers.image.licenses="PolyForm-Noncommercial-1.0.0 AND LicenseRef-Hoerwerk-No-AI-Training" \
       net.unraid.docker.webui="http://[IP]:[PORT:8080]/" \
       net.unraid.docker.icon="https://raw.githubusercontent.com/Larosen/hoerwerk/main/unraid/icon.png"
 

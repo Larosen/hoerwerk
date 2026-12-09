@@ -156,7 +156,7 @@ pub async fn list(app: Arc<App>, req: Req, _: Params) -> Reply {
     json_reply(
         json!({"items": items, "quota": app.requests.quota(&app, &u), "sees_all": all, "may_search": may_search(&u),
                       "pending": if is_admin(&req) { json!(app.requests.pending_count(&app)) } else { Value::Null },
-                      "interval": crate::requests::interval_hours(&app)}),
+                      "interval": crate::requests::interval_hours(&app), "downloads": app.usenet.is_on()}),
     )
 }
 

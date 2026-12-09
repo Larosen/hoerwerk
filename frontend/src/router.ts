@@ -25,9 +25,9 @@ function settingsSections(): string[] {
   return [...document.querySelectorAll<HTMLElement>("#settingsNav [data-section]")].map((a) => a.dataset.section || "");
 }
 
-/** Everyone starts with what is good to hear – the inbox and library are one tab further for admins. */
+/** Admins start with their audiobooks (inbox and library), family accounts with what is good to hear. */
 function defaultView(): string {
-  return "discover";
+  return IS_ADMIN ? "books" : "discover";
 }
 
 /** Which page an address means – anything unknown or not allowed leads to the start page. */

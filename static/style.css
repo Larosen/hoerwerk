@@ -1370,6 +1370,8 @@ a.person-card:hover { border-color: var(--accent); background: var(--panel-2); }
 .transfer-box { display: flex; flex-direction: column; gap: 6px; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--border); }
 .transfer-box label.btn { cursor: pointer; }
 .prowlarr-box { margin-top: 10px; }
+/* indexers and SABnzbd only once downloads are switched on */
+#sourcesForm:not(.dl-on) .dl-only { display: none; }
 .prowlarr-box summary { cursor: pointer; font-weight: 600; }
 .prowlarr-box input { flex: 1 1 200px; min-width: 0; }
 .load-failed { color: var(--err); margin: 0 0 10px; }

@@ -60,7 +60,7 @@ test.describe.configure({ mode: "serial" });
 
 test("Bibliothek: alle Bücher, mit Suche", async ({ page }) => {
   const errors = await open(page);
-  await expect(page).toHaveURL(/\/discover$/);                                        // everyone starts with Entdecken
+  await expect(page).toHaveURL(/\/books$/);                                           // admins start with their audiobooks
   await expect(page.locator("#welcome")).toBeHidden();                                 // the guide is for family accounts
   await page.locator("nav.tabs").getByRole("link", { name: /Hörbücher/ }).click();
   await expect(page.locator("nav.tabs").getByRole("link", { name: /Hörbücher/ })).toHaveAttribute("aria-current", "page");
@@ -592,7 +592,7 @@ test("Oberfläche auf Englisch und zurück", async ({ page }) => {
 
 test("Seiten mit eigener Adresse: vor, zurück, Lesezeichen", async ({ page, browser }) => {
   const errors = await open(page);
-  await expect(page).toHaveURL(/\/discover$/);
+  await expect(page).toHaveURL(/\/books$/);
   await page.locator("nav.tabs").getByRole("link", { name: "Suchen" }).click();
   await expect(page).toHaveURL(/\/search$/);
   await page.locator("nav.tabs").getByRole("link", { name: "Anfragen" }).click();
@@ -621,7 +621,7 @@ test("Seiten mit eigener Adresse: vor, zurück, Lesezeichen", async ({ page, bro
   await expect(other.locator("#logView")).toBeVisible();
   // a foreign "next" is ignored
   await other.goto("/login?next=https://evil.example/");
-  await expect(other).toHaveURL(/\/discover$/);
+  await expect(other).toHaveURL(/\/books$/);
   await ctx.close();
   expect(errors).toEqual([]);
 });
@@ -787,7 +787,27 @@ test("Suchen: eine lange Trefferliste liegt ganz im Rahmen, die Seitenleiste ble
   expect(errors).toEqual([]);
 });
 
+test("Suchen: ohne eingeschaltete Downloads bietet „nichts gefunden“ nur LibriVox an, ohne Hinweis auf Indexer", async ({ page }) => {
+  await page.route("**/api/search/books", (r) => r.fulfill({ json: { region: "de", books: [] } }));
+  let free = 0;
+  await page.route("**/api/search/free", (r) => { free++; return r.fulfill({ json: { books: [] } }); });
+  const asked: unknown[] = [];
+  await page.route("**/api/search", (r) => { asked.push(r.request().postDataJSON()); return r.fulfill({ json: { results: [], errors: [], queries: [] } }); });
+  const errors = await open(page);
+  await page.locator("nav.tabs").getByRole("link", { name: "Suchen" }).click();
+  await expect(page.locator("#sourcesInfo")).toBeHidden();                              // a new installation: downloads are off
+  await page.locator("#searchQuery").fill("Gibt es nicht");
+  await page.locator("#bookLookupBtn").click();
+  await page.locator("#bookPick").getByRole("button", { name: /Bei LibriVox suchen/ }).click();
+  await expect.poll(() => free).toBe(1);
+  expect(asked).toEqual([]);
+  await expect(page.locator("#releaseTools")).toBeHidden();
+  expect(errors).toEqual([]);
+});
+
 test("Suchen: nichts gefunden – erst dann die Suche bei den Indexern, ohne Hinweise vorher", async ({ page }) => {
+  await page.route("**/api/sources", (r) => r.request().method() === "GET"
+    ? r.fulfill({ json: { on: true, indexers: [], sab: {}, configured: { indexers: 0, sab: false } } }) : r.continue());
   await page.route("**/api/search/books", (r) => r.fulfill({ json: { region: "de", books: [] } }));
   await page.route("**/api/search/free", (r) => r.fulfill({ json: { books: [] } }));
   const asked: { query: string }[] = [];
@@ -946,7 +966,7 @@ test("Anmeldung: falsches Passwort, dann richtig; ohne Anmeldung keine Daten", a
   await expect(page.locator("#loginError")).toHaveText("Name oder Passwort falsch");
   await form.getByLabel("Passwort").fill(ADMIN.password);
   await form.getByRole("button", { name: "Anmelden" }).click();
-  await expect(page).toHaveURL(/\/discover$/);
+  await expect(page).toHaveURL(/\/books$/);
   await expect(page.locator("nav.tabs").getByRole("link", { name: /Hörbücher/ })).toBeVisible();
   await page.locator("#accountBtn").click();
   await expect(page).toHaveURL(/\/account$/);
@@ -1004,6 +1024,8 @@ function totp(secret: string, offset = 0): string {
 
 test("Anfragen: Familienkonto fragt an, Admin gibt frei, Releases mit Urteil", async ({ page, browser }) => {
   const admin = await open(page);
+  // downloads switched on (no indexer yet): the request searches, and the admin may look at releases
+  expect((await page.request.put("/api/sources", { headers: OWN, data: { on: true, indexers: [], sab: {} } })).status()).toBe(200);
   // a family account (created through the API of the admin session)
   expect((await page.request.post("/api/users", { headers: OWN, data: { name: "Mia", password: "Gelbe-Tasse-123" } })).status()).toBe(200);
   const mia = await browser.newPage();
@@ -1073,6 +1095,13 @@ test("Anfragen: Familienkonto fragt an, Admin gibt frei, Releases mit Urteil", a
   expect(JSON.stringify(await (await mia.request.get("/api/stats")).json())).not.toContain("admin");
   expect((await mia.request.get("/api/requests?scope=all")).status()).toBe(200);
   // a 502 is the cover cache failing to reach the made-up cover address of this offline test – the card falls back to a stand-in tile
+  // downloads switched off again: the request is a wish – no release search for it
+  expect((await page.request.put("/api/sources", { headers: OWN, data: { on: false, indexers: [], sab: {} } })).status()).toBe(200);
+  await mia.reload();
+  await expect(mia.locator(".request")).toContainText("Gewünscht");
+  await page.reload();
+  await expect(req).toContainText("Gewünscht");
+  await expect(req.getByRole("button", { name: "Releases" })).toHaveCount(0);
   expect(admin.concat(miaErrors).filter((e) => !/40[34]|status of 502/.test(e))).toEqual([]);
   await mia.close();
 });
@@ -1610,7 +1639,7 @@ test("Löschen: Anfrage mit laufendem Download abbrechen, fertiges Hörbuch auch
 });
 
 test("Prüfen: ein anderes Buch als angefragt wird nicht einfach abgelegt – löschen und weitersuchen", async ({ page }) => {
-  const job = { id: "job1", source: "/inbox/x", rel: "x", name: "Homer-De Odyssee op Koelsch-WALKMAN", origin: "inbox", status: "review", stage: "convert",
+  const job = { id: "job1", source: "/inbox/x", rel: "x", name: "Homer-De Odyssee op Koelsch-BEISPIEL", origin: "inbox", status: "review", stage: "convert",
     message: "1 mögliche Treffer, keiner eindeutig", progress: 0, files: ["01.mp3"], duration: 3600, hints: { request_id: 7 },
     candidates: [{ id: "c1", asin: "B0KOELSCH1", title: "De Odyssee op Kölsch", authors: ["Homer"], region: "de", source: "audible", match: { score: 0.9 } }],
     match: null, region: "de", dest: null, error: null, converted_info: {}, duplicate: null };
@@ -1715,7 +1744,7 @@ test("Fassungen: das Releases-Fenster zeigt die anderen Aufnahmen, ein unpassend
     quota: { limit: null, used: 0, left: null } } }));
   await page.route("**/api/requests/9/releases", (r) => r.fulfill({ json: { query: "Homer Odyssee", queries: ["Homer Odyssee"], errors: [],
     editions: [{ title: "Odyssee", narrators: ["Christian Brückner"], year: 2009, runtime_min: 1014 }],
-    results: [{ id: "r1", title: "Homer.-.Odyssee.DE.2009.ABook.MP3-PaZ", size: 1, indexer: "x",
+    results: [{ id: "r1", title: "Homer.-.Odyssee.DE.2009.ABook.MP3-Bsp", size: 1, indexer: "x",
       verdict: { ok: false, score: 0, reason: "Andere Fassung: 2009 erschien die von Christian Brückner (2009)", notes: [], kbps: null } }] } }));
   const job = { id: "job2", source: "/inbox/y", rel: "y", name: "Homer.-.Odyssee.DE.2009", origin: "inbox", status: "review", stage: "convert",
     message: "", progress: 0, files: ["01.mp3"], duration: 60840, hints: { request_id: 9, request_conflict: "Die Länge passt zur Fassung von Christian Brückner (2009), nicht zur angefragten" },
