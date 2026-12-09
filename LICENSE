@@ -1,4 +1,15 @@
 Required Notice: Copyright (c) 2026 Larosen (https://github.com/Larosen/hoerwerk)
+Required Notice: Licensed under the PolyForm Noncommercial License 1.0.0 together with the Additional Terms (No AI Training) at the top of this file. The Additional Terms are part of the license and take precedence over it.
+
+# Additional Terms: No AI Training
+
+1. No purpose, whether commercial or noncommercial, is a permitted purpose if it uses the software, or any part of it, including its source code, documentation, texts, translations, screenshots and design:
+   1. to train, fine-tune or evaluate an artificial intelligence or machine learning model, or to compile a dataset for doing so; or
+   2. to have an artificial intelligence system reproduce or closely imitate substantial parts of the software for another product.
+2. The licensor expressly reserves the rights of reproduction for text and data mining for these purposes, within the meaning of Article 4(3) of Directive (EU) 2019/790 and section 44b(3) of the German Copyright Act (UrhG), and under any comparable law.
+3. These Additional Terms do not restrict using AI-assisted tools, such as a code assistant, to read, understand, run, fix or change the software for a permitted purpose, or contributing such changes back, as long as the software is not kept or passed on as training data.
+4. These Additional Terms do not limit rights you have by law that cannot be restricted by contract.
+
 
 # PolyForm Noncommercial License 1.0.0
 

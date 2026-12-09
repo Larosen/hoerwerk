@@ -5,7 +5,7 @@ members = ["hw-run", "hw-tags", "hoerwerk"]
 
 [workspace.package]
 edition = "2024"
-license = "PolyForm-Noncommercial-1.0.0"
+license = "PolyForm-Noncommercial-1.0.0 AND LicenseRef-Hoerwerk-No-AI-Training"
 publish = false
 rust-version = "1.90"
 

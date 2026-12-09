@@ -1,6 +1,6 @@
 # Third-party licenses
 
-Hörwerk itself is under the [PolyForm Noncommercial License 1.0.0](LICENSE). It is built from the Rust libraries
+Hörwerk itself is under the [PolyForm Noncommercial License 1.0.0 with Additional Terms (No AI Training)](LICENSE). It is built from the Rust libraries
 below, each under its own license (generated from `rust/Cargo.lock` by `scripts/third-party-licenses.py`). Every image
 builds this list anew for exactly what it contains (`/licenses/THIRD-PARTY-LICENSES.md`); the copy in the repository
 is a snapshot. FFmpeg in the image is LGPL 2.1 (`/licenses/FFmpeg-COPYING.LGPLv2.1`), see [README](README.md#license).

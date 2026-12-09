@@ -131,8 +131,9 @@ Hörwerk is made for private households, for people who love their audiobooks an
 Every decision in it is measured by one question: would someone who has never seen a terminal understand what happens
 and trust Hörwerk with their books?
 
-The author does not permit using this code, its texts or its design to train AI models, or having AI systems reproduce
-substantial parts of it for other products. You are welcome to use Hörwerk at home, learn from it and contribute.
+Using this code, its texts or its design to train AI models, or having AI systems reproduce substantial parts of it
+for other products, is not permitted ([license](LICENSE)). You are welcome to use Hörwerk at home, learn from it and
+contribute – with or without a code assistant.
 
 ## How it came about
 
@@ -145,7 +146,8 @@ Bugs, ideas and good sources of recommendations: open an [issue](https://github.
 ## License
 
 [PolyForm Noncommercial License 1.0.0](LICENSE): free for noncommercial use – your library, your family, a hobby
-project, research or a charity; share and change it on the same terms. For commercial use, open an issue. Hörwerk is
+project, research or a charity; share and change it on the same terms. On top of it, the license rules out AI training
+and having AI systems rebuild Hörwerk for other products. For commercial use, open an issue. Hörwerk is
 *source-available*, not open source in the OSI sense.
 
 The image contains FFmpeg built without GPL parts ([LGPL 2.1](https://www.ffmpeg.org/legal.html),

@@ -26,7 +26,7 @@ for i in sorted(seen-ws,key=lambda i:(pk[i]["name"],pk[i]["version"])):
     files=sorted(f for f in os.listdir(d) if re.match(r"(?i)(licen[sc]e|copying|notice|unlicense)",f) and os.path.isfile(os.path.join(d,f)))
     out.append((p["name"],p["version"],p.get("license") or p.get("license_file") or "see source",p.get("repository") or "",[(f,open(os.path.join(d,f),errors="replace").read().strip()) for f in files]))
 w=sys.stdout.write
-w("# Third-party licenses\n\nHörwerk itself is under the [PolyForm Noncommercial License 1.0.0](LICENSE). It is built from the Rust libraries\nbelow, each under its own license (generated from `rust/Cargo.lock` by `scripts/third-party-licenses.py`). Every image\nbuilds this list anew for exactly what it contains (`/licenses/THIRD-PARTY-LICENSES.md`); the copy in the repository\nis a snapshot. FFmpeg in the image is LGPL 2.1 (`/licenses/FFmpeg-COPYING.LGPLv2.1`), see [README](README.md#license).\n\n## Overview\n\n| Crate | Version | License |\n|---|---|---|\n")
+w("# Third-party licenses\n\nHörwerk itself is under the [PolyForm Noncommercial License 1.0.0 with Additional Terms (No AI Training)](LICENSE). It is built from the Rust libraries\nbelow, each under its own license (generated from `rust/Cargo.lock` by `scripts/third-party-licenses.py`). Every image\nbuilds this list anew for exactly what it contains (`/licenses/THIRD-PARTY-LICENSES.md`); the copy in the repository\nis a snapshot. FFmpeg in the image is LGPL 2.1 (`/licenses/FFmpeg-COPYING.LGPLv2.1`), see [README](README.md#license).\n\n## Overview\n\n| Crate | Version | License |\n|---|---|---|\n")
 for n,v,l,r,f in out: w(f"| {n} | {v} | {l} |\n")
 w("\n## Texts\n")
 for n,v,l,r,f in out:

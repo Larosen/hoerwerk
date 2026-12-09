@@ -138,9 +138,9 @@ Hörwerk ist für Privathaushalte gemacht, für Menschen, die ihre Hörbücher l
 wollen. Jede Entscheidung darin misst sich an einer Frage: Würde jemand, der noch nie ein Terminal gesehen hat,
 verstehen, was passiert, und Hörwerk seine Hörbücher anvertrauen?
 
-Der Autor erlaubt nicht, diesen Code, seine Texte oder sein Design zum Training von KI-Modellen zu verwenden oder
-wesentliche Teile davon von KI-Systemen für andere Produkte nachbauen zu lassen. Zu Hause nutzen, daraus lernen und
-mitmachen ist ausdrücklich willkommen.
+Diesen Code, seine Texte oder sein Design zum Training von KI-Modellen zu verwenden oder wesentliche Teile davon von
+KI-Systemen für andere Produkte nachbauen zu lassen, ist nicht erlaubt ([Lizenz](LICENSE)). Zu Hause nutzen, daraus
+lernen und mitmachen ist ausdrücklich willkommen – mit oder ohne Code-Assistenten.
 
 ## Entstehung
 
@@ -153,7 +153,8 @@ Fehler, Ideen und gute Quellen für Empfehlungen: bitte ein [Issue](https://gith
 ## Lizenz
 
 [PolyForm Noncommercial License 1.0.0](LICENSE): kostenlos für nichtkommerzielle Nutzung – eigene Bibliothek, Familie,
-Hobbyprojekt, Forschung oder Gemeinnütziges; Weitergeben und Ändern zu denselben Bedingungen. Für kommerzielle Nutzung
+Hobbyprojekt, Forschung oder Gemeinnütziges; Weitergeben und Ändern zu denselben Bedingungen. Zusätzlich schließt die
+Lizenz KI-Training aus und das Nachbauen von Hörwerk durch KI-Systeme für andere Produkte. Für kommerzielle Nutzung
 bitte ein Issue eröffnen. Hörwerk ist *source-available*, kein Open Source im Sinne der OSI.
 
 Das Image enthält FFmpeg ohne GPL-Teile ([LGPL 2.1](https://www.ffmpeg.org/legal.html), [Bauskript](docker/build-ffmpeg.sh));
