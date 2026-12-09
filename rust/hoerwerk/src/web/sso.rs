@@ -13,7 +13,7 @@ use axum::http::StatusCode;
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Map, Value, json};
 
-use super::{Reply, Req, error, json_reply};
+use super::{Reply, Req, error, field_error, json_reply};
 use crate::accounts::token_hash;
 use crate::app::App;
 use crate::authlog;
@@ -66,6 +66,8 @@ pub struct Config {
     pub allowed_group: String,
     pub match_name: bool,
     pub only: bool,
+    /// switched off under Einstellungen: the details stay, so "Speichern & prüfen" switches it on again
+    pub off: bool,
 }
 
 impl Config {
@@ -83,11 +85,23 @@ impl Config {
             allowed_group: s("allowed_group"),
             match_name: b("match_name"),
             only: b("only"),
+            off: b("off"),
         }
     }
 
     pub fn on(&self) -> bool {
-        !self.issuer.is_empty() && !self.client_id.is_empty()
+        !self.off && !self.issuer.is_empty() && !self.client_id.is_empty()
+    }
+
+    fn save(&self, app: &App) -> bool {
+        let saved = app.db.put(
+            KEY,
+            &json!({"issuer": self.issuer, "client_id": self.client_id, "client_secret": self.secret, "name": self.name,
+                    "create": self.create, "admin_group": self.admin_group, "allowed_group": self.allowed_group,
+                    "match_name": self.match_name, "only": self.only, "off": self.off}),
+        );
+        forget_cache();
+        saved.is_ok()
     }
 
     /// The name on the button: what the admin wrote, else "SSO".
@@ -161,6 +175,58 @@ fn keys(p: &Provider, fresh: bool) -> Result<Value, String> {
 
 fn forget_cache() {
     *lock_cache() = None;
+}
+
+/// The document and the keys of an issuer, fetched afresh – to check it before it is taken.
+async fn discover(issuer: String) -> Result<Provider, String> {
+    tokio::task::spawn_blocking(move || {
+        forget_cache();
+        let p = provider(&Config {
+            issuer,
+            ..Config::default()
+        })?;
+        keys(&p, true)?;
+        Ok(p)
+    })
+    .await
+    .unwrap_or_else(|_| Err("intern".into()))
+}
+
+/// Why a provider cannot be used – for the usual slip (the address of the provider instead of the issuer) with
+/// where the issuer lies at the common products.
+fn unusable(reason: &str) -> String {
+    if reason == "HTTP 404" || reason == "no JSON" || reason.starts_with("HTTP 30") {
+        t(
+            "Unter dieser Adresse antwortet kein OpenID-Connect-Anbieter ({reason}). Bei Authentik endet der Aussteller auf /application/o/…/, bei Keycloak auf /realms/…, bei Kanidm auf /oauth2/openid/…",
+            &[("reason", reason)],
+        )
+    } else {
+        t("Anbieter nicht nutzbar: {reason}", &[("reason", reason)])
+    }
+}
+
+/// The issuer from a request, tidied – or why it is not one.
+fn entered_issuer(req: &Req) -> Result<String, Reply> {
+    let issuer = oidc::normalize_issuer(&req.str("issuer"));
+    if issuer.is_empty() {
+        return Err(field_error(
+            "issuer",
+            t(
+                "Bitte den Aussteller angeben – die Adresse des Anbieters, z. B. https://auth.example.de",
+                &[],
+            ),
+        ));
+    }
+    if !oidc::secure_url(&issuer) || issuer.contains('?') {
+        return Err(field_error(
+            "issuer",
+            t(
+                "Aussteller: bitte die https-Adresse des Anbieters angeben, z. B. https://auth.example.de",
+                &[],
+            ),
+        ));
+    }
+    Ok(issuer)
 }
 
 /// Where the provider sends the browser back to – it must be registered there exactly like this.
@@ -706,70 +772,80 @@ fn public_config(app: &App, redirect: &str) -> Value {
     let c = Config::load(app);
     json!({"issuer": c.issuer, "client_id": c.client_id, "secret_set": !c.secret.is_empty(), "name": c.name,
            "create": c.create, "admin_group": c.admin_group, "allowed_group": c.allowed_group,
-           "match_name": c.match_name, "only": c.only, "configured": c.on(),
+           "match_name": c.match_name, "only": c.only, "configured": c.on(), "off": c.off,
            "redirect_uri": redirect, "linked": linked_ids(app).len()})
 }
 
-/// PUT /api/sso – save; a provider is only taken when its discovery document can be read and is sound.
+/// PUT /api/sso – save and switch on; a provider is only taken when its discovery document and keys can be read
+/// and are sound. `{"off": true}` switches off and keeps the details, `{"off": true, "forget": true}` drops them.
+/// (Links of accounts to the provider stay either way – they count again once the same provider is set up.)
 pub async fn settings_put(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
     let old = Config::load(&app);
     let redirect = redirect_uri(&app, &req);
-    let cfg = {
+    if req.get("off").as_bool() == Some(true) {
+        let cfg = if req.get("forget").as_bool() == Some(true) {
+            Config::default()
+        } else {
+            Config { off: true, ..old }
+        };
+        if !cfg.save(&app) {
+            return error(500, t("Konnte nicht gespeichert werden", &[]));
+        }
+        return json_reply(public_config(&app, &redirect));
+    }
+    let issuer = match entered_issuer(&req) {
+        Ok(i) => i,
+        Err(reply) => return reply,
+    };
+    // everything read from the request before the provider is asked (the request does not cross the await)
+    let mut cfg = {
         let s = |k: &str| req.str(k).trim().to_string();
         let b = |k: &str| req.get(k).as_bool().unwrap_or(false);
-        let issuer = s("issuer");
-        // the secret stays when it is not entered again – but never goes to another server
-        let secret = match s("client_secret") {
-            x if !x.is_empty() => x,
-            _ if http::origin(&issuer) == http::origin(&old.issuer) => old.secret.clone(),
-            _ => String::new(),
-        };
         Config {
-            issuer,
+            issuer: issuer.clone(),
             client_id: s("client_id"),
-            secret,
+            secret: s("client_secret"),
             name: s("name").chars().take(40).collect(),
             create: b("create"),
             admin_group: s("admin_group").chars().take(200).collect(),
             allowed_group: s("allowed_group").chars().take(200).collect(),
             match_name: b("match_name"),
             only: b("only"),
+            off: false,
         }
     };
-    let (issuer, client_id) = (cfg.issuer.clone(), cfg.client_id.clone());
-    if !issuer.is_empty() {
-        if !oidc::secure_url(&issuer) || issuer.contains('?') {
-            return error(
-                400,
-                t(
-                    "Aussteller: bitte die https-Adresse des Anbieters angeben, z. B. https://auth.example.de",
-                    &[],
-                ),
-            );
-        }
-        if client_id.is_empty() || client_id.len() > 255 {
-            return error(400, t("Bitte die Client-ID angeben", &[]));
-        }
-        forget_cache();
-        let c2 = cfg.clone();
-        let checked = tokio::task::spawn_blocking(move || provider(&c2).and_then(|p| keys(&p, true).map(|_| p)))
-            .await
-            .unwrap_or_else(|_| Err("intern".into()));
-        if let Err(e) = checked {
-            return error(400, t("Anbieter nicht nutzbar: {reason}", &[("reason", &e)]));
-        }
+    if cfg.client_id.is_empty() || cfg.client_id.len() > 255 {
+        return field_error("client_id", t("Bitte die Client-ID angeben", &[]));
     }
-    let saved = app.db.put(
-        KEY,
-        &json!({"issuer": cfg.issuer, "client_id": cfg.client_id, "client_secret": cfg.secret, "name": cfg.name,
-                "create": cfg.create, "admin_group": cfg.admin_group, "allowed_group": cfg.allowed_group,
-                "match_name": cfg.match_name, "only": cfg.only}),
-    );
-    if saved.is_err() {
+    let p = match discover(issuer).await {
+        Ok(p) => p,
+        Err(e) => return field_error("issuer", unusable(&e)),
+    };
+    // the document's spelling (with or without the slash at the end) – what every ID token carries
+    cfg.issuer = p.issuer;
+    // the secret stays when it is not entered again – but never goes to another server
+    if cfg.secret.is_empty() && http::origin(&cfg.issuer) == http::origin(&old.issuer) {
+        cfg.secret = old.secret.clone();
+    }
+    if !cfg.save(&app) {
         return error(500, t("Konnte nicht gespeichert werden", &[]));
     }
-    forget_cache();
     json_reply(public_config(&app, &redirect))
+}
+
+/// POST /api/sso/check – looks the issuer up while it is being entered: its spelling in the document, which
+/// product it is (for the name on the button) and, at Kanidm, the client ID. Nothing is saved.
+pub async fn check(_app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
+    let issuer = match entered_issuer(&req) {
+        Ok(i) => i,
+        Err(reply) => return reply,
+    };
+    match discover(issuer).await {
+        Ok(p) => {
+            json_reply(json!({"issuer": p.issuer, "product": oidc::product(&p), "client_id": oidc::client_id_hint(&p)}))
+        }
+        Err(e) => field_error("issuer", unusable(&e)),
+    }
 }
 
 #[cfg(test)]

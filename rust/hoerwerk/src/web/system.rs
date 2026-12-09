@@ -25,7 +25,7 @@ fn explain(checks: &mut [Value], sandbox: &Value, blocked: usize) {
     for c in checks.iter_mut() {
         match c["id"].as_str() {
             Some("blocked") if blocked > 0 => {
-                c["link"] = json!("/settings/users#blockedBox");
+                c["link"] = json!("/settings/security#blockedBox");
                 c["link_text"] = json!(t("Gesperrte Adressen ansehen und freigeben", &[]));
             }
             Some("sandbox") if c["status"] == "warn" => c["help"] = sandbox_help(sandbox),
@@ -607,7 +607,7 @@ pub async fn diagnostics(app: Arc<App>, req: Req, _: Params) -> Reply {
             "warn",
             t("Admins ohne Zweitfaktor: {names}", &[("names", &no_totp.join(", "))]),
             t(
-                "Unter Konto → Zweitfaktor einrichten; danach unter Konten → Sicherheit „Admins brauchen einen Zweitfaktor“ einschalten.",
+                "Unter Konto → Zweitfaktor einrichten; danach unter Anmeldung & Sicherheit „Admins brauchen einen Zweitfaktor“ einschalten.",
                 &[],
             ),
             none(),

@@ -1,6 +1,7 @@
 "use strict";
 // ------------------------------------------------------------------------- //
 // Own account (/account: password, devices, sign out) and – for admins – the user list (/settings/users)
+// and sign-in & security (/settings/security: second factor rule, blocked addresses, the OpenID Connect provider)
 // ------------------------------------------------------------------------- //
 interface SessionInfo { id: string; created: number; last_seen: number; ip: string; agent: string }
 interface UserInfo {
@@ -9,7 +10,7 @@ interface UserInfo {
 }
 interface SsoConfig {
   issuer: string; client_id: string; secret_set: boolean; name: string; create: boolean; admin_group: string;
-  allowed_group: string; match_name: boolean; only: boolean; configured: boolean; redirect_uri: string; linked: number;
+  allowed_group: string; match_name: boolean; only: boolean; configured: boolean; off: boolean; redirect_uri: string; linked: number;
 }
 const PERM_KEYS = ["see_all_requests", "auto_approve", "interactive_search"];
 
@@ -129,36 +130,134 @@ function renderSsoAccount(sso?: { name: string; linked: boolean; made: boolean }
     } }, t("Mit {name} verbinden", { name: sso.name })));
 }
 
-/** Einstellungen → Konten: the provider – saved only when its discovery document and keys can be read. */
+/** Einstellungen → Anmeldung & Sicherheit: the provider. The issuer is looked up as soon as it is entered (and what
+ *  can be read from the provider filled in); saved is it only when the discovery document and the keys can be read.
+ *  A failed save leaves everything as typed and marks the field it is about. Switching off keeps the details. */
+const SSO_FIELDS: Record<string, string> = { issuer: "#ssoIssuer", client_id: "#ssoClientId" };
+let ssoLookedUp = "";        // the issuer last looked up – leaving the field again does not ask twice
+
+function ssoField(id: string): HTMLInputElement {
+  return $<HTMLInputElement>(id);
+}
+
 async function loadSsoAdmin(): Promise<void> {
-  let c: SsoConfig;
-  try { c = await api<SsoConfig>("GET", "/api/sso"); } catch { return; }
-  const val = (id: string, v: string): void => { $<HTMLInputElement>(id).value = v; };
-  const box = (id: string, v: boolean): void => { $<HTMLInputElement>(id).checked = v; };
+  try { fillSsoAdmin(await api<SsoConfig>("GET", "/api/sso")); } catch { /* the page shows what it has */ }
+}
+
+function fillSsoAdmin(c: SsoConfig): void {
+  for (const input of $("#ssoAdmin").querySelectorAll<HTMLInputElement>("input")) clearFieldProblem(input);
+  const val = (id: string, v: string): void => { ssoField(id).value = v; };
+  const box = (id: string, v: boolean): void => { ssoField(id).checked = v; };
   val("#ssoName", c.name); val("#ssoIssuer", c.issuer); val("#ssoClientId", c.client_id); val("#ssoSecret", "");
   val("#ssoAllowed", c.allowed_group); val("#ssoAdminGroup", c.admin_group);
   box("#ssoCreate", c.create); box("#ssoMatchName", c.match_name); box("#ssoOnly", c.only);
-  $<HTMLInputElement>("#ssoSecret").placeholder = c.secret_set ? t("gespeichert") : "";
+  ssoField("#ssoSecret").placeholder = c.secret_set ? t("gespeichert") : "";
+  ssoLookedUp = c.issuer;
+  $("#ssoCheck").hidden = true;
   $("#ssoRedirect").textContent = c.redirect_uri;
   $("#ssoOff").hidden = !c.configured;
-  $("#ssoState").textContent = c.configured
+  $("#ssoForget").hidden = !(c.off && c.issuer);
+  const state = $("#ssoState");
+  state.classList.toggle("on", c.configured);
+  state.textContent = c.configured
     ? plural(c.linked, t("Eingerichtet · 1 Konto verbunden"), t("Eingerichtet · {n} Konten verbunden", { n: c.linked }))
-    : t("Nicht eingerichtet");
+    : c.off && c.issuer ? t("Abgeschaltet – die Angaben bleiben gespeichert. „Speichern & prüfen“ schaltet die Anmeldung wieder ein.")
+      : t("Nicht eingerichtet");
 }
 
-async function saveSsoAdmin(off = false): Promise<void> {
-  const v = (id: string): string => $<HTMLInputElement>(id).value.trim();
-  const c = (id: string): boolean => $<HTMLInputElement>(id).checked;
-  const body = off ? { issuer: "" } : {
-    name: v("#ssoName"), issuer: v("#ssoIssuer"), client_id: v("#ssoClientId"), client_secret: v("#ssoSecret"),
-    allowed_group: v("#ssoAllowed"), admin_group: v("#ssoAdminGroup"),
-    create: c("#ssoCreate"), match_name: c("#ssoMatchName"), only: c("#ssoOnly"),
-  };
+/** Looks the issuer up at the provider: its spelling there replaces what was typed, and the name on the button (and,
+ *  at Kanidm, the client ID) are filled in where still empty. No answer there: the field is marked. */
+async function checkSsoIssuer(button: HTMLElement | false = false): Promise<void> {
+  const input = ssoField("#ssoIssuer");
+  const issuer = input.value.trim();
+  if (!issuer || (!button && issuer === ssoLookedUp)) return;
+  ssoLookedUp = issuer;
+  clearFieldProblem(input);
+  // nothing moves while the answer is awaited – the page stays where the next click is aimed
+  const line = $("#ssoCheck");
+  line.hidden = true;
+  line.classList.remove("ok");
   try {
-    await api("PUT", "/api/sso", body);
-    toast(off ? t("Anmeldung über den Anbieter abgeschaltet") : t("Gespeichert – der Anbieter antwortet"));
+    const r = await api<{ issuer: string; product: string; client_id: string }>("POST", "/api/sso/check", { issuer },
+      { key: "sso-check", button, busy: t("Prüfe …") });
+    if (input.value.trim() !== issuer) return;                         // typed on meanwhile
+    input.value = ssoLookedUp = r.issuer;
+    const fill = (field: HTMLInputElement, value: string): void => {
+      if (field.value.trim() || !value) return;
+      field.value = value;
+      clearFieldProblem(field);
+    };
+    fill(ssoField("#ssoName"), r.product);
+    fill(ssoField("#ssoClientId"), r.client_id);
+    line.hidden = false;
+    line.classList.add("ok");
+    line.replaceChildren(icon("check"), r.product
+      ? t("{product} antwortet – Anmeldeseite und Schlüssel sind erreichbar.", { product: r.product })
+      : t("Der Anbieter antwortet – Anmeldeseite und Schlüssel sind erreichbar."));
+  } catch (e) {
+    if (!isSuperseded(e) && input.value.trim() === issuer) fieldProblem(input, errMsg(e), !!button);
+  }
+}
+
+async function saveSsoAdmin(): Promise<void> {
+  const v = (id: string): string => ssoField(id).value.trim();
+  const c = (id: string): boolean => ssoField(id).checked;
+  for (const input of $("#ssoAdmin").querySelectorAll<HTMLInputElement>("input")) clearFieldProblem(input);
+  // the two things without which nothing works – said at the field, before anything is sent
+  if (!v("#ssoIssuer")) { fieldProblem(ssoField("#ssoIssuer"), t("Bitte den Aussteller angeben – die Adresse des Anbieters, z. B. https://auth.example.de")); return; }
+  if (!v("#ssoClientId")) { fieldProblem(ssoField("#ssoClientId"), t("Bitte die Client-ID angeben")); return; }
+  try {
+    const saved = await api<SsoConfig>("PUT", "/api/sso", {
+      name: v("#ssoName"), issuer: v("#ssoIssuer"), client_id: v("#ssoClientId"), client_secret: v("#ssoSecret"),
+      allowed_group: v("#ssoAllowed"), admin_group: v("#ssoAdminGroup"),
+      create: c("#ssoCreate"), match_name: c("#ssoMatchName"), only: c("#ssoOnly"),
+    });
+    fillSsoAdmin(saved);
+    toast(t("Gespeichert – die Anmeldung über {name} ist eingerichtet", { name: saved.name || "SSO" }));
+  } catch (e) {
+    // the fields stay as typed: only the one the answer is about is marked
+    const id = e instanceof ApiError ? SSO_FIELDS[e.field] : undefined;
+    if (id) fieldProblem(ssoField(id), errMsg(e)); else toast(errMsg(e), true);
+  }
+}
+
+async function switchSsoOff(): Promise<void> {
+  if (!(await confirmBox(t("Anmeldung über den Anbieter abschalten? Verbundene Konten melden sich dann wieder mit Passwort an. Die Angaben bleiben gespeichert."), t("Abschalten")))) return;
+  try {
+    fillSsoAdmin(await api<SsoConfig>("PUT", "/api/sso", { off: true }));
+    toast(t("Anmeldung über den Anbieter abgeschaltet"));
   } catch (e) { toast(errMsg(e), true); }
-  loadSsoAdmin();
+}
+
+async function forgetSso(): Promise<void> {
+  if (!(await confirmBox(t("Die gespeicherten Angaben des Anbieters löschen, auch das Client-Secret? Verbindungen von Konten bleiben und gelten wieder, sobald derselbe Anbieter eingerichtet ist."), t("Löschen")))) return;
+  try {
+    fillSsoAdmin(await api<SsoConfig>("PUT", "/api/sso", { off: true, forget: true }));
+    toast(t("Angaben des Anbieters gelöscht"));
+  } catch (e) { toast(errMsg(e), true); }
+}
+
+/** Copy to the clipboard – over plain http (LAN) browsers refuse that, then the text is selected for copying by hand. */
+async function copyText(node: HTMLElement, done: string): Promise<void> {
+  try {
+    await navigator.clipboard.writeText(node.textContent || "");
+    toast(done);
+  } catch {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    getSelection()?.removeAllRanges();
+    getSelection()?.addRange(range);
+    toast(t("Markiert – jetzt kopieren"));
+  }
+}
+
+/** Einstellungen → Anmeldung & Sicherheit: what the page shows. */
+function loadSecurity(): void {
+  void loadBlocked();
+  void loadSsoAdmin();
+  api<Settings>("GET", "/api/settings")
+    .then((s) => { $<HTMLInputElement>("#adminTotpRequired").checked = !!s.admin_totp_required; })
+    .catch(() => { /* stays as it is */ });
 }
 
 async function changePassword(): Promise<void> {
@@ -495,7 +594,6 @@ async function loadBlocked(): Promise<void> {
 
 async function loadUsers(): Promise<void> {
   void loadInvites();
-  void loadBlocked();
   await loadList($("#userRows"), async () => {
     const res = await api<{ users: UserInfo[]; default_quota: number }>("GET", "/api/users");
     $("#defaultQuota").textContent = String(res.default_quota);
@@ -569,7 +667,6 @@ function initAccount(): void {
     el("option", { value: "0" }, t("Unbegrenzt")));
   // security: admins without a second factor only reach their own account (saved at once)
   const totpRequired = $<HTMLInputElement>("#adminTotpRequired");
-  api<Settings>("GET", "/api/settings").then((s) => { totpRequired.checked = !!s.admin_totp_required; }).catch(() => { /* stays off */ });
   totpRequired.addEventListener("change", async () => {
     try {
       await api("PUT", "/api/settings", { admin_totp_required: totpRequired.checked });
@@ -578,9 +675,15 @@ function initAccount(): void {
   });
   attachPasswordRules($<HTMLInputElement>("#newUserPw"), () => $<HTMLInputElement>("#newUserName").value);
   $("#ssoSave").addEventListener("click", () => { void saveSsoAdmin(); });
-  $("#ssoOff").addEventListener("click", async () => {
-    if (await confirmBox(t("Anmeldung über den Anbieter abschalten? Verbundene Konten melden sich dann wieder mit Passwort an."), t("Abschalten"))) void saveSsoAdmin(true);
+  $("#ssoOff").addEventListener("click", () => { void switchSsoOff(); });
+  $("#ssoForget").addEventListener("click", () => { void forgetSso(); });
+  // leaving the issuer looks it up – unless the way out is a button that checks it anyway
+  $("#ssoIssuer").addEventListener("blur", (e) => {
+    const to = (e as FocusEvent).relatedTarget;
+    if (!(to instanceof HTMLElement && (to.id === "ssoSave" || to.id === "ssoCheckBtn"))) void checkSsoIssuer();
   });
+  $("#ssoCheckBtn").addEventListener("click", (e) => { void checkSsoIssuer(e.currentTarget as HTMLElement); });
+  $("#ssoCopy").addEventListener("click", () => { void copyText($("#ssoRedirect"), t("Redirect-URI kopiert")); });
 }
 
 initAccount();

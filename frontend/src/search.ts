@@ -28,9 +28,15 @@ function fmtAge(ts: number | null): string {
 }
 
 /** false = the sources could not be read (the caller must not fill a form with defaults and let it be saved). */
+/** Einstellungen → Downloads shows what SABnzbd loads – while downloads are switched off, the page stays out of the way. */
+function showDownloadsPage(on: boolean): void {
+  for (const a of document.querySelectorAll<HTMLElement>("#settingsNav a[data-section=transfers], #settingsHub a[data-section=transfers]")) a.hidden = !on;
+}
+
 async function loadSources(): Promise<boolean> {
   let s: Sources;
   try { s = search.sources = await api<Sources>("GET", "/api/sources"); } catch (e) { toast(errMsg(e), true); return false; }
+  showDownloadsPage(s.on !== false);
   // the connections themselves live under Einstellungen; here only a note when something is missing for the search
   // (nothing at all while downloads are switched off – the search for books works without them)
   const missing: string[] = [];

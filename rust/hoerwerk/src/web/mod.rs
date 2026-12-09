@@ -75,7 +75,7 @@ const APP_PAGES: [(&str, &str); 8] = [
     ("stats", "user"),
     ("more", "user"),
 ];
-const SETTINGS_SECTIONS: [&str; 12] = [
+const SETTINGS_SECTIONS: [&str; 13] = [
     "health",
     "general",
     "library",
@@ -85,6 +85,7 @@ const SETTINGS_SECTIONS: [&str; 12] = [
     "discover",
     "notify",
     "users",
+    "security",
     "stats",
     "logs",
     "transfers",
@@ -105,6 +106,15 @@ pub fn error(status: u16, message: impl Into<String>) -> Reply {
     Reply::Json(
         StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST),
         json!({"error": message.into()}),
+        vec![],
+    )
+}
+
+/// 400 for one field of a form: the page marks that field and puts the message under it.
+pub fn field_error(field: &str, message: impl Into<String>) -> Reply {
+    Reply::Json(
+        StatusCode::BAD_REQUEST,
+        json!({"error": message.into(), "field": field}),
         vec![],
     )
 }

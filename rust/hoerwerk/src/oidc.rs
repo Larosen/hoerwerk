@@ -24,6 +24,8 @@ pub const ALGORITHMS: &[&str] = &[
 const LEEWAY: f64 = 120.0;
 /// An ID token is a few kilobytes; anything far larger is not one.
 const MAX_TOKEN: usize = 32 * 1024;
+/// The scopes Hörwerk asks for – those of them the provider offers, when its document says which.
+const SCOPES: [&str; 4] = ["openid", "profile", "email", "groups"];
 
 /// What Hörwerk needs of a provider's discovery document (`/.well-known/openid-configuration`).
 #[derive(Clone, Debug, PartialEq)]
@@ -37,6 +39,9 @@ pub struct Provider {
     pub iss_parameter: bool,
     /// how the client secret goes to the token endpoint: "client_secret_basic" or "client_secret_post"
     pub auth_method: String,
+    /// the scopes asked for: `openid profile email groups`, without those the document says the provider lacks
+    /// (Keycloak, Google and Entra refuse a scope they do not know – Authentik sends the groups with `profile`)
+    pub scope: String,
 }
 
 /// An address the provider may send the browser or Hörwerk to: https – or http on this very machine (a test setup).
@@ -52,6 +57,55 @@ pub fn secure_url(url: &str) -> bool {
         && (host.starts_with("http://127.0.0.1:")
             || host.starts_with("http://localhost:")
             || host.starts_with("http://[::1]:"))
+}
+
+/// The issuer as an admin pastes it, ready to fetch the document for: `https://` added when the scheme is missing,
+/// a pasted `/.well-known/openid-configuration` taken off (the trailing slash Authentik uses stays).
+pub fn normalize_issuer(entered: &str) -> String {
+    let mut s = entered.trim().to_string();
+    if !s.is_empty() && !s.contains("://") {
+        s = format!("https://{s}");
+    }
+    if let Some(base) = s
+        .trim_end_matches('/')
+        .strip_suffix("/.well-known/openid-configuration")
+    {
+        s = base.to_string();
+    }
+    s
+}
+
+/// Which product a provider is, read from the paths of its endpoints – only to suggest the name on the button.
+pub fn product(p: &Provider) -> &'static str {
+    let (auth, token) = (p.authorization_endpoint.as_str(), p.token_endpoint.as_str());
+    if auth.contains("/application/o/") {
+        "Authentik"
+    } else if auth.contains("/protocol/openid-connect/") {
+        "Keycloak"
+    } else if auth.ends_with("/api/oidc/authorization") {
+        "Authelia"
+    } else if token.ends_with("/api/oidc/token") {
+        "Pocket ID"
+    } else if auth.contains("/oauth/v2/authorize") {
+        "Zitadel"
+    } else if auth.trim_end_matches('/').ends_with("/ui/oauth2") {
+        "Kanidm"
+    } else {
+        ""
+    }
+}
+
+/// Kanidm names the client in its issuer (`…/oauth2/openid/<client>`): the client ID to suggest.
+pub fn client_id_hint(p: &Provider) -> String {
+    if product(p) != "Kanidm" {
+        return String::new();
+    }
+    p.issuer
+        .split_once("/oauth2/openid/")
+        .map(|(_, rest)| rest.trim_end_matches('/'))
+        .filter(|id| !id.is_empty() && !id.contains('/'))
+        .unwrap_or("")
+        .to_string()
 }
 
 /// Where the discovery document of an issuer lives (OpenID Connect Discovery 1.0, section 4).
@@ -81,6 +135,7 @@ pub fn parse_discovery(entered: &str, doc: &Value) -> Result<Provider, String> {
             .and_then(Value::as_bool)
             .unwrap_or(false),
         auth_method: String::new(),
+        scope: String::new(),
     };
     for (name, url) in [
         ("authorization_endpoint", &p.authorization_endpoint),
@@ -100,6 +155,13 @@ pub fn parse_discovery(entered: &str, doc: &Value) -> Result<Provider, String> {
             .map(|a| a.iter().filter_map(Value::as_str).map(String::from).collect())
             .unwrap_or_default()
     };
+    let offered = list("scopes_supported");
+    p.scope = SCOPES
+        .iter()
+        .filter(|s| **s == "openid" || offered.is_empty() || offered.iter().any(|o| o == *s))
+        .copied()
+        .collect::<Vec<_>>()
+        .join(" ");
     let types = list("response_types_supported");
     if !types.is_empty() && !types.iter().any(|t| t == "code") {
         return Err("the provider does not offer the authorization code flow".into());
@@ -163,7 +225,7 @@ pub fn authorization_url(
         p.authorization_endpoint,
         enc(client_id),
         enc(redirect_uri),
-        enc("openid profile email groups"),
+        enc(&p.scope),
         enc(state),
         enc(nonce),
         enc(&challenge(verifier)),
@@ -585,6 +647,124 @@ mod tests {
     }
 
     #[test]
+    fn only_the_scopes_the_provider_offers_are_asked_for() {
+        let doc = json!({"issuer": "https://kc.example/realms/home",
+            "authorization_endpoint": "https://kc.example/realms/home/protocol/openid-connect/auth",
+            "token_endpoint": "https://kc.example/realms/home/protocol/openid-connect/token",
+            "jwks_uri": "https://kc.example/realms/home/protocol/openid-connect/certs"});
+        // the document says nothing: all four, as always
+        assert_eq!(
+            parse_discovery("https://kc.example/realms/home", &doc).unwrap().scope,
+            "openid profile email groups"
+        );
+        // Keycloak without a client scope "groups" refuses the request with it – it is left out
+        let mut kc = doc.clone();
+        kc["scopes_supported"] = json!(["openid", "profile", "email", "roles", "web-origins"]);
+        let p = parse_discovery("https://kc.example/realms/home", &kc).unwrap();
+        assert_eq!(p.scope, "openid profile email");
+        assert!(
+            authorization_url(&p, "hw", "https://h.example/cb", "S", "N", "V")
+                .contains("&scope=openid%20profile%20email&")
+        );
+        // openid is asked for even when a document forgets to list it
+        kc["scopes_supported"] = json!(["email", "groups"]);
+        assert_eq!(
+            parse_discovery("https://kc.example/realms/home", &kc).unwrap().scope,
+            "openid email groups"
+        );
+    }
+
+    #[test]
+    fn a_pasted_issuer_is_tidied_and_the_product_recognised() {
+        assert_eq!(normalize_issuer(" auth.example.de "), "https://auth.example.de");
+        assert_eq!(
+            normalize_issuer("https://auth.example.de/.well-known/openid-configuration/"),
+            "https://auth.example.de"
+        );
+        assert_eq!(
+            normalize_issuer("https://ak.example/application/o/hw/.well-known/openid-configuration"),
+            "https://ak.example/application/o/hw"
+        );
+        assert_eq!(
+            normalize_issuer("https://ak.example/application/o/hw/"),
+            "https://ak.example/application/o/hw/"
+        );
+        assert_eq!(normalize_issuer("http://127.0.0.1:9091"), "http://127.0.0.1:9091");
+        assert_eq!(normalize_issuer("  "), "");
+        let at = |issuer: &str, auth: &str, token: &str| Provider {
+            issuer: issuer.into(),
+            authorization_endpoint: auth.into(),
+            token_endpoint: token.into(),
+            userinfo_endpoint: String::new(),
+            jwks_uri: String::new(),
+            iss_parameter: false,
+            auth_method: String::new(),
+            scope: String::new(),
+        };
+        for (p, name) in [
+            (
+                at(
+                    "https://ak.example/application/o/hw/",
+                    "https://ak.example/application/o/authorize/",
+                    "https://ak.example/application/o/token/",
+                ),
+                "Authentik",
+            ),
+            (
+                at(
+                    "https://kc.example/realms/home",
+                    "https://kc.example/realms/home/protocol/openid-connect/auth",
+                    "https://kc.example/realms/home/protocol/openid-connect/token",
+                ),
+                "Keycloak",
+            ),
+            (
+                at(
+                    "https://auth.example",
+                    "https://auth.example/api/oidc/authorization",
+                    "https://auth.example/api/oidc/token",
+                ),
+                "Authelia",
+            ),
+            (
+                at(
+                    "https://id.example",
+                    "https://id.example/authorize",
+                    "https://id.example/api/oidc/token",
+                ),
+                "Pocket ID",
+            ),
+            (
+                at(
+                    "https://z.example",
+                    "https://z.example/oauth/v2/authorize",
+                    "https://z.example/oauth/v2/token",
+                ),
+                "Zitadel",
+            ),
+            (
+                at(
+                    "https://idm.example/oauth2/openid/hoerwerk",
+                    "https://idm.example/ui/oauth2",
+                    "https://idm.example/oauth2/token",
+                ),
+                "Kanidm",
+            ),
+            (
+                at(
+                    "https://accounts.example",
+                    "https://accounts.example/o/oauth2/v2/auth",
+                    "https://oauth2.example/token",
+                ),
+                "",
+            ),
+        ] {
+            assert_eq!(product(&p), name, "{}", p.authorization_endpoint);
+            assert_eq!(client_id_hint(&p), if name == "Kanidm" { "hoerwerk" } else { "" });
+        }
+    }
+
+    #[test]
     fn the_request_carries_pkce_state_and_nonce_and_the_secret_goes_basic() {
         let p = Provider {
             issuer: "https://a.example".into(),
@@ -594,6 +774,7 @@ mod tests {
             jwks_uri: "https://a.example/jwks".into(),
             iss_parameter: false,
             auth_method: "client_secret_basic".into(),
+            scope: SCOPES.join(" "),
         };
         let url = authorization_url(
             &p,

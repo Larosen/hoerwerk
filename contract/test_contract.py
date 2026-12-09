@@ -1723,6 +1723,43 @@ class SingleSignOn(unittest.TestCase):
         eva.call("DELETE", "/api/auth/sso/link")
         self.assertEqual(self.sign_in("s-eva")[0], "/login?sso_error=nouser")
 
+    def test_settings_name_the_field_look_the_issuer_up_and_keep_the_details_when_off(self):
+        """Saving says which field is missing or wrong (and never "saved" for an empty form), the issuer is looked up
+        while it is typed, switching off keeps the details for switching on again – deleting them is its own step."""
+        def refused(body, path="/api/sso", method="PUT"):
+            status, data = self.admin.call(method, path, body, expect=None)
+            self.assertEqual(status, 400, data)
+            return data.get("field")
+
+        self.assertEqual(refused({"name": "Authelia"}), "issuer")                         # nothing entered
+        self.assertEqual(refused({"issuer": self.idp.issuer, "name": "Authelia"}), "client_id")
+        self.assertEqual(refused({"issuer": self.idp.issuer + "/nothing", "client_id": "hoerwerk"}), "issuer")
+        self.assertEqual(refused({"issuer": "ftp://auth.example", "client_id": "hoerwerk"}), "issuer")
+        self.assertFalse(self.admin.get("/api/sso")["configured"])
+        # looked up while typing – the document's own address pasted is tidied; nothing is saved by it
+        found = self.admin.call("POST", "/api/sso/check", {"issuer": self.idp.issuer + "/.well-known/openid-configuration"})
+        self.assertEqual((found["issuer"], found["product"], found["client_id"]), (self.idp.issuer, "", ""))
+        self.assertEqual(refused({"issuer": self.idp.issuer + "/nothing"}, "/api/sso/check", "POST"), "issuer")
+        self.assertEqual(refused({"issuer": ""}, "/api/sso/check", "POST"), "issuer")
+        self.assertFalse(self.admin.get("/api/sso")["configured"])
+
+        # switched off: no button on the login page, the details (and the secret) stay …
+        self.configure()
+        off = self.admin.call("PUT", "/api/sso", {"off": True})
+        self.assertEqual((off["configured"], off["off"], off["issuer"], off["client_id"], off["name"], off["secret_set"]),
+                         (False, True, self.idp.issuer, "hoerwerk", "Authelia", True))
+        self.assertIsNone(json.loads(self.s.request("GET", "/api/auth/status")[2])["sso"])
+        self.assertEqual(self.s.request("GET", "/api/auth/sso/start")[1]["location"], "/login?sso_error=unreachable")
+        # … so one save switches it on again, with the stored secret
+        on = self.admin.call("PUT", "/api/sso", {"issuer": off["issuer"], "client_id": off["client_id"], "name": off["name"]})
+        self.assertEqual((on["configured"], on["off"], on["secret_set"]), (True, False, True))
+        self.admin.call("POST", "/api/users", {**FAMILY, "role": "user"})
+        self.assertEqual(self.sign_in("s-eva", link=Client(self.s, **FAMILY))[0], "/account?sso=linked")
+        self.assertNotIn("client_secret", self.idp.token_calls[-1])                       # sent as basic auth again
+        # deleted: nothing of the provider stays
+        gone = self.admin.call("PUT", "/api/sso", {"off": True, "forget": True})
+        self.assertEqual((gone["configured"], gone["issuer"], gone["client_id"], gone["secret_set"]), (False, "", "", False))
+
     def test_accounts_from_the_provider_with_groups(self):
         self.configure(create=True, admin_group="hoerwerk-admins", allowed_group="familie")
         # not in the allowed group: no account

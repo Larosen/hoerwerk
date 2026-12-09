@@ -27,7 +27,22 @@ async function fillSettings(): Promise<boolean> {
     const v = state.settings[k];
     if (input instanceof HTMLInputElement && input.type === "checkbox") input.checked = !!v; else input.value = String(v);
   }
+  // empty means the public address from "Allgemein": it shows where it would be used
+  const appUrl = $<HTMLFormElement>("#settingsForm").elements.namedItem("ntfy_app_url");
+  if (appUrl instanceof HTMLInputElement) appUrl.placeholder = String(state.settings.public_url || "") || "https://hoerwerk.example.de";
+  syncDependentSettings();
   return true;
+}
+
+/** A setting that only counts while another one is off (data-unless="<its name>") rests while that one is on. */
+function syncDependentSettings(): void {
+  const form = $<HTMLFormElement>("#settingsForm");
+  for (const dep of form.querySelectorAll<HTMLElement>("[data-unless]")) {
+    const switch_ = form.elements.namedItem(dep.dataset.unless || "");
+    const resting = switch_ instanceof HTMLInputElement && switch_.checked;
+    dep.classList.toggle("resting", resting);
+    for (const f of dep.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea")) f.readOnly = resting;
+  }
 }
 
 async function saveSettings(): Promise<void> {
@@ -47,6 +62,7 @@ async function saveSettings(): Promise<void> {
 
 function init(): void {
   $("#settingsForm").addEventListener("submit", (e) => { e.preventDefault(); saveSettings(); });
+  $("#settingsForm").addEventListener("change", syncDependentSettings);
   if (IS_ADMIN) loadSettings().catch((e) => toast(errMsg(e), true));
 }
 

@@ -34,7 +34,7 @@ function renderSettingsHub(): void {
   $("#settingsHub").replaceChildren(...links.map((a) => {
     const small = a.querySelector("small")?.textContent || "";
     const name = (a.firstChild?.textContent || "").trim();
-    return el("a", { class: "hub-tile", href: a.getAttribute("href") || "", "data-section": a.dataset.section || "" },
+    return el("a", { class: "hub-tile", href: a.getAttribute("href") || "", "data-section": a.dataset.section || "", hidden: a.hidden },
       el("b", {}, name), el("span", { class: a.dataset.section === "health" ? "muted small hub-status" : "muted small" }, small));
   }));
 }
@@ -73,6 +73,7 @@ function showSettingsPage(section: string, entering: boolean): void {
   }
   // the two forms: show only the fieldsets of this area
   for (const form of [$<HTMLFormElement>("#settingsForm"), $<HTMLFormElement>("#sourcesForm")]) {
+    form.dataset.section = section;
     let any = false;
     for (const fs of form.querySelectorAll<HTMLElement>("fieldset[data-section]")) {
       fs.hidden = fs.dataset.section !== section;
@@ -88,7 +89,8 @@ function showSettingsPage(section: string, entering: boolean): void {
     whileLoading($<HTMLFormElement>("#sourcesForm"), () => loadSources().then((ok) => { if (ok) fillSources(); return ok; }));
   }
   if (section === "library") showLibrarySettings();
-  if (section === "users") { loadUsers(); loadListenMap(); loadSsoAdmin(); }
+  if (section === "users") { loadUsers(); loadListenMap(); }
+  if (section === "security") loadSecurity();
   if (section === "logs") showLogs();
   if (section === "transfers") pollDownloads(true);
   if (section === "health") runHealth();

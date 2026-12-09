@@ -454,7 +454,30 @@ document.addEventListener("submit", (e) => {
 
 class ApiError extends Error {
   status: number;
-  constructor(message: string, status: number) { super(message); this.status = status; }
+  /** the form field the answer is about (`{"error": …, "field": "client_id"}`), else "" */
+  field: string;
+  constructor(message: string, status: number, field = "") { super(message); this.status = status; this.field = field; }
+}
+
+type FormField = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
+
+/** A field that needs another look: marked, the reason right under it (under its row when it has a button next to
+ *  it), and – unless the person is busy elsewhere – the cursor in it. Typing in it takes the mark away. */
+function fieldProblem(input: FormField, message: string, focus = true): void {
+  clearFieldProblem(input);
+  const id = `${input.id || input.name || "field"}-problem`;
+  input.setAttribute("aria-invalid", "true");
+  input.setAttribute("aria-describedby", id);
+  (input.closest(".input-row") || input).insertAdjacentElement("afterend", el("span", { class: "field-err", id, role: "alert" }, message));
+  input.addEventListener("input", () => clearFieldProblem(input), { once: true });
+  if (focus) { input.focus(); input.scrollIntoView({ block: "center", behavior: "smooth" }); }
+}
+
+function clearFieldProblem(input: FormField): void {
+  if (input.getAttribute("aria-invalid") !== "true") return;
+  input.removeAttribute("aria-invalid");
+  input.removeAttribute("aria-describedby");
+  document.getElementById(`${input.id || input.name || "field"}-problem`)?.remove();
 }
 
 /** A request replaced by a newer one with the same key (a search while typing): not an error, nothing to show.
@@ -502,7 +525,7 @@ async function request<T>(method: string, url: string, body: unknown, opts: ApiO
         : t("Keine Verbindung zu Hörwerk – Netzwerk prüfen und noch einmal versuchen"), 0);
     }
     if (!current()) throw new SupersededError();          // a newer search answered meanwhile or is running
-    let data = {} as T & { error?: string; login?: boolean };
+    let data = {} as T & { error?: string; field?: string; login?: boolean };
     let parsed = !text;
     try { if (text) { data = JSON.parse(text) as typeof data; parsed = true; } } catch { /* not JSON: a proxy or the limit page */ }
     if (res.status === 401 && data.login && location.pathname !== "/login") location.replace("/login");
@@ -510,7 +533,7 @@ async function request<T>(method: string, url: string, body: unknown, opts: ApiO
       const fallback = res.status === 503 ? t("Hörwerk ist gerade ausgelastet – gleich noch einmal versuchen")
         : res.status === 502 || res.status === 504 ? t("Hörwerk ist gerade nicht erreichbar")
         : res.status === 421 ? cleanMessage(text) : `HTTP ${res.status}`;
-      throw new ApiError(cleanMessage(data.error || "") || fallback, res.status);
+      throw new ApiError(cleanMessage(data.error || "") || fallback, res.status, typeof data.field === "string" ? data.field : "");
     }
     // a 200 whose body is cut off or no JSON is no success
     if (!parsed) throw new ApiError(t("Die Antwort von Hörwerk war unvollständig – bitte noch einmal versuchen"), res.status);
