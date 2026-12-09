@@ -1473,7 +1473,9 @@ class Processing(ContractTest):
             job = self.job("Anna Autorin - Wiedergelesen")
             self.assertEqual(job["status"], "done", job)
             rel = os.path.relpath(os.path.dirname(job["dest"]), self.server.library)
-            refreshes = lambda: sum(c[1] == "/library/sections/7/refresh" for c in fake.calls)
+
+            def refreshes():
+                return sum(c[1] == "/library/sections/7/refresh" for c in fake.calls)
             self.admin.wait(refreshes, 75, what="scan after filing")
             later, now = time.time() + 7200, time.time()
             fake.plex_albums[:] = [
