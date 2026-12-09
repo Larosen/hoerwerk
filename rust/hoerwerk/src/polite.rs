@@ -108,7 +108,8 @@ pub fn current() -> Class {
     }
     let th = std::thread::current();
     let name = th.name().unwrap_or("");
-    if name.starts_with("tokio-runtime") {
+    // tokio names its threads "tokio-rt-worker" (older versions: "tokio-runtime-worker"), blocking ones included
+    if name.starts_with("tokio-") {
         Class::Interactive
     } else if crate::engine::QUEUES.iter().any(|q| {
         name.strip_prefix(q)
@@ -313,5 +314,21 @@ mod tests {
         assert_eq!(name("library-ratings"), Class::Background);
         assert_eq!(name("discover-warm"), Class::Background);
         assert_eq!(as_class(Class::Interactive, current), Class::Interactive);
+    }
+
+    #[test]
+    fn the_web_servers_threads_wait_for_an_answer() {
+        // the runtime as main() builds it: its workers and its blocking threads (spawn_blocking) serve the pages
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (worker, blocking) = rt.block_on(async {
+            let worker = tokio::spawn(async { current() }).await.unwrap();
+            let blocking = tokio::task::spawn_blocking(current).await.unwrap();
+            (worker, blocking)
+        });
+        assert_eq!(worker, Class::Interactive);
+        assert_eq!(blocking, Class::Interactive);
     }
 }
