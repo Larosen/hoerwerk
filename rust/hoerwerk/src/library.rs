@@ -83,6 +83,9 @@ pub struct LibraryIndex {
     notify: OnceLock<Box<dyn Fn() + Send + Sync>>,
     /// Hörwerk itself took a book folder out of the library (replaced, deleted, taken back): told with its path
     gone: OnceLock<GoneHook>,
+    /// Hörwerk rewrote a book that was there before (tags, chapters, cover, filed anew): told with its path and the
+    /// time it was first seen – a media server can be told that it is not a new book
+    rewritten: OnceLock<RewrittenHook>,
     /// when a book was first seen in the library (path -> time): the order of "Neueste" – rewriting its tags or
     /// chapters does not make it new again
     added: Mutex<HashMap<String, f64>>,
@@ -93,6 +96,9 @@ pub struct LibraryIndex {
 
 /// Told the folder of a book Hörwerk took out of the library.
 pub type GoneHook = Box<dyn Fn(&str) + Send + Sync>;
+
+/// Told the folder of a book Hörwerk rewrote and when the book was first seen.
+pub type RewrittenHook = Box<dyn Fn(&str, f64) + Send + Sync>;
 
 /// The parts of an entry the lookups compare.
 struct Key {
@@ -165,6 +171,7 @@ impl LibraryIndex {
             state: Mutex::new(State::default()),
             notify: OnceLock::new(),
             gone: OnceLock::new(),
+            rewritten: OnceLock::new(),
             added: Mutex::new(HashMap::new()),
         };
         idx.load();
@@ -221,6 +228,36 @@ impl LibraryIndex {
             let _ = self.store(&[e], &[], None);
         }
         self.changed();
+        self.touched(rel);
+    }
+
+    /// When the book in this folder was first seen (None: not known).
+    pub fn added_of(&self, rel: &str) -> Option<f64> {
+        self.added.lock().unwrap_or_else(|p| p.into_inner()).get(rel).copied()
+    }
+
+    /// A book filed anew (a better match, other data, another folder) is still the book it was: it keeps the time
+    /// it was first seen, and the media servers are told so.
+    pub fn keep_added(&self, rel: &str, first_seen: f64) {
+        {
+            let mut a = self.added.lock().unwrap_or_else(|p| p.into_inner());
+            let t = a.get(rel).map_or(first_seen, |t| t.min(first_seen));
+            a.insert(rel.to_string(), t);
+            let _ = self.db.put(ADDED_KEY, &json!(*a));
+        }
+        self.changed();
+        self.touched(rel);
+    }
+
+    fn touched(&self, rel: &str) {
+        if let (Some(f), Some(t)) = (self.rewritten.get(), self.added_of(rel)) {
+            f(rel, t);
+        }
+    }
+
+    /// Called whenever Hörwerk rewrote a book that was in the library before (see `RewrittenHook`).
+    pub fn on_rewritten(&self, f: RewrittenHook) {
+        let _ = self.rewritten.set(f);
     }
 
     pub fn on_change(&self, f: Box<dyn Fn() + Send + Sync>) {
@@ -1266,6 +1303,23 @@ mod tests {
         // and it is remembered across a restart
         let again = LibraryIndex::new(Path::new(""), db);
         assert_eq!(again.added.lock().unwrap()["Alt"], 1000.0);
+    }
+
+    #[test]
+    fn a_book_filed_anew_keeps_the_time_it_was_first_seen() {
+        let idx = LibraryIndex::new(Path::new(""), Db::memory());
+        idx.note_added(&[("Alt/Titel".to_string(), json!({"path": "Alt/Titel", "mtime": 1000.0}))].into());
+        let told = std::sync::Arc::new(Mutex::new(Vec::new()));
+        let t2 = told.clone();
+        idx.on_rewritten(Box::new(move |rel, t| t2.lock().unwrap().push((rel.to_string(), t))));
+        // filed anew under another folder: the old time goes along, and the media servers are told
+        let first = idx.added_of("Alt/Titel").unwrap();
+        idx.keep_added("Neu/Titel", first);
+        assert_eq!(idx.added_of("Neu/Titel"), Some(1000.0));
+        assert_eq!(*told.lock().unwrap(), [("Neu/Titel".to_string(), 1000.0)]);
+        // never later than it was
+        idx.keep_added("Neu/Titel", 5000.0);
+        assert_eq!(idx.added_of("Neu/Titel"), Some(1000.0));
     }
 
     #[test]

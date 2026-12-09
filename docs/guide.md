@@ -185,14 +185,20 @@ eight and at most every three months (at once when its files change).
 * Optional, under **Search → Set up**: address and API token of Audiobookshelf. After new books are filed, the
   library is rescanned there – useful on network shares where its folder watcher misses changes. When Hörwerk itself
   takes a book out of the library (a library book converted to M4B or replaced by a better copy, a book deleted or
-  taken back for correction), its Audiobookshelf entry is removed with that scan instead of staying behind as
-  "missing" – only the entry, never files; a folder that is back by then keeps its entry. Folders deleted by hand are
-  left alone (Audiobookshelf's own *Remove items with issues* clears those). The API token needs the right to delete.
+  taken back for correction), its Audiobookshelf entry is removed once Audiobookshelf itself lists it as missing,
+  instead of staying behind – only the entry, never files; a folder that is back by then keeps its entry. A folder
+  that was only renamed (other data, a better match) is followed by Audiobookshelf: the entry stays the same book and
+  keeps its place under *Recently added*. Folders deleted by hand are left alone (Audiobookshelf's own *Remove items
+  with issues* clears those). The API token needs the right to delete.
 
 ### Plex
 
 Optional, under **Search → Set up**: Plex address (e.g. `http://192.168.1.10:32400`), token and the audiobook library
 (chosen automatically when testing if it is clear which one). After filing or converting, Plex rescans that library.
+
+**Reworked books stay where they were:** a book whose chapters, tags or cover Hörwerk rewrote, or that it filed anew,
+is not new. When Plex dates it as just added after the scan, Hörwerk puts back the date the book first came into the
+library (album and track, in music libraries). Only books that are really new show up under *Recently added*.
 
 **Converted books showing up twice** (M4B and the old MP3s): Plex keeps entries of removed files as “unavailable”
 until its trash is emptied. Tick **Then empty the library's trash** – after the scan Hörwerk empties the trash

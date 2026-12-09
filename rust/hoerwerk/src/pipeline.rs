@@ -4036,6 +4036,10 @@ impl Pipeline {
             &sval(&s_, "ab_file_template", ""),
             Some(&title),
         );
+        // a book of the library filed anew stays the book it was: it keeps the time it was first seen
+        let first_seen = (origin == "library")
+            .then(|| app.library.added_of(&rel_to(&source, &root)))
+            .flatten();
         if origin == "library" {
             // the new M4B replaces the old files of this very book: they step aside first …
             match self.park(
@@ -4130,6 +4134,9 @@ impl Pipeline {
             )?;
         }
         app.library.add(&dest, &book);
+        if let (Some(t), Some(folder)) = (first_seen, dest.parent()) {
+            app.library.keep_added(&rel_to(&folder.display().to_string(), &root), t);
+        }
         if let Some(folder) = dest.parent() {
             // the new book is looked at for the tidy-up lists at once
             app.health.recheck(app, &rel_to(&folder.display().to_string(), &root));
