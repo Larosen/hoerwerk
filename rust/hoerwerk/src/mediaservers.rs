@@ -2,8 +2,8 @@
 //! row), connection test, and what each account heard. Tokens stay on the server, never follow a changed address
 //! and never follow a redirect.
 
-use std::collections::{BTreeSet, HashMap};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -141,10 +141,16 @@ pub struct Abs {
     debounce: Debounce,
     pub last: Arc<Mutex<Option<String>>>,
     items: Mutex<Option<ItemCache>>,
-    /// book folders (relative to the library) Hörwerk took out since the last scan: their Audiobookshelf entries
-    /// go too, instead of staying behind as "missing"
-    gone: Mutex<std::collections::BTreeSet<String>>,
+    /// book folders (relative to the library) Hörwerk took out, with when: their Audiobookshelf entries go too,
+    /// instead of staying behind as "missing" – once Audiobookshelf itself finds them missing
+    gone: Mutex<BTreeMap<String, f64>>,
+    /// a later look at the entries still waiting is planned
+    rechecking: AtomicBool,
 }
+
+/// How long an entry of a folder Hörwerk took out may wait for Audiobookshelf to call it missing (a big library's
+/// scan takes minutes); after that it is left alone.
+const GONE_PATIENCE: f64 = 3600.0;
 
 impl Abs {
     pub fn new(db: Db) -> Self {
@@ -153,7 +159,8 @@ impl Abs {
             debounce: Debounce::new(),
             last: Arc::new(Mutex::new(None)),
             items: Mutex::new(None),
-            gone: Mutex::new(std::collections::BTreeSet::new()),
+            gone: Mutex::new(BTreeMap::new()),
+            rechecking: AtomicBool::new(false),
         }
     }
 
@@ -164,17 +171,36 @@ impl Abs {
             self.gone
                 .lock()
                 .unwrap_or_else(|p| p.into_inner())
-                .insert(rel.to_string());
+                .entry(rel.to_string())
+                .or_insert_with(now);
+        }
+    }
+
+    /// Entries of folders Hörwerk took out are still waiting for Audiobookshelf to call them missing.
+    pub fn waiting(&self) -> bool {
+        !self.gone.lock().unwrap_or_else(|p| p.into_inner()).is_empty()
+    }
+
+    fn requeue(&self, waiting: impl IntoIterator<Item = (String, f64)>) {
+        let t = now();
+        let mut gone = self.gone.lock().unwrap_or_else(|p| p.into_inner());
+        for (rel, since) in waiting {
+            if t - since < GONE_PATIENCE {
+                let e = gone.entry(rel).or_insert(since);
+                *e = e.min(since);
+            }
         }
     }
 
     /// The entries of the folders Hörwerk took out are removed from Audiobookshelf (only the entry – no file is
     /// touched: `hard` is not set). A folder that is back on disk (the new copy was filed under the same name,
-    /// or filing failed and the old one was put back) keeps its entry. Returns how many were removed. Blocking.
+    /// or filing failed and the old one was put back) keeps its entry. So does one Audiobookshelf does not call
+    /// missing: a renamed folder it has not looked at yet is still that book – it follows the folder and keeps its
+    /// place under "recently added"; it is looked at again later. Returns how many were removed. Blocking.
     pub fn drop_gone(&self, root: &std::path::Path) -> Res<usize> {
-        let gone: Vec<String> = std::mem::take(&mut *self.gone.lock().unwrap_or_else(|p| p.into_inner()))
+        let gone: BTreeMap<String, f64> = std::mem::take(&mut *self.gone.lock().unwrap_or_else(|p| p.into_inner()))
             .into_iter()
-            .filter(|rel| !root.as_os_str().is_empty() && !root.join(rel).exists())
+            .filter(|(rel, _)| !root.as_os_str().is_empty() && !root.join(rel).exists())
             .collect();
         if gone.is_empty() || !self.configured() {
             return Ok(0);
@@ -182,27 +208,42 @@ impl Abs {
         let c = self.load();
         let lib = text_of(&c["library"]);
         let mut doomed: Vec<(String, String)> = Vec::new();
+        let mut waiting: BTreeMap<String, f64> = BTreeMap::new();
         for page in 0..200 {
-            let data = self.api(&format!(
+            let data = match self.api(&format!(
                 "/api/libraries/{}/items?minified=1&limit=500&page={page}",
                 quote(&lib)
-            ))?;
+            )) {
+                Ok(d) => d,
+                Err(e) => {
+                    self.requeue(gone);
+                    return Err(e);
+                }
+            };
             let results = data["results"].as_array().cloned().unwrap_or_default();
             for item in &results {
                 let (id, path) = (text_of(&item["id"]), text_of(&item["path"]).replace('\\', "/"));
                 let rel = text_of(&item["relPath"]).replace('\\', "/");
-                if !id.is_empty()
-                    && gone
-                        .iter()
-                        .any(|g| rel.trim_matches('/') == g || path.ends_with(&format!("/{g}")))
-                {
+                let Some((g, since)) = gone
+                    .iter()
+                    .find(|(g, _)| rel.trim_matches('/') == g.as_str() || path.ends_with(&format!("/{g}")))
+                else {
+                    continue;
+                };
+                if id.is_empty() {
+                    continue;
+                }
+                if item["isMissing"] == true {
                     doomed.push((id, if rel.is_empty() { path } else { rel }));
+                } else {
+                    waiting.insert(g.clone(), *since);
                 }
             }
             if results.len() < 500 {
                 break;
             }
         }
+        self.requeue(waiting);
         let mut n = 0;
         for (id, rel) in &doomed {
             let url = format!("{}/api/items/{}", base(&text_of(&c["url"])), quote(id));
@@ -592,7 +633,13 @@ pub struct Plex {
     db: Db,
     debounce: Debounce,
     pub last: Arc<Mutex<Option<String>>>,
+    /// books Hörwerk rewrote (folder relative to the library -> when first seen, when rewritten): Plex may take a
+    /// changed file for a new one and put the book under "recently added" – it gets its date back after the scan
+    kept: Mutex<BTreeMap<String, (f64, f64)>>,
 }
+
+/// Plex's date of a rewritten book is put back when it is this much later than the time Hörwerk first saw it.
+const ADDED_SLACK: f64 = 3600.0;
 
 impl Plex {
     pub fn new(db: Db) -> Self {
@@ -600,7 +647,102 @@ impl Plex {
             db,
             debounce: Debounce::new(),
             last: Arc::new(Mutex::new(None)),
+            kept: Mutex::new(BTreeMap::new()),
         }
+    }
+
+    /// Hörwerk rewrote this book (tags, chapters, cover, filed anew): it is not new.
+    pub fn keep_added(&self, rel: &str, first_seen: f64) {
+        let rel = rel.trim_matches('/');
+        if self.configured() && !rel.is_empty() && rel != "." && first_seen > 0.0 {
+            self.kept
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(rel.to_string(), (first_seen, now()));
+        }
+    }
+
+    /// After a scan: the books Hörwerk rewrote that Plex now dates as just added get back the date Hörwerk first
+    /// saw them (album and tracks; music libraries only, where Plex keeps audiobooks). Returns how many. Blocking.
+    pub fn restore_added(&self) -> Res<usize> {
+        let kept = self.kept.lock().unwrap_or_else(|p| p.into_inner()).clone();
+        if kept.is_empty() || !self.configured() {
+            return Ok(0);
+        }
+        let c = self.load();
+        let (b, key, token) = (
+            base(&text_of(&c["url"])),
+            quote(&text_of(&c["section"])),
+            text_of(&c["token"]),
+        );
+        let section = |secs: Vec<Value>| secs.into_iter().find(|x| x["key"] == c["section"]);
+        if section(self.sections()?).is_none_or(|s| s["type"] != "artist") {
+            self.kept.lock().unwrap_or_else(|p| p.into_inner()).clear();
+            return Ok(0);
+        }
+        // the dates are only there once Plex has read the files
+        std::thread::sleep(Duration::from_secs(2));
+        let end = now() + 900.0;
+        while now() < end && section(self.sections()?).is_some_and(|s| s["refreshing"] == true) {
+            std::thread::sleep(Duration::from_secs(5));
+        }
+        let since = kept.values().map(|(_, at)| *at).fold(f64::MAX, f64::min) - 300.0;
+        let albums = self.get(&format!(
+            "/library/sections/{key}/all?type=9&sort=addedAt:desc&X-Plex-Container-Start=0&X-Plex-Container-Size=200"
+        ))?;
+        let edit = |kind: u8, id: &str, when: f64| {
+            plex_call(
+                "PUT",
+                &format!(
+                    "{b}/library/sections/{key}/all?type={kind}&id={}&addedAt.value={}&addedAt.locked=1",
+                    quote(id),
+                    when as i64
+                ),
+                &token,
+            )
+        };
+        let (mut done, mut n) = (BTreeSet::new(), 0);
+        for album in albums["MediaContainer"]["Metadata"].as_array().into_iter().flatten() {
+            let added = album["addedAt"].as_f64().unwrap_or(0.0);
+            if added < since {
+                break; // sorted newest first: the rest was there before
+            }
+            let id = text_of(&album["ratingKey"]);
+            let tracks = self.get(&format!("/library/metadata/{}/children", quote(&id)))?;
+            let tracks = tracks["MediaContainer"]["Metadata"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default();
+            let Some(rel) = tracks.iter().flat_map(part_files).find_map(|f| kept_folder(&kept, &f)) else {
+                continue;
+            };
+            let first = kept[&rel].0;
+            done.insert(rel);
+            if added > first + ADDED_SLACK {
+                edit(9, &id, first)?;
+                n += 1;
+            }
+            for track in &tracks {
+                if track["addedAt"].as_f64().unwrap_or(0.0) > first + ADDED_SLACK {
+                    edit(10, &text_of(&track["ratingKey"]), first)?;
+                }
+            }
+        }
+        let checked = now();
+        self.kept
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .retain(|rel, (_, at)| !done.contains(rel) && checked - *at < 86_400.0);
+        if n > 0 {
+            text::info(
+                "Plex",
+                &t(
+                    "„Hinzugefügt am“ von {n} überarbeiteten Hörbüchern zurückgesetzt",
+                    &[("n", &n.to_string())],
+                ),
+            );
+        }
+        Ok(n)
     }
 
     fn load(&self) -> Map<String, Value> {
@@ -875,6 +1017,28 @@ impl Plex {
     }
 }
 
+/// The files of a Plex track (its media parts), with forward slashes.
+fn part_files(track: &Value) -> Vec<String> {
+    track["Media"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .flat_map(|m| m["Part"].as_array().into_iter().flatten())
+        .map(|p| text_of(&p["file"]).replace('\\', "/"))
+        .filter(|f| !f.is_empty())
+        .collect()
+}
+
+/// The rewritten book folder (relative to Hörwerk's library) a file Plex sees lies in – Plex may see the library
+/// under another path, so the folder only has to end the file's directory.
+fn kept_folder<V>(kept: &BTreeMap<String, V>, file: &str) -> Option<String> {
+    let dir = file.rsplit_once('/').map_or("", |(d, _)| d);
+    kept.keys()
+        .filter(|rel| dir == rel.as_str() || dir.ends_with(&format!("/{rel}")))
+        .max_by_key(|rel| rel.len())
+        .cloned()
+}
+
 /// Quiet time before the media servers are asked to scan (30 s; MEDIA_SCAN_DELAY_SECONDS is for the contract tests).
 fn scan_delay() -> Duration {
     let secs = std::env::var("MEDIA_SCAN_DELAY_SECONDS")
@@ -1035,6 +1199,7 @@ pub fn request_scans(app: &Arc<crate::app::App>) {
             if let Err(e) = a.abs.drop_gone(&a.library.root) {
                 text::warn("Audiobookshelf", &e.message);
             }
+            recheck_gone(&a);
             // and what was left behind before (a restart before the scan, a failed call): replaced books' entries
             if let Err(e) = a.abs.drop_replaced(&a.library.root, &a.library.entries()) {
                 text::warn("Audiobookshelf", &e.message);
@@ -1047,9 +1212,32 @@ pub fn request_scans(app: &Arc<crate::app::App>) {
             if let Some(e) = a.plex.scan_now() {
                 a.notifier
                     .send("plex_error", &t("Plex: Einlesen fehlgeschlagen", &[]), &e, None);
+                return;
+            }
+            // a book Hörwerk only rewrote stays where it was under "recently added"
+            if let Err(e) = a.plex.restore_added() {
+                text::warn("Plex", &e.message);
             }
         });
     }
+}
+
+/// Entries still waiting for Audiobookshelf to call them missing (its scan was not done yet) are looked at again
+/// every few minutes, at most for `GONE_PATIENCE`.
+fn recheck_gone(app: &Arc<crate::app::App>) {
+    if !app.abs.waiting() || app.abs.rechecking.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let a = app.clone();
+    std::thread::spawn(move || {
+        while a.abs.waiting() {
+            std::thread::sleep(scan_delay() * 4);
+            if let Err(e) = a.abs.drop_gone(&a.library.root) {
+                text::warn("Audiobookshelf", &e.message);
+            }
+        }
+        a.abs.rechecking.store(false, Ordering::SeqCst);
+    });
 }
 
 #[cfg(test)]
@@ -1059,6 +1247,24 @@ mod tests {
     fn item(id: &str, rel: &str, missing: bool, title: &str, author: &str, asin: &str) -> Value {
         json!({"id": id, "relPath": rel, "isMissing": missing,
                "media": {"metadata": {"title": title, "authorName": author, "asin": asin}}})
+    }
+
+    #[test]
+    fn plex_files_are_found_in_the_rewritten_folders() {
+        let kept: BTreeMap<String, ()> = [("Anna Autorin/Titel".to_string(), ()), ("Titel".to_string(), ())].into();
+        // Plex sees the library under its own path; the longest folder that fits wins
+        assert_eq!(
+            kept_folder(&kept, "/audiobooks/Anna Autorin/Titel/Titel.m4b").as_deref(),
+            Some("Anna Autorin/Titel")
+        );
+        assert_eq!(
+            kept_folder(&kept, "/audiobooks/Titel/Titel.m4b").as_deref(),
+            Some("Titel")
+        );
+        assert_eq!(kept_folder(&kept, "/audiobooks/Bert/Anderer Titel/x.m4b"), None);
+        assert_eq!(kept_folder(&kept, "/audiobooks/Anna Autorin/Titel Teil 2/x.m4b"), None);
+        let track = json!({"Media": [{"Part": [{"file": "D:\\Hörbücher\\A\\B\\b.m4b"}, {"file": ""}]}]});
+        assert_eq!(part_files(&track), ["D:/Hörbücher/A/B/b.m4b"]);
     }
 
     #[test]

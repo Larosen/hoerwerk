@@ -314,6 +314,13 @@ impl App {
                 crate::mediaservers::request_scans(&a);
             }
         }));
+        // a book Hörwerk only rewrote is not new: Plex is told after its next scan
+        let weak = Arc::downgrade(app);
+        app.library.on_rewritten(Box::new(move |rel, first_seen| {
+            if let Some(a) = weak.upgrade() {
+                a.plex.keep_added(rel, first_seen);
+            }
+        }));
         let weak = Arc::downgrade(app);
         app.engine.on_change(Box::new(move || {
             if let Some(a) = weak.upgrade() {

@@ -1428,10 +1428,20 @@ class Processing(ContractTest):
             # the book is deleted from the library: its Audiobookshelf entry goes too (only the entry, not "hard"),
             # instead of staying behind as "missing" – and no other entry is touched
             rel = os.path.relpath(os.path.dirname(self.job("Anna Autorin - Gescannt")["dest"]), self.server.library)
-            fake.extra_items.append({"id": "li-gescannt", "relPath": rel, "path": "/audiobooks/" + rel,
-                                     "media": {"duration": 60, "metadata": {"title": "Gescannt", "authorName": "Anna Autorin"}}})
+            entry = {"id": "li-gescannt", "relPath": rel, "path": "/audiobooks/" + rel, "isMissing": False,
+                     "media": {"duration": 60, "metadata": {"title": "Gescannt", "authorName": "Anna Autorin"}}}
+            fake.extra_items.append(entry)
+            scans = sum(c[1] == "/api/libraries/lib-books/scan" for c in fake.calls)
             res = self.admin.call("POST", "/api/library/delete", {"paths": [rel]})
             self.assertEqual(res["deleted"], 1, res)
+            # Audiobookshelf has not called it missing yet (its scan is still running, or it followed a renamed
+            # folder): the entry stays – removing it would make the book a new one under "recently added"
+            self.admin.wait(lambda: sum(c[1] == "/api/libraries/lib-books/scan" for c in fake.calls) > scans, 75,
+                            what="scan after deleting")
+            time.sleep(2)
+            self.assertFalse([c for c in fake.calls if c[0] == "DELETE"])
+            # once it does, the entry goes (looked at again a little later)
+            entry["isMissing"] = True
             self.admin.wait(lambda: any(c[:2] == ("DELETE", "/api/items/li-gescannt") for c in fake.calls) or None, 75,
                             what="Audiobookshelf entry removed")
             gone = [c for c in fake.calls if c[0] == "DELETE"]
@@ -1441,6 +1451,58 @@ class Processing(ContractTest):
             self.assertFalse(moved["abs"]["token_set"])
         finally:
             self.admin.call("PUT", "/api/sources", {"abs": {"url": ""}, "plex": {"url": ""}})
+            fake.close()
+
+    def test_a_rewritten_book_keeps_its_date_in_plex(self):
+        """Plex dates a book whose file Hörwerk rewrote (here: a new cover) as just added: after the scan the book
+        and its track get back the time Hörwerk first saw it. A book that really is new keeps Plex's date."""
+        import struct
+        import zlib
+
+        def png(w=8, h=8):
+            raw = b"".join(b"\x00" + b"\x40\x80\xc0" * w for _ in range(h))
+            def chunk(k, d):
+                return struct.pack(">I", len(d)) + k + d + struct.pack(">I", zlib.crc32(k + d) & 0xFFFFFFFF)
+            return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(raw)) + chunk(b"IEND", b"")
+
+        fake = FakeMediaServers()
+        try:
+            started = time.time()
+            self.admin.call("PUT", "/api/sources", {"plex": {"url": fake.url, "token": "plex-geheim-456", "section": "7"}})
+            self.book("Anna Autorin - Wiedergelesen", "Wiedergelesen")
+            job = self.job("Anna Autorin - Wiedergelesen")
+            self.assertEqual(job["status"], "done", job)
+            rel = os.path.relpath(os.path.dirname(job["dest"]), self.server.library)
+            refreshes = lambda: sum(c[1] == "/library/sections/7/refresh" for c in fake.calls)
+            self.admin.wait(refreshes, 75, what="scan after filing")
+            later, now = time.time() + 7200, time.time()
+            fake.plex_albums[:] = [
+                {"ratingKey": "a-wieder", "addedAt": int(later), "tracks": [
+                    {"ratingKey": "t-wieder", "addedAt": int(later), "file": f"/audiobooks/{rel}/{os.path.basename(job['dest'])}"}]},
+                {"ratingKey": "a-neu", "addedAt": int(later) + 60, "tracks": [
+                    {"ratingKey": "t-neu", "addedAt": int(later) + 60, "file": "/audiobooks/Bert Neu/Ganz neu/Ganz neu.m4b"}]},
+                {"ratingKey": "a-alt", "addedAt": int(now) - 30 * 86400, "tracks": [
+                    {"ratingKey": "t-alt", "addedAt": int(now) - 30 * 86400, "file": "/audiobooks/Alt/Alt/Alt.m4b"}]}]
+            before = refreshes()
+            status, _, body = self.server.request("PUT", f"/api/library/cover?path={quote(rel)}", raw=png(),
+                                                  headers={**OWN, "Content-Type": "application/octet-stream"},
+                                                  cookie=self.admin.cookie)
+            self.assertEqual(status, 200, body)
+            self.admin.wait(lambda: refreshes() > before, 75, what="scan after the new cover")
+
+            def edits():
+                return [urllib.parse.parse_qs(urllib.parse.urlparse(c[1]).query) for c in fake.calls
+                        if c[0] == "PUT" and c[1].startswith("/library/sections/7/all")]
+            self.admin.wait(lambda: len(edits()) >= 2, 30, what="dates put back")
+            time.sleep(1)
+            got = sorted((e["type"][0], e["id"][0]) for e in edits())
+            self.assertEqual(got, [("10", "t-wieder"), ("9", "a-wieder")])
+            for e in edits():
+                self.assertTrue(started - 5 <= int(e["addedAt.value"][0]) <= time.time(), e)
+                self.assertEqual(e["addedAt.locked"], ["1"])
+            self.assertTrue(all(c[3] == "plex-geheim-456" for c in fake.calls if c[0] == "PUT"))
+        finally:
+            self.admin.call("PUT", "/api/sources", {"plex": {"url": ""}})
             fake.close()
 
     def test_reconciliation_shows_books_audiobookshelf_does_not_know(self):

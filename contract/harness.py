@@ -282,6 +282,7 @@ class FakeMediaServers:
         import threading
         self.calls = []
         self.extra_items = []                  # further library items a test puts in (id, relPath, path)
+        self.plex_albums = []                  # Plex albums: {ratingKey, addedAt, tracks: [{ratingKey, addedAt, file}]}
         fake = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -316,6 +317,16 @@ class FakeMediaServers:
                 elif path == "/api/libraries":
                     out = {"libraries": [{"id": "lib-books", "name": "Hörbücher", "mediaType": "book"},
                                          {"id": "lib-pods", "name": "Podcasts", "mediaType": "podcast"}]}
+                elif path == "/library/sections/7/all" and self.command == "GET":
+                    albums = sorted(fake.plex_albums, key=lambda a: -a["addedAt"])
+                    out = {"MediaContainer": {"Metadata": [{"ratingKey": a["ratingKey"], "addedAt": a["addedAt"]}
+                                                           for a in albums]}}
+                elif path.startswith("/library/metadata/") and path.endswith("/children"):
+                    key = urllib.parse.unquote(path.split("/")[3])
+                    tracks = next((a["tracks"] for a in fake.plex_albums if a["ratingKey"] == key), [])
+                    out = {"MediaContainer": {"Metadata": [
+                        {"ratingKey": t["ratingKey"], "addedAt": t["addedAt"], "Media": [{"Part": [{"file": t["file"]}]}]}
+                        for t in tracks]}}
                 elif path == "/library/sections":
                     out = {"MediaContainer": {"Directory": [
                         {"key": "1", "title": "Filme", "type": "movie"},

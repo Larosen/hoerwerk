@@ -2083,5 +2083,6 @@
  "Ein Hörbuch suchen und auf Anfragen tippen. Die Anfrage steht dann als Wunsch in der Liste.": "Search for an audiobook and tap Request. The request then stands in the list as a wish.",
  "Das Hörbuch besorgen, wie du es kennst: von CD rippen, ohne Kopierschutz kaufen oder gemeinfrei bei LibriVox laden.": "Get the audiobook the way you know: rip it from CD, buy it without copy protection or load it from LibriVox in the public domain.",
  "Den Ordner in den Eingang legen oder hochladen. Hörwerk erkennt den Wunsch, legt das Hörbuch ab und sagt Bescheid.": "Put the folder into the inbox or upload it. Hörwerk recognises the wish, files the audiobook and lets the person know.",
- "Eigener SABnzbd? Unter Einstellungen → Indexer & SABnzbd lässt er sich einschalten.": "Your own SABnzbd? It can be switched on under Settings → Indexer & SABnzbd."
+ "Eigener SABnzbd? Unter Einstellungen → Indexer & SABnzbd lässt er sich einschalten.": "Your own SABnzbd? It can be switched on under Settings → Indexer & SABnzbd.",
+ "„Hinzugefügt am“ von {n} überarbeiteten Hörbüchern zurückgesetzt": "Reset “Added at” of {n} reworked audiobooks"
 }
