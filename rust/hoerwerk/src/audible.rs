@@ -270,7 +270,8 @@ pub fn http_get(
             delay *= 2.0;
         }
     }
-    err(t("Audible nicht erreichbar: {error}", &[("error", &last)]))
+    // the host that did not answer – this serves every catalog and feed, not only Audible
+    err(format!("{}: {last}", hostname(url)))
 }
 
 fn join_url(base: &str, loc: &str) -> String {

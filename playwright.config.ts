@@ -39,6 +39,11 @@ export default defineConfig({
       DUPLICATES: "ask", AUDIOBOOK_WATCH: "true", LIBRARY_RESCAN_HOURS: "6",
       // the admin account of the tests (older-style variables become the first admin)
       AUTH_USER: "admin", AUTH_PASS: "E2E-Admin-Kaffee-1",
+      // no way out: catalogs and feeds answer "connection refused" (as on a server without internet), the tests'
+      // own stand-in services on this machine stay reachable
+      HTTPS_PROXY: "http://127.0.0.1:9", HTTP_PROXY: "http://127.0.0.1:9", ALL_PROXY: "http://127.0.0.1:9",
+      https_proxy: "http://127.0.0.1:9", http_proxy: "http://127.0.0.1:9", all_proxy: "http://127.0.0.1:9",
+      NO_PROXY: "127.0.0.1,localhost,::1", no_proxy: "127.0.0.1,localhost,::1",
     },
   },
 });

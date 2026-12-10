@@ -36,6 +36,12 @@ What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`)
 - A book on two CDs whose tracks are all equally long (a rip split into parts of the same length) is no longer taken for the same CD twice: the second CD used to be left out of the M4B and was offered for removal in "Doppelt". A second folder now only counts as a copy when it holds the same files (a byte copy); a re-encoded copy is pointed out by the length warning of the job instead of being left out automatically.
 - Publishers' pages: a runtime of "1 Stunde 12 Minuten" is read as 72 minutes (the singular "Stunde" was not understood, so it counted as 12).
 - A chapter title with a carriage return or an invisible NUL character (from a file's tags or a shop) is no longer cut off in the M4B.
+- **When a list cannot be loaded, it says so:** *Audiobooks → Library* and *Not an M4B* no longer stay on "Loading …" for good – the list shows what went wrong and *Retry*. *Settings → Downloads* no longer claims "SABnzbd is not set up" when only the list could not be fetched.
+- **A bookmark of every page survives the sign-in:** */stats*, a person's statistics and *More* used to land on the start page after signing in.
+- **A failed save no longer leaves a setting looking changed:** *Old files afterwards* (in *Not an M4B*) now shows what is really stored again when saving fails – it used to keep the new choice.
+- **Network failures in words, in the chosen language:** "Connection refused (os error 111)" and the like now read "Connection refused", "Address not found (DNS)", "Connection lost", "Network or host unreachable" or "no answer (timeout)". A catalog or feed that cannot be reached is named by its address – Deutschlandfunk Kultur, Perlentaucher and BookBeat no longer report "Audible not reachable".
+- **English pages without German leftovers:** the sources in *Settings → Log* are named in the chosen language, and notes written while German was set (a job's or request's last step, log lines, the last notification error) are shown in English, with their names and paths kept.
+- **Clicking a label focuses its field:** the "?" of a help hint inside a label took the click (and the field's name for screen readers) in 14 settings fields, e.g. the folder template, Audiobookshelf library, invitation note and the sign-in provider's secret. The role and rights of each account in *Accounts* are named for screen readers too.
 
 ## 1.3.1 – 2026-12-07
 

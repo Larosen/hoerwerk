@@ -30,7 +30,8 @@ let ticket = "";
 /** Where to go after signing in: the page that was asked for – only own pages, never another site. */
 function nextPage(): string {
   const next = new URLSearchParams(location.search).get("next") || ssoNext || "";
-  return /^\/(books|search|discover|requests|account|settings(\/[a-z]+)?)$/.test(next) ? next : "/";
+  // a page of this app (the server sent the bookmark here and checks it again): never another site, never the API
+  return /^\/(?!api\/)[a-z]+(\/[a-z0-9]{1,20})?$/.test(next) ? next : "/";
 }
 
 let ssoNext = "";

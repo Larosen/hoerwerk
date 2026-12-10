@@ -41,6 +41,36 @@ against the source and against the finished Docker image.
 | Interface | `frontend/src/*.ts`, `static/index.html`, `static/style.css`, `static/i18n/en.json`; E2E tests in `e2e/` |
 | API contract | `contract/` (routes, schema, settings, golden files, tests) |
 
+## Before a change ships
+
+Every change is seen working in a real browser before it is called done – an error that a click would have shown
+must never reach a release.
+
+1. **Reproduce first.** Start the server with the test folders (`node e2e/setup.mjs`, then the command in
+   `playwright.config.ts`) and go through the changed flow by hand or with a short Playwright script: as admin and as
+   a family account, at 1280 px and at phone width (390 px), in German and in English, light and dark. Try the
+   unhappy paths too: empty and invalid input, a server error (`page.route(…)` answering 500), no network.
+2. **Red, then green.** Write the test that fails without the fix, watch it fail, then fix. A bug found by hand gets
+   a test in `e2e/` or `contract/` so it cannot come back.
+3. **Keep the guards complete.** They find whole classes of mistakes, but only where they look:
+   - `e2e/sweep.spec.ts` opens every page and view (`ADMIN_PAGES`, `FAMILY_PAGES`, `SETTINGS`, `VIEWS`): console
+     errors, failed requests, horizontal overflow, "undefined"/"NaN"/unfilled `{placeholders}`, German on English
+     pages, duplicate ids, unnamed fields and buttons, broken pictures; every bookmark survives the sign-in; every
+     save, action and instantly saved switch keeps the input, says what failed and claims no success when the server
+     refuses; no list loads forever or claims something it could not load. **A new page, settings section or filter
+     goes into these lists.**
+   - `contract/test_contract.py` → `Robustness` sends every route in `contract/routes.json` broken JSON, wrong
+     types, huge and odd values and odd ids, as admin and as a family account: never a 500, every refusal a JSON
+     `error` in words, the server stays up. **A new route goes into `routes.json`.**
+4. **Patterns that keep the guards green:** load lists with `loadList()` (placeholders, *Retry* on failure); a
+   control that saves at once puts back the stored value when saving fails and shows the error; every text the
+   server writes down goes through `t("…")` (so the page can show it in the other language later); outgoing
+   requests go through `http::Call`, whose errors are already in words.
+5. **Run the checks CI runs:** `cargo fmt --check`, `cargo clippy --release --all-targets --locked -- -D warnings`,
+   `cargo test`, the contract tests, `python3 tests/test_i18n.py`, `npm run check`, `npm run build`,
+   `npx playwright test`. The click-through tests run without internet (a dead proxy in `playwright.config.ts`),
+   so they never depend on a catalog answering.
+
 ## README screenshots
 
 `scripts/screenshots/shoot.mjs` makes the screenshots (light and dark) and the animated demo `tour.gif` in `docs/screenshots/en` and `docs/screenshots/de`.

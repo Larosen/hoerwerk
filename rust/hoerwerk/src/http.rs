@@ -5,6 +5,8 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use crate::text::t;
+
 pub const USER_AGENT: &str = "Hoerwerk/7";
 
 /// TLS for every outgoing connection: rustls on aws-lc-rs, which offers the hybrid post-quantum key exchange
@@ -174,13 +176,28 @@ impl<'a> Call<'a> {
     }
 }
 
+/// Why a request got no answer, in words for people – it ends up in messages and in the log.
 fn reason(e: &ureq::Error) -> String {
+    use std::io::ErrorKind as K;
     match e {
-        ureq::Error::Timeout(_) => "timed out".into(),
-        ureq::Error::HostNotFound => "Name or service not known".into(),
-        ureq::Error::Io(io) => io.to_string(),
+        ureq::Error::Timeout(_) => timeout_text(),
+        ureq::Error::HostNotFound => t("Adresse nicht gefunden (DNS)", &[]),
+        ureq::Error::Io(io) => match io.kind() {
+            K::ConnectionRefused => t("Verbindung abgelehnt", &[]),
+            K::ConnectionReset | K::ConnectionAborted | K::BrokenPipe | K::UnexpectedEof => {
+                t("Verbindung abgebrochen", &[])
+            }
+            K::TimedOut => timeout_text(),
+            K::HostUnreachable | K::NetworkUnreachable => t("Netz oder Rechner nicht erreichbar", &[]),
+            _ => io.to_string(),
+        },
         other => other.to_string(),
     }
+}
+
+/// What `send` answers when the other side took too long.
+pub fn timeout_text() -> String {
+    t("keine Antwort (Zeitüberschreitung)", &[])
 }
 
 pub fn get(url: &str) -> Call<'_> {
@@ -268,6 +285,26 @@ mod tests {
         let url = format!("http://localhost:{}/", l.local_addr().unwrap().port());
         assert!(Call::new("GET", &url).timeout(3).public_only().send().is_err());
         assert!(l.accept().is_err(), "a connection was made");
+    }
+
+    #[test]
+    fn failures_read_as_words_not_os_codes() {
+        use std::io::{Error, ErrorKind as K};
+        let io = |k: K| reason(&ureq::Error::Io(Error::from(k)));
+        assert_eq!(io(K::ConnectionRefused), "Verbindung abgelehnt");
+        assert_eq!(io(K::ConnectionReset), "Verbindung abgebrochen");
+        assert_eq!(io(K::TimedOut), timeout_text());
+        assert_eq!(reason(&ureq::Error::HostNotFound), "Adresse nicht gefunden (DNS)");
+        // a real refused connection, as the user would meet it
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let Err(e) = Call::new("GET", &format!("http://127.0.0.1:{port}/")).timeout(3).send() else {
+            panic!("nothing listens there")
+        };
+        assert!(!e.contains("os error"), "{e}");
     }
 
     #[test]

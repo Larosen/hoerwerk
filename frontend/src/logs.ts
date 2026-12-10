@@ -11,6 +11,17 @@ const logs = {
   timer: undefined as number | undefined,
 };
 
+/** The parts of Hörwerk that write to the log – the server names them in German, the page in its own language. */
+const LOG_SOURCES: Record<string, () => string> = {
+  Absturz: () => t("Absturz"), Anfragen: () => t("Anfragen"), Anmeldung: () => t("Anmeldung"),
+  Benachrichtigungen: () => t("Benachrichtigungen"), Bibliothek: () => t("Bibliothek"), Datenbank: () => t("Datenbank"),
+  Details: () => t("Details"), Eingang: () => t("Eingang"), Entdecken: () => t("Entdecken"), Folgen: () => t("Gefolgt"),
+  "Hörbücher": () => t("Hörbücher"), "Hörverlauf": () => t("Hörverlauf"), Kapitel: () => t("Kapitel"), Netz: () => t("Netz"),
+  Papierkorb: () => t("Papierkorb"), Protokoll: () => t("Protokoll"), Start: () => t("Start"),
+  Warteschlange: () => t("Warteschlange"), "Wächter": () => t("Wächter"),
+};
+const logSource = (source: string): string => LOG_SOURCES[source]?.() ?? source;
+
 /** The level in front of every line, as log files write it. */
 const LOG_LEVEL_NAMES: Record<string, string> = { debug: "DEBUG", info: "INFO", warn: "WARN", error: "ERROR" };
 
@@ -39,14 +50,14 @@ function renderLogs(): void {
   const inWindow = logs.entries.filter((e) => e.time >= cutoff);
   const older = logs.entries.length - inWindow.length;
   const shown = inWindow.filter((e) => {
-    const text = `${e.source} ${e.text}`.toLowerCase();
+    const text = `${e.source} ${logSource(e.source)} ${e.text} ${recorded(e.text)}`.toLowerCase();
     return words.every((w) => text.includes(w));
   });
   view.replaceChildren(...shown.map((e) => el("div", { class: "log-line " + e.level },
     el("span", { class: "log-time" }, fmtLogTime(e.time)),
     el("span", { class: "log-level" }, LOG_LEVEL_NAMES[e.level] || e.level.toUpperCase()),
-    e.source ? el("span", { class: "log-source" }, e.source) : null,
-    el("span", { class: "log-text" }, e.text))));
+    e.source ? el("span", { class: "log-source" }, logSource(e.source)) : null,
+    el("span", { class: "log-text" }, recorded(e.text)))));
   if (!shown.length) view.append(el("div", { class: "muted log-empty" }, words.length ? t("Nichts gefunden.") : older ? t("Nichts in diesem Zeitraum.") : t("Noch keine Einträge.")));
   if (older) {
     view.append(el("div", { class: "muted log-empty log-older" }, plural(older, t("1 älterer Eintrag ausgeblendet"), t("{n} ältere Einträge ausgeblendet", { n: older })), " ",
