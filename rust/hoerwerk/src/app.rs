@@ -321,6 +321,15 @@ impl App {
                 a.plex.keep_added(rel, first_seen);
             }
         }));
+        // … and its files keep their dates: with Plex only once it has read the new files (it skips a folder whose
+        // date did not change)
+        let weak = Arc::downgrade(app);
+        app.library
+            .on_defer_times(Box::new(move || weak.upgrade().is_some_and(|a| a.plex.configured())));
+        // dates still held from before a restart
+        if app.library.holds_times() {
+            crate::mediaservers::request_scans(app);
+        }
         let weak = Arc::downgrade(app);
         app.engine.on_change(Box::new(move || {
             if let Some(a) = weak.upgrade() {

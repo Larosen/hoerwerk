@@ -98,7 +98,9 @@ a close match of title, author and length): year, narrators, publisher, series, 
 for all; only gaps are filled, what is there stays.
 
 Rewriting tags, chapters or the cover never moves or renames a book; the temporary file is hidden while it is written,
-and *Newest* keeps the date a book was first seen.
+and *Newest* keeps the date a book was first seen. The book's files and folder keep their modification dates too (a
+new file, such as a cover, gets the book's date) – with Plex once it has read the new files, since Plex skips a
+folder whose date did not change.
 
 **Audible data** (independent of the condition): Hörwerk fetches the listener rating and the runtime of the
 books that have an ASIN, slowly in the background, and keeps them for a month. The library can then be sorted by

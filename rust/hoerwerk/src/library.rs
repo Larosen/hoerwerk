@@ -27,6 +27,8 @@ const AUDIO_EXTS: [&str; 9] = [".m4b", ".m4a", ".mp3", ".mp4", ".aac", ".flac", 
 /// bump when the way entries are read changes: cached folders are read again
 const ENTRY_VERSION: i64 = 6;
 const ADDED_KEY: &str = "library_added";
+/// the dates of reworked books that go back on disk once the media server has read the new files
+const HELD_KEY: &str = "library_times_held";
 const PUBLIC_KEYS: [&str; 12] = [
     "path",
     "title",
@@ -92,6 +94,19 @@ pub struct LibraryIndex {
     /// what the comparisons need of each entry, worked out once per version of the entry (title words and
     /// surnames are regex work – redone for every entry on every lookup, a big library made searches slow)
     keys: Mutex<HashMap<String, (u64, std::sync::Arc<Key>)>>,
+    /// the dates of reworked books, held until Plex has read the new files (path -> dates before the rework,
+    /// when it was reworked)
+    held: Mutex<BTreeMap<String, (media::Times, f64)>>,
+    /// whether the dates have to wait for a media server (Plex skips a folder whose date did not change)
+    defer_times: OnceLock<Box<dyn Fn() -> bool + Send + Sync>>,
+}
+
+fn held_json(h: &BTreeMap<String, (media::Times, f64)>) -> Value {
+    Value::Object(
+        h.iter()
+            .map(|(p, (t, at))| (p.clone(), json!({"times": t.to_json(), "at": at})))
+            .collect(),
+    )
 }
 
 /// Told the folder of a book Hörwerk took out of the library.
@@ -173,8 +188,21 @@ impl LibraryIndex {
             gone: OnceLock::new(),
             rewritten: OnceLock::new(),
             added: Mutex::new(HashMap::new()),
+            held: Mutex::new(BTreeMap::new()),
+            defer_times: OnceLock::new(),
         };
         idx.load();
+        if let Some(d) = idx.db.get(HELD_KEY).as_ref().and_then(Value::as_object) {
+            *idx.held.lock().unwrap_or_else(|p| p.into_inner()) = d
+                .iter()
+                .map(|(p, v)| {
+                    (
+                        p.clone(),
+                        (media::Times::from_json(&v["times"]), v["at"].as_f64().unwrap_or(0.0)),
+                    )
+                })
+                .collect();
+        }
         if let Some(d) = idx.db.get(ADDED_KEY).as_ref().and_then(Value::as_object) {
             *idx.added.lock().unwrap_or_else(|p| p.into_inner()) =
                 d.iter().filter_map(|(p, t)| Some((p.clone(), t.as_f64()?))).collect();
@@ -218,6 +246,7 @@ impl LibraryIndex {
         if audio.is_empty() {
             return;
         }
+        let mtime = self.held_date(rel).unwrap_or(mtime);
         let e = entry(&folder, rel, &audio, mtime);
         {
             let mut st = self.lock();
@@ -247,6 +276,94 @@ impl LibraryIndex {
         }
         self.changed();
         self.touched(rel);
+    }
+
+    /// Whether the dates of a reworked book wait for a media server to read the new files first.
+    pub fn on_defer_times(&self, f: Box<dyn Fn() -> bool + Send + Sync>) {
+        let _ = self.defer_times.set(f);
+    }
+
+    /// After Hörwerk rewrote a book (now in `rel`): its files and folder get back the dates of `before` – at once,
+    /// or, while Plex has to read the new files first, after its next scan (`put_back_held`). Until then the
+    /// library already shows and compares the old date. Call before `refresh`/`add` and before the scan is asked.
+    pub fn put_back_times(&self, rel: &str, before: media::Times) {
+        if before.is_empty() || self.root.as_os_str().is_empty() {
+            return;
+        }
+        if self.defer_times.get().is_some_and(|f| f()) {
+            let mut h = self.held.lock().unwrap_or_else(|p| p.into_inner());
+            h.insert(rel.to_string(), (before, now()));
+            let _ = self.db.put(HELD_KEY, &held_json(&h));
+        } else {
+            before.put_back(&self.folder_of(rel));
+        }
+    }
+
+    /// The dates a book has before Hörwerk reworks it: those still held from an earlier rework, else those on disk.
+    pub fn times_before(&self, rel: &str) -> media::Times {
+        let held = self
+            .held
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(rel)
+            .map(|(t, _)| t.clone());
+        held.unwrap_or_else(|| media::Times::of(&self.folder_of(rel)))
+    }
+
+    /// A book filed elsewhere: dates still held for its old folder are not put back there.
+    pub fn forget_held(&self, rel: &str) {
+        let mut h = self.held.lock().unwrap_or_else(|p| p.into_inner());
+        if h.remove(rel).is_some() {
+            let _ = self.db.put(HELD_KEY, &held_json(&h));
+        }
+    }
+
+    /// The dates held for books reworked before `until` go back on disk (Plex has read the new files – a book
+    /// reworked while it was reading waits for the next scan –, or there is no Plex any more). Books that are gone
+    /// meanwhile are skipped. Returns how many books got their dates back.
+    pub fn put_back_held(&self, until: f64) -> usize {
+        let due: Vec<(String, media::Times)> = {
+            let mut h = self.held.lock().unwrap_or_else(|p| p.into_inner());
+            let due: Vec<String> = h
+                .iter()
+                .filter(|(_, (_, at))| *at <= until)
+                .map(|(r, _)| r.clone())
+                .collect();
+            if due.is_empty() {
+                return 0;
+            }
+            let due = due
+                .into_iter()
+                .filter_map(|r| h.remove(&r).map(|(t, _)| (r, t)))
+                .collect();
+            let _ = self.db.put(HELD_KEY, &held_json(&h));
+            due
+        };
+        due.iter()
+            .filter(|(rel, t)| self.folder_of(rel).is_dir() && t.put_back(&self.folder_of(rel)) > 0)
+            .count()
+    }
+
+    /// Whether dates of reworked books wait for a scan (for instance from before a restart).
+    pub fn holds_times(&self) -> bool {
+        !self.held.lock().unwrap_or_else(|p| p.into_inner()).is_empty()
+    }
+
+    /// The date a reworked book keeps while its dates are held.
+    fn held_date(&self, rel: &str) -> Option<f64> {
+        self.held
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(rel)
+            .and_then(|(t, _)| t.audio())
+    }
+
+    fn folder_of(&self, rel: &str) -> PathBuf {
+        if rel.is_empty() || rel == "." {
+            self.root.clone()
+        } else {
+            self.root.join(rel)
+        }
     }
 
     fn touched(&self, rel: &str) {
@@ -481,6 +598,7 @@ impl LibraryIndex {
             else {
                 continue;
             };
+            let mtime = self.held_date(&rel).unwrap_or(mtime);
             audio.sort();
             if let Some(o) = old.get(&rel)
                 && o["mtime"].as_f64() == Some(mtime)
@@ -524,8 +642,9 @@ impl LibraryIndex {
         let authors = strs(&book["authors"]);
         let author_refs: Vec<&str> = authors.iter().map(String::as_str).collect();
         let asin = s(book, "asin").to_uppercase();
+        let mtime = self.held_date(&rel).or_else(|| media::mtime(dest_file)).unwrap_or(0.0);
         let e = json!({
-            "path": rel, "files": 1, "mtime": media::mtime(dest_file).unwrap_or(0.0),
+            "path": rel, "files": 1, "mtime": mtime,
             "title": s(book, "title"), "authors": authors, "asin": if asin.is_empty() { Value::Null } else { json!(asin) },
             "series": book["series"].clone(), "series_position": book["series_position"].clone(), "format": "m4b",
             "v": ENTRY_VERSION, "names": names_of(&author_refs), "narrators": strs(&book["narrators"]),
@@ -1450,6 +1569,54 @@ mod tests {
         let started = std::time::Instant::now();
         assert!(idx.duplicates().is_empty());
         assert!(started.elapsed().as_secs() < 5);
+    }
+
+    #[test]
+    fn reworked_books_keep_their_dates_at_once_or_after_the_scan() {
+        let dir = std::env::temp_dir().join(format!("hw-held-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("A/Buch")).unwrap();
+        let m4b = dir.join("A/Buch/Buch.m4b");
+        std::fs::write(&m4b, b"alt").unwrap();
+        let old = 1_600_000_000.0;
+        crate::media::tests::date(&m4b, old);
+        crate::media::tests::date(&dir.join("A/Buch"), old);
+        let db = Db::memory();
+        let idx = LibraryIndex::new(&dir, db.clone());
+        let rework = |idx: &LibraryIndex, text: &[u8]| {
+            let before = idx.times_before("A/Buch");
+            std::fs::write(&m4b, text).unwrap();
+            idx.put_back_times("A/Buch", before);
+            idx.refresh("A/Buch");
+        };
+        let shown = |idx: &LibraryIndex| idx.lock().entries["A/Buch"]["mtime"].as_f64();
+        // no media server to wait for: the dates are back at once
+        rework(&idx, b"neu");
+        assert_eq!(media::mtime(&m4b), Some(old));
+        assert!(!idx.holds_times());
+        // Plex has to read the new files first: held, while the library already shows the old date
+        idx.on_defer_times(Box::new(|| true));
+        let asked = now() - 1.0;
+        rework(&idx, b"neuer");
+        assert!(media::mtime(&m4b).unwrap() > old + 1000.0);
+        assert_eq!(shown(&idx), Some(old));
+        // reworked again before the scan: still the first dates
+        rework(&idx, b"noch neuer");
+        assert_eq!(shown(&idx), Some(old));
+        // a scan asked before the rework does not let them go; they survive a restart
+        assert_eq!(idx.put_back_held(asked), 0);
+        let again = LibraryIndex::new(&dir, db);
+        assert!(again.holds_times());
+        assert_eq!(again.put_back_held(f64::MAX), 1);
+        assert_eq!(media::mtime(&m4b), Some(old));
+        assert_eq!(media::mtime(&dir.join("A/Buch")), Some(old));
+        assert!(!again.holds_times());
+        // a book filed elsewhere meanwhile: its old folder gets nothing
+        again.on_defer_times(Box::new(|| true));
+        rework(&again, b"anders");
+        again.forget_held("A/Buch");
+        assert_eq!(again.put_back_held(f64::MAX), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

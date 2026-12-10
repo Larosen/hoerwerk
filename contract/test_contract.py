@@ -33,6 +33,24 @@ def concrete(path: str) -> str:
     return re.sub(r"\{(\w+)\}", lambda m: "0123456789abcdef" if m.group(1) == "uid" and "upload" in path else "1", path)
 
 
+
+def age(folder, days=40):
+    """Dates a book folder and everything in it back, as a book that has been in the library for a while."""
+    old = int(time.time()) - days * 86400
+    for root, dirs, files in os.walk(folder, topdown=False):
+        for name in files + dirs:
+            os.utime(os.path.join(root, name), (old, old))
+    os.utime(folder, (old, old))
+    return old
+
+
+def kept_dates(test, folder, old):
+    """Every file and the folder carry the date they had (a file that is new gets the book's date)."""
+    for root, dirs, files in os.walk(folder):
+        for name in files + dirs:
+            test.assertAlmostEqual(os.stat(os.path.join(root, name)).st_mtime, old, delta=1, msg=name)
+    test.assertAlmostEqual(os.stat(folder).st_mtime, old, delta=1, msg="the folder")
+
 class ContractTest(unittest.TestCase):
     server: Server
     admin: Client
@@ -1059,6 +1077,7 @@ class Processing(ContractTest):
         subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", dest, "-i", meta, "-map", "0", "-map_metadata", "0",
                         "-map_chapters", "1", "-c", "copy", "-f", "mp4", ugly], check=True)
         os.replace(ugly, dest)
+        old = age(os.path.dirname(dest))
         before = pathlib.Path(dest).read_bytes()
         pre = self.admin.call("POST", "/api/library/chapters", {"path": rel, "apply": False})
         self.assertEqual((pre["changed"], pre["total"]), (4, 4), pre)
@@ -1071,7 +1090,11 @@ class Processing(ContractTest):
         probe = json.loads(subprocess.run(["ffprobe", "-v", "error", "-print_format", "json", "-show_chapters", dest],
                                           capture_output=True, text=True, check=True).stdout)
         self.assertEqual([c["tags"]["title"] for c in probe["chapters"]], [f"Kapitel {i}" for i in range(1, 5)])
+        # new names, same dates – and what is read afterwards is the new file, not a copy kept by its date
+        kept_dates(self, os.path.dirname(dest), old)
         self.assertEqual(self.admin.call("POST", "/api/library/chapters", {"path": rel, "apply": False})["changed"], 0)
+        book = next(b for b in self.admin.get("/api/library/books?limit=500")["books"] if b["path"] == rel)
+        self.assertAlmostEqual(book["mtime"], old, delta=1)
         # the decision is in the log: how many names, and why
         log = self.admin.get("/api/logs?after=0&level=info")
         self.assertIn("Kapitelnamen geändert", json.dumps(log, ensure_ascii=False))
@@ -1213,9 +1236,11 @@ class Processing(ContractTest):
         self.assertEqual(put(b"not an image")[0], 400)
         self.assertEqual(put(png(), cookie=self.family().cookie)[0], 403)
         self.assertEqual(put(png(), path="../etc")[0], 404)
+        old = age(folder)
         status, _, body = put(png())
         self.assertEqual(status, 200, body)
         self.assertIn("cover.png", os.listdir(folder))
+        kept_dates(self, folder, old)                                   # a new cover is no new book
         # the same file name and place; only the cover file is new
         self.assertEqual(sorted(set(os.listdir(folder)) - {"cover.png"}), [f for f in before if f != "cover.png"])
         shown = self.server.request("GET", f"/api/library/cover?path={quote(rel)}", cookie=self.admin.cookie)
@@ -1226,6 +1251,7 @@ class Processing(ContractTest):
         self.assertTrue(any(s.get("codec_type") == "video" for s in probe["streams"]), probe)
         book = next(b for b in self.admin.get("/api/library/books?limit=500")["books"] if b["path"] == rel)
         self.assertTrue(book["cover"])
+        self.assertAlmostEqual(book["mtime"], old, delta=1)
 
     def test_select_all_and_delete_several_books(self):
         """"Select all" gets the paths of every match (not only the shown ones); several books go in one call."""
@@ -1375,6 +1401,7 @@ class Processing(ContractTest):
         png = b"\x89PNG\r\n\x1a\n" + b"\0" * 64
         with open(os.path.join(os.path.dirname(old), "cover.png"), "wb") as f:
             f.write(png)                                                       # the book's own cover
+        aged = age(os.path.dirname(old))
         ino = os.stat(os.path.dirname(old)).st_ino
         fix = self.admin.call("POST", "/api/library/correct", {"path": rel})
 
@@ -1400,6 +1427,8 @@ class Processing(ContractTest):
         self.assertEqual(os.stat(os.path.dirname(done["dest"])).st_ino, ino)
         with open(os.path.join(os.path.dirname(done["dest"]), "cover.png"), "rb") as f:
             self.assertEqual(f.read(), png, "the own cover was kept")
+        # filed anew, still the book it was: its files and folder keep their dates (the new M4B gets the book's)
+        kept_dates(self, os.path.dirname(done["dest"]), aged)
         archived = os.path.join(self.server.inbox, "_ersetzt", rel)
         self.assertTrue(os.path.isfile(os.path.join(archived, "Erste Fassung.m4b")), os.listdir(os.path.dirname(archived)))
         self.assertEqual([b["title"] for b in self.admin.get("/api/library/books?q=fassung")["books"]], ["Zweite Fassung"])
@@ -1503,6 +1532,10 @@ class Processing(ContractTest):
                 {"ratingKey": "a-alt", "addedAt": int(now) - 30 * 86400, "tracks": [
                     {"ratingKey": "t-alt", "addedAt": int(now) - 30 * 86400, "file": "/audiobooks/Alt/Alt/Alt.m4b"}]}]
             before = refreshes()
+            folder = os.path.dirname(job["dest"])
+            old = age(folder)
+            seen = []                                   # the M4B's date at the moment Plex is asked to read the files
+            fake.on_refresh = lambda: seen.append(os.stat(job["dest"]).st_mtime)
             status, _, body = self.server.request("PUT", f"/api/library/cover?path={quote(rel)}", raw=png(),
                                                   headers={**OWN, "Content-Type": "application/octet-stream"},
                                                   cookie=self.admin.cookie)
@@ -1520,6 +1553,10 @@ class Processing(ContractTest):
                 self.assertTrue(started - 5 <= int(e["addedAt.value"][0]) <= time.time(), e)
                 self.assertEqual(e["addedAt.locked"], ["1"])
             self.assertTrue(all(c[3] == "plex-geheim-456" for c in fake.calls if c[0] == "PUT"))
+            # Plex skips folders whose date did not change: it reads the new files first, then the dates go back
+            self.assertTrue(seen and seen[0] > old + 3600, (seen, old))
+            self.admin.wait(lambda: abs(os.stat(job["dest"]).st_mtime - old) < 1 or None, 30, what="dates put back on disk")
+            kept_dates(self, folder, old)
         finally:
             self.admin.call("PUT", "/api/sources", {"plex": {"url": ""}})
             fake.close()

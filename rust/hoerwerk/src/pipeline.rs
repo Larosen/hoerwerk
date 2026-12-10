@@ -4047,6 +4047,8 @@ impl Pipeline {
         let first_seen = (origin == "library")
             .then(|| app.library.added_of(&rel_to(&source, &root)))
             .flatten();
+        // … and the dates of its files: tags, chapters or a new place are no reason for it to look newly added
+        let before_times = (origin == "library").then(|| app.library.times_before(&rel_to(&source, &root)));
         if origin == "library" {
             // the new M4B replaces the old files of this very book: they step aside first …
             match self.park(
@@ -4139,6 +4141,13 @@ impl Pipeline {
                 &encoder::file_chapters(&dest),
                 d,
             )?;
+        }
+        if let (Some(times), Some(folder)) = (before_times, dest.parent()) {
+            let (was, now) = (rel_to(&source, &root), rel_to(&folder.display().to_string(), &root));
+            if was != now {
+                app.library.forget_held(&was);
+            }
+            app.library.put_back_times(&now, times);
         }
         app.library.add(&dest, &book);
         if let (Some(t), Some(folder)) = (first_seen, dest.parent()) {
