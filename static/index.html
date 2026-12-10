@@ -77,13 +77,13 @@
     <div class="panel-head wrap">
       <h2>Hörbücher</h2>
       <div class="row gap wrap">
+        <div class="inbox-line" id="inboxInfo"></div>
         <button id="uploadBtn" class="btn small" title="Hörbuch vom Computer hochladen"><svg class="ico" aria-hidden="true"><use href="#i-upload"/></svg>Hochladen</button>
         <button id="scanBtn" class="btn small ghost" title="Eingangsordner jetzt prüfen"><svg class="ico" aria-hidden="true"><use href="#i-refresh"/></svg>Eingang prüfen</button>
       </div>
     </div>
-    <div class="inbox-line" id="inboxInfo"></div>
     <div class="panel-head wrap sub-head">
-      <div id="bookFilter" class="chips" role="group" aria-label="Status-Filter"></div>
+      <div id="bookFilter" class="filter-tabs" role="group" aria-label="Status-Filter"></div>
       <button id="clearBooksBtn" class="btn small ghost" title="Fertige aus dieser Ansicht aus- oder wieder einblenden – unter „Fertig“ bleiben sie">Fertige ausblenden</button>
     </div>
     <ul id="bookList" class="book-list"></ul>
@@ -199,10 +199,10 @@
   <section class="panel requests-panel">
     <div class="panel-head wrap">
       <h2>Anfragen</h2>
-      <div class="row gap wrap">
-        <div id="requestFilter" class="chips" role="group" aria-label="Status-Filter"></div>
-        <div id="requestTools" class="row gap wrap"></div>
-      </div>
+      <div id="requestTools" class="row gap wrap"></div>
+    </div>
+    <div class="panel-head sub-head tabs-row">
+      <div id="requestFilter" class="filter-tabs" role="group" aria-label="Status-Filter"></div>
     </div>
     <p id="requestQuota" class="muted small pad-x"></p>
     <ul id="requestList" class="request-list"></ul>
@@ -668,6 +668,8 @@
     <fieldset id="displayFieldset">
       <legend>Anzeige</legend>
       <div id="themeCards" class="themes" role="group" aria-label="Farbwelt"></div>
+      <p class="themes-sub" id="paperLabel">Papier der hellen Farbwelt</p>
+      <div id="paperCards" class="themes papers" role="group" aria-labelledby="paperLabel"></div>
       <div id="themeScope" class="scope" role="radiogroup" aria-label="Gilt für"></div>
     </fieldset>
     <fieldset id="installFieldset">

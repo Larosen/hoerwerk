@@ -43,7 +43,7 @@ jeder Schritt ist einen Fingertipp entfernt.
   Person Bescheid, die es sich gewünscht hat. Du kannst auch einem Autor oder Sprecher folgen und erfährst von neuen
   Hörbüchern.
 - **Tipps, die passen.** *Entdecken* lernt aus dem, was jede Person hört, und ergänzt Empfehlungen aus der Kritik.
-- **Angenehm für die Augen.** Hell, dunkel und echtes Schwarz für OLED-Displays, auf Wunsch automatisch nach Tageszeit.
+- **Angenehm für die Augen.** Hell, dunkel und echtes Schwarz für OLED-Displays, auf Wunsch automatisch nach Tageszeit – und die helle Farbwelt auf warmem Papier oder weißerem Leinen, wie jede Person mag.
   Hörwerk läuft auch als App auf dem Home-Bildschirm von iPhone und iPad ([Anleitung](docs/iphone-app.md)).
 - **Privat und sicher.** Alles läuft auf deiner eigenen Hardware: keine Cloud, kein Konto bei uns, kein Tracking. Die
   Anmeldung hat einen Zweitfaktor oder läuft über dein eigenes Authelia, Authentik, Keycloak oder Pocket ID

@@ -37,7 +37,7 @@ away.
   book into the inbox, Hörwerk recognises it, files it and tells the person who asked. You can also follow an author
   or narrator and hear about new books.
 - **Tips that fit.** *Discover* learns from what each person listens to and adds recommendations from critics.
-- **Easy on the eyes.** Light, dark and true black for OLED screens, automatically by day and night if you like.
+- **Easy on the eyes.** Light, dark and true black for OLED screens, automatically by day and night if you like – and the light colours on warm paper or whiter linen, as each person prefers.
   Hörwerk also works as an app on the iPhone and iPad home screen ([how to](docs/iphone-app.md)).
 - **Private and safe.** Everything runs on your own hardware: no cloud, no account with us, no tracking. Sign-in has a
   second factor or goes through your own Authelia, Authentik, Keycloak or Pocket ID

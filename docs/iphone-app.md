@@ -24,7 +24,7 @@ iPhone**; when Hörwerk already runs as an app it says “Hörwerk is running as
 
 - **Signing in:** the sign-in stays as long as “Stay signed in (30 days)” was ticked. Sign out via **More → Sign out**.
 - **Colour scheme:** light, dark or OLED (true black) is set under **Account → Display** – for all devices or for the
-  iPhone only. OLED saves battery on the iPhone.
+  iPhone only. OLED saves battery on the iPhone. The light colours come on warm paper or on whiter linen.
 - **On the go:** the address must be reachable from the phone (VPN, or a reverse proxy with HTTPS, see
   [Configuration → Accounts and access from outside](configuration.md#accounts-and-access-from-outside)).
 - **To listen** you still need an audiobook app such as Audiobookshelf or Plex – Hörwerk is not a player. Both can be put on the

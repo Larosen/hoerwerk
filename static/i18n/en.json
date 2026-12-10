@@ -2119,5 +2119,13 @@
  "keine Antwort (Zeitüberschreitung)": "no answer (timeout)",
  "Name in UTF-8 umgeschrieben (er war im alten Windows-Zeichensatz gespeichert): {name}": "Name rewritten in UTF-8 (it was stored in an old Windows character set): {name}",
  "{n} Namen in UTF-8 umgeschrieben (sie waren im alten Windows-Zeichensatz gespeichert): {name}": "{n} names rewritten in UTF-8 (they were stored in an old Windows character set): {name}",
- "Name nicht lesbar (alter Windows-Zeichensatz, nicht UTF-8) und nicht umzubenennen: {name}": "Name not readable (old Windows character set, not UTF-8) and could not be renamed: {name}"
+ "Name nicht lesbar (alter Windows-Zeichensatz, nicht UTF-8) und nicht umzubenennen: {name}": "Name not readable (old Windows character set, not UTF-8) and could not be renamed: {name}",
+ "Unbekannter Papierton": "Unknown paper tone",
+ "Heller und weniger gelb": "Whiter, less yellow",
+ "Leicht vergilbt, wie bisher": "Slightly yellowed, as before",
+ "Leinen": "Linen",
+ "Papier der hellen Farbwelt": "Paper of the light scheme",
+ "Warmes Papier": "Warm paper",
+ "Läuft und wartet": "Running and waiting",
+ "Angekommen": "Arrived"
 }

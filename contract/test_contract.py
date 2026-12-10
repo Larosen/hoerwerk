@@ -324,6 +324,22 @@ class Accounts(ContractTest):
         self.admin.call("DELETE", f'/api/users/{user["id"]}')
         self.assertNotIn("Ole", [u["name"] for u in self.admin.get("/api/users")["users"]])
 
+    def test_display_choices_belong_to_each_account(self):
+        """Colour scheme and paper tone are saved per account and known before the page is painted (/me.js)."""
+        self.admin.call("POST", "/api/users", {"name": "Papier", "password": "Kaffee Garten Hund Blume 8", "role": "user"})
+        family = Client(self.server, "Papier", "Kaffee Garten Hund Blume 8")
+        self.assertEqual(family.get("/api/auth/prefs")["paper"], "warm")              # yellowed paper until chosen
+        saved = family.call("PUT", "/api/auth/prefs", {"paper": "linen"})
+        self.assertEqual((saved["paper"], saved["theme"]), ("linen", "auto"))      # the scheme stays as it was
+        self.assertEqual(family.get("/api/auth/prefs")["paper"], "linen")
+        self.assertIn(b'"paper":"linen"', family.get("/me.js"))
+        self.assertEqual(self.admin.get("/api/auth/prefs")["paper"], "warm")         # another account keeps its own
+        family.call("PUT", "/api/auth/prefs", {"theme": "dark"})
+        self.assertEqual(family.get("/api/auth/prefs")["paper"], "linen")          # and the paper stays with a new scheme
+        status, data = family.call("PUT", "/api/auth/prefs", {"paper": "rosa"}, expect=None)
+        self.assertEqual((status, data["error"]), (400, "Unbekannter Papierton"))
+        self.assertEqual(family.get("/api/auth/prefs")["paper"], "linen")
+
     def test_audiobookshelf_orphans_need_audiobookshelf(self):
         status, data = self.admin.call("GET", "/api/abs/orphans", expect=None)
         self.assertEqual(status, 502)                                      # not set up: said so, nothing removed
@@ -2273,7 +2289,7 @@ class Robustness(unittest.TestCase):
               "title", "author", "authors", "asin", "isbn", "region", "language", "note", "uses", "quota", "perms",
               "kind", "target_id", "user_id", "token", "code", "issuer", "client_id", "client_secret", "indexers", "sab",
               "action", "choice", "release", "guid", "series", "book", "books", "works", "auto", "reason", "text",
-              "address", "category", "nzb", "files", "size", "offset", "limit", "keys", "settings", "sources", "theme")
+              "address", "category", "nzb", "files", "size", "offset", "limit", "keys", "settings", "sources", "theme", "paper")
     WRONG = ([], {}, 12345678901234567890, -1, True, None, 1.5, "x")
     ODD = ("", "\u0000", "../../../etc/passwd", "<script>alert(1)</script>", "ä😀\u202e", " " * 50, "%00", "-1", "1e309")
     IDS = ("0", "-1", "99999999999999999999", "abc", "%2e%2e", "%00", "%C3%A4", "x" * 300)
