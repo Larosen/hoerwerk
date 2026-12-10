@@ -2255,7 +2255,11 @@ class Internet(unittest.TestCase):
                 return job if job and job["status"] in ("done", "review", "failed") else None
             job = admin.wait(looked_up, 180, what="the shops answered: " + s.output()[-600:])
             self.assertEqual(job["hints"]["query"], "Die Känguru Chroniken Marc Uwe Kling")
-            self.assertEqual(job["candidates"][0]["title"], "Die Känguru-Chroniken", job["candidates"][:3])
+            # Audible found the book (for "K\ufffdnguru" it finds nothing); which candidate comes first is up to the
+            # runtime, and this file lasts a second and a half
+            audible = [c for c in job["candidates"] if c["source"] == "audible"]
+            self.assertTrue(audible, job["candidates"][:3])
+            self.assertEqual((audible[0]["title"], audible[0]["authors"]), ("Die Känguru-Chroniken", ["Marc-Uwe Kling"]))
         finally:
             s.cleanup()
 
