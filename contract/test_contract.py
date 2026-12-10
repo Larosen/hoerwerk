@@ -17,6 +17,7 @@ import signal
 import sqlite3
 import subprocess
 import time
+import unicodedata
 import unittest
 import urllib.parse
 from typing import Optional
@@ -2189,13 +2190,15 @@ class Encodings(unittest.TestCase):
             self.assertEqual(sorted(os.listdir(os.path.join(s.library, "Patrick Süskind", "Das Parfüm"))), ["01 - Grüße.mp3"])
 
             incoming = os.path.join(os.fsencode(s.dir), b".incoming")
+            # copied from a Mac: "a" + combining diaeresis; the job keeps the name the folder has on disk
+            mac = unicodedata.normalize("NFD", "Marc-Uwe Kling - Die Känguru-Offenbarung")
             books = {
                 b"Marc-Uwe Kling - Die K\xe4nguru-Chroniken": (b"01 - Gr\xfc\xdfe.mp3", audio),
                 b"tagged-utf8-but-latin1": (b"01.mp3", id3v2([("TALB", 3, "Das Känguru-Manifest".encode("cp1252")),
                                                               ("TPE1", 3, b"Marc-Uwe Kling")]) + audio),
                 b"id3v1-windows": (b"01.mp3", audio + id3v1(b"Marc-Uwe Kling", "Die Känguru-Apokryphen".encode("cp1252"))),
                 b"id3v1-dos": (b"01.mp3", audio + id3v1(b"Marc-Uwe Kling", "Die Känguru-Rebellion".encode("cp850"))),
-                "Marc-Uwe Kling - Die Känguru-Offenbarung".encode(): (b"01.mp3", audio),
+                mac.encode(): (b"01.mp3", audio),
             }
             for folder, (file, data) in books.items():
                 put(incoming + b"/" + folder + b"/" + file, data)
@@ -2205,22 +2208,24 @@ class Encodings(unittest.TestCase):
                     "tagged-utf8-but-latin1": "Das Känguru Manifest Marc Uwe Kling",
                     "id3v1-windows": "Die Känguru Apokryphen Marc Uwe Kling",
                     "id3v1-dos": "Die Känguru Rebellion Marc Uwe Kling",
-                    "Marc-Uwe Kling - Die Känguru-Offenbarung": "Marc Uwe Kling Die Känguru Offenbarung"}
+                    mac: "Marc Uwe Kling Die Känguru Offenbarung"}
 
             def settled():
                 jobs = {j["name"]: j for j in admin.get("/api/audiobooks")["jobs"]}
                 if all(jobs.get(n, {}).get("status") in ("done", "failed", "review") for n in want):
                     return jobs
                 return None
-            jobs = admin.wait(settled, 90, what="all five books read: " + s.output()[-600:])
+            jobs = admin.wait(settled, 90, what="all five books read")
             self.assertEqual({n: jobs[n]["hints"]["query"] for n in want}, want)
             for name in want:
                 self.assertEqual(jobs[name]["status"], "done", jobs[name])
             filed = sorted(b["path"] for b in admin.get("/api/library/books")["books"])
-            self.assertIn("Marc-Uwe Kling/Die Känguru-Chroniken", filed)
+            # no tags and no lookup (matching is off here): filed under the folder's name – with its umlaut
+            self.assertIn("Unbekannt/Marc-Uwe Kling - Die Känguru-Chroniken", filed)
+            self.assertIn("Unbekannt/Marc-Uwe Kling - Die Känguru-Offenbarung", filed)
             self.assertFalse(any("�" in p or "̈" in p for p in filed), filed)
             logs = " ".join(e["text"] for e in admin.get("/api/logs?after=0&level=info")["entries"])
-            self.assertIn("Das Parfüm", logs, "the renamed folder is noted in the log")
+            self.assertIn("3 Namen in UTF-8 umgeschrieben", logs, "the renames are noted in the log")
         finally:
             s.cleanup()
 

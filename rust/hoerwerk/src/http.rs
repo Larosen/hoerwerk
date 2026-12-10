@@ -45,6 +45,9 @@ pub struct Call<'a> {
     pub limit: u64,
     /// Connect only to public addresses, decided on the very addresses that are then used (no re-resolving).
     pub public_only: bool,
+    /// A proxy other than the one of the environment (`HTTPS_PROXY` …) – for the tests.
+    #[cfg(test)]
+    pub proxy: Option<ureq::Proxy>,
 }
 
 impl<'a> Call<'a> {
@@ -58,6 +61,8 @@ impl<'a> Call<'a> {
             follow: true,
             limit: 8 << 20,
             public_only: false,
+            #[cfg(test)]
+            proxy: None,
         }
     }
 
@@ -102,13 +107,18 @@ impl<'a> Call<'a> {
             .root_certs(ureq::tls::RootCerts::PlatformVerifier)
             .unversioned_rustls_crypto_provider(tls_provider())
             .build();
-        let config = ureq::Agent::config_builder()
+        let builder = ureq::Agent::config_builder()
             .timeout_global(Some(self.timeout))
             .max_redirects(if self.follow { 5 } else { 0 })
             .http_status_as_error(false)
             .user_agent(USER_AGENT)
-            .tls_config(tls)
-            .build();
+            .tls_config(tls);
+        #[cfg(test)]
+        let builder = match &self.proxy {
+            Some(p) => builder.proxy(Some(p.clone())),
+            None => builder,
+        };
+        let config = builder.build();
         let agent = if self.public_only {
             ureq::Agent::with_parts(
                 config,
@@ -288,6 +298,39 @@ mod tests {
     }
 
     #[test]
+    fn public_only_goes_out_through_the_proxy() {
+        // HTTPS_PROXY on this machine (a VPN container, a company proxy): the proxy's own address is local, the
+        // target is looked up by the proxy – asking the catalogs must work through it
+        use std::io::{BufRead, BufReader, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy = format!("http://127.0.0.1:{}", l.local_addr().unwrap().port());
+        let seen = std::thread::spawn(move || {
+            let (s, _) = l.accept().unwrap();
+            let mut r = BufReader::new(s.try_clone().unwrap());
+            let mut first = String::new();
+            r.read_line(&mut first).unwrap();
+            let mut line = String::new();
+            while r.read_line(&mut line).is_ok_and(|n| n > 2) {
+                line.clear();
+            }
+            (&s).write_all(b"HTTP/1.1 200 Connection established\r\n\r\n").unwrap();
+            while r.read_line(&mut line).is_ok_and(|n| n > 2) {
+                line.clear();
+            }
+            (&s).write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
+                .unwrap();
+            first
+        });
+        let mut call = Call::new("GET", "http://services.dnb.example/sru")
+            .timeout(5)
+            .public_only();
+        call.proxy = Some(ureq::Proxy::new(&proxy).unwrap());
+        let resp = call.send().expect("through the proxy");
+        assert_eq!((resp.status, resp.body.as_slice()), (200, b"ok".as_slice()));
+        assert!(seen.join().unwrap().starts_with("CONNECT services.dnb.example:80 "));
+    }
+
+    #[test]
     fn failures_read_as_words_not_os_codes() {
         use std::io::{Error, ErrorKind as K};
         let io = |k: K| reason(&ureq::Error::Io(Error::from(k)));
@@ -338,6 +381,18 @@ impl ureq::unversioned::resolver::Resolver for PublicResolver {
         timeout: ureq::unversioned::transport::NextTimeout,
     ) -> Result<ureq::unversioned::resolver::ResolvedSocketAddrs, ureq::Error> {
         use ureq::unversioned::resolver::DefaultResolver;
+        // the way out through a proxy (HTTPS_PROXY): the proxy sits on this machine or in the LAN by nature, and it
+        // looks up the target itself – this resolver never sees the target then, the caller checks it by its name
+        let port = |u: &ureq::http::Uri| {
+            u.port_u16()
+                .or(u.scheme_str().map(|s| if s == "https" { 443 } else { 80 }))
+        };
+        if config
+            .proxy()
+            .is_some_and(|p| uri.host() == Some(p.host()) && port(uri) == Some(p.port()))
+        {
+            return DefaultResolver::default().resolve(uri, config, timeout);
+        }
         let all = DefaultResolver::default().resolve(uri, config, timeout)?;
         let mut out = self.empty();
         for a in all.iter().filter(|a| crate::audible::global(a.ip())) {

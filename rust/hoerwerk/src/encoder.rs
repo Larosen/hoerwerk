@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::chapters::{chapter_title, clean_titles};
 use crate::media::{self, AUDIO_DEMUXERS, command, ffmpeg_bin, ffprobe_bin, probe_cached};
@@ -970,6 +970,7 @@ pub fn looks_generic(chapters: &[Chapter]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     /// ffmpeg ends a value at a carriage return or a NUL: the title "One\rTwo" became "One", and after a NUL the
     /// rest of the title was read as a line of its own. Needs ffmpeg for the round trip.

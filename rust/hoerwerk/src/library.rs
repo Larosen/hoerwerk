@@ -1028,7 +1028,6 @@ fn py_str(v: &Value) -> String {
     }
 }
 
-/// os.path.relpath for a folder inside the library ("." for the library itself).
 /// A name in an old code page that could not be given its UTF-8 spelling (read-only, or that name is taken): said
 /// once, instead of the book silently missing.
 fn unreadable_name(path: &Path) {
@@ -1048,6 +1047,7 @@ fn unreadable_name(path: &Path) {
     }
 }
 
+/// os.path.relpath for a folder inside the library ("." for the library itself).
 pub fn rel_of(root: &Path, folder: &Path) -> String {
     match folder.strip_prefix(root) {
         Ok(r) if r.as_os_str().is_empty() => ".".into(),
