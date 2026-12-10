@@ -50,6 +50,10 @@ must never reach a release.
    `playwright.config.ts`) and go through the changed flow by hand or with a short Playwright script: as admin and as
    a family account, at 1280 px and at phone width (390 px), in German and in English, light and dark. Try the
    unhappy paths too: empty and invalid input, a server error (`page.route(…)` answering 500), no network.
+   Anything that reaches the shops (matching, search terms, lookups) is also tried **with the internet** and with
+   the files real collections hold – umlauts in tags and names in old code pages (ID3v1, Windows-1252, DOS 850),
+   a Mac's decomposed letters, long names, odd characters: what the offline tests' stand-ins answer cannot show
+   that a real shop finds nothing.
 2. **Red, then green.** Write the test that fails without the fix, watch it fail, then fix. A bug found by hand gets
    a test in `e2e/` or `contract/` so it cannot come back.
 3. **Keep the guards complete.** They find whole classes of mistakes, but only where they look:
@@ -68,8 +72,9 @@ must never reach a release.
    requests go through `http::Call`, whose errors are already in words.
 5. **Run the checks CI runs:** `cargo fmt --check`, `cargo clippy --release --all-targets --locked -- -D warnings`,
    `cargo test`, the contract tests, `python3 tests/test_i18n.py`, `npm run check`, `npm run build`,
-   `npx playwright test`. The click-through tests run without internet (a dead proxy in `playwright.config.ts`),
-   so they never depend on a catalog answering.
+   `npx playwright test`. The click-through tests run without internet (a dead proxy in `playwright.config.ts`)
+   and the contract tests without shop lookups, so they never depend on a catalog answering; `HW_LIVE=1 python3 -m
+   unittest test_contract.Internet` (in `contract/`) asks the real shops, and CI does so weekly.
 
 ## README screenshots
 

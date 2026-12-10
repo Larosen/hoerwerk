@@ -1051,7 +1051,8 @@ fn asin_rx() -> &'static fancy_regex::Regex {
 /// Folder/tag text -> search keywords: drop rip cruft, years, CD numbers, brackets.
 pub fn clean_query(text: &str) -> String {
     let noise = rx!(NOISE);
-    let s = sub(asin_rx(), text, " ");
+    let text = crate::charset::nfc(text);
+    let s = sub(asin_rx(), &text, " ");
     let s = sub(rx!(r"(?<=\w)(\w*)\((\w{1,3})\)(?=[\s\-:,.!?]|$)"), &s, "$1$2");
     let s = s.replace('_', " ");
     let s = sub(rx!(r"(?<=\w)\.(?=\w{2,})"), &s, " ");
@@ -1084,7 +1085,7 @@ pub fn find_asin(texts: &[&str]) -> Option<String> {
 }
 
 fn fold(text: &str) -> String {
-    let s = text
+    let s = crate::charset::nfc(text)
         .to_lowercase()
         .replace('ß', "ss")
         .replace('ä', "ae")
@@ -3231,6 +3232,14 @@ mod tests {
 
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn a_macs_decomposed_umlaut_is_the_same_letter() {
+        let mac = "Die Ka\u{308}nguru-Offenbarung";
+        assert_eq!(clean_query(mac), "Die Känguru Offenbarung");
+        assert_eq!(fold(mac), fold("Die Känguru-Offenbarung"));
+        assert_eq!(fold(mac), "die kaenguru offenbarung");
+    }
 
     #[test]
     fn like_python() {

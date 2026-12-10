@@ -547,6 +547,33 @@ pub fn run_output(argv: &[String], timeout: Duration) -> Option<(i32, Vec<u8>, S
     ))
 }
 
+/// ffprobe's JSON with every tag byte as it is in the file: by default ffprobe puts "�" in place of whatever is not
+/// UTF-8 – the umlauts of ID3v1 tags (Latin-1 by definition) and of tags written by older programs – and then the
+/// letter is gone for good. `charset::decode` reads those bytes instead.
+pub const PRINT_JSON: &str = "json=sv=ignore";
+
+/// Runs ffprobe with `args` (which ask for `PRINT_JSON`) and reads its answer; {} when it gives none. An ffprobe
+/// too old for the option is asked once more the old way.
+pub fn probe_json(args: &[String], path: &Path, timeout: Duration) -> Value {
+    let ask = |args: &[String]| {
+        let (_, out, err) = command(&ffprobe_bin(), args, &[path], &[], "")
+            .ok()
+            .and_then(|argv| run_output(&argv, timeout))?;
+        Some((serde_json::from_str::<Value>(&crate::charset::decode(&out)).ok(), err))
+    };
+    match ask(args) {
+        Some((Some(data), _)) => data,
+        Some((None, err)) if err.contains("'sv'") => {
+            let plain: Vec<String> = args
+                .iter()
+                .map(|a| if a == PRINT_JSON { "json".to_string() } else { a.clone() })
+                .collect();
+            ask(&plain).and_then(|(data, _)| data).unwrap_or(json!({}))
+        }
+        _ => json!({}),
+    }
+}
+
 /// {duration, tags, bit_rate, sample_rate, channels, audio_codec, cover_codec} – like meta.probe.
 pub fn probe(path: &Path) -> Value {
     let args: Vec<String> = [
@@ -557,7 +584,7 @@ pub fn probe(path: &Path) -> Value {
         "-format_whitelist",
         AUDIO_DEMUXERS,
         "-print_format",
-        "json",
+        PRINT_JSON,
         "-show_format",
         "-show_streams",
     ]
@@ -565,11 +592,7 @@ pub fn probe(path: &Path) -> Value {
     .map(|s| s.to_string())
     .chain([path.display().to_string()])
     .collect();
-    let data: Value = command(&ffprobe_bin(), &args, &[path], &[], "")
-        .ok()
-        .and_then(|argv| run_output(&argv, Duration::from_secs(60)))
-        .and_then(|(_, out, _)| serde_json::from_slice(&out).ok())
-        .unwrap_or(json!({}));
+    let data = probe_json(&args, path, Duration::from_secs(60));
     let fmt = &data["format"];
     let mut tags: Map<String, Value> = fmt["tags"]
         .as_object()
