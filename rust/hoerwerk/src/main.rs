@@ -15,6 +15,7 @@ mod audible;
 mod authlog;
 mod autofix;
 mod chapters;
+mod charset;
 mod config;
 mod db;
 mod difflib;

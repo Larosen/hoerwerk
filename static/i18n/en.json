@@ -2116,5 +2116,8 @@
  "Adresse nicht gefunden (DNS)": "Address not found (DNS)",
  "Verbindung abgelehnt": "Connection refused",
  "Netz oder Rechner nicht erreichbar": "Network or host unreachable",
- "keine Antwort (Zeitüberschreitung)": "no answer (timeout)"
+ "keine Antwort (Zeitüberschreitung)": "no answer (timeout)",
+ "Name in UTF-8 umgeschrieben (er war im alten Windows-Zeichensatz gespeichert): {name}": "Name rewritten in UTF-8 (it was stored in an old Windows character set): {name}",
+ "{n} Namen in UTF-8 umgeschrieben (sie waren im alten Windows-Zeichensatz gespeichert): {name}": "{n} names rewritten in UTF-8 (they were stored in an old Windows character set): {name}",
+ "Name nicht lesbar (alter Windows-Zeichensatz, nicht UTF-8) und nicht umzubenennen: {name}": "Name not readable (old Windows character set, not UTF-8) and could not be renamed: {name}"
 }

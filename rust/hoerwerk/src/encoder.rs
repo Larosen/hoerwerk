@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use crate::chapters::{chapter_title, clean_titles};
 use crate::media::{self, AUDIO_DEMUXERS, command, ffmpeg_bin, ffprobe_bin, probe_cached};
@@ -325,14 +325,9 @@ pub fn ffmetadata(chapters: &[Chapter], total: f64, tags: &[(&str, &str)]) -> St
 pub fn file_chapters(path: &Path) -> Vec<Chapter> {
     let mut args = s(&["-v", "error"]);
     args.extend(safe_input());
-    args.extend(s(&["-print_format", "json", "-show_chapters"]));
+    args.extend(s(&["-print_format", media::PRINT_JSON, "-show_chapters"]));
     args.push(p(path));
-    let Ok(argv) = command(&ffprobe_bin(), &args, &[path], &[], "") else {
-        return Vec::new();
-    };
-    let data: Value = media::run_output(&argv, Duration::from_secs(60))
-        .and_then(|(_, o, _)| serde_json::from_slice(&o).ok())
-        .unwrap_or(json!({}));
+    let data = media::probe_json(&args, path, Duration::from_secs(60));
     data["chapters"]
         .as_array()
         .into_iter()
@@ -975,6 +970,7 @@ pub fn looks_generic(chapters: &[Chapter]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     /// ffmpeg ends a value at a carriage return or a NUL: the title "One\rTwo" became "One", and after a NUL the
     /// rest of the title was read as a line of its own. Needs ffmpeg for the round trip.

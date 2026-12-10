@@ -164,7 +164,34 @@ jobs:
         run: |
           ../rust/target/release/hw-run --status
           FFMPEG="$RUNNER_TEMP/ffmpeg/bin/ffmpeg" FFPROBE="$RUNNER_TEMP/ffmpeg/bin/ffprobe" \
-            python -m unittest test_contract.Pipeline test_contract.Processing test_contract.Library -v
+            python -m unittest test_contract.Pipeline test_contract.Processing test_contract.Library \
+              test_contract.Encodings -v
+
+  # With the internet, as at home: the shops' real answers to the texts of real files (umlauts in old tags, matching).
+  # Every other job runs offline on purpose; this one runs weekly and by hand, and a shop that is away does not hold
+  # up the image.
+  live:
+    needs: build
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with:
+          name: programs
+          path: rust/target/release
+      - run: chmod +x rust/target/release/hoerwerk rust/target/release/hw-run rust/target/release/hw-tags
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
+        with:
+          python-version: "3.15"
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Against the real shops
+        working-directory: contract
+        env:
+          HW_LIVE: "1"
+        run: python -m unittest test_contract.Internet -v
 
   frontend:
     needs: build

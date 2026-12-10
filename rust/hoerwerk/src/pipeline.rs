@@ -2290,10 +2290,11 @@ impl Pipeline {
             self.note(t("Eingangsordner nicht gefunden", &[]));
             return Vec::new();
         }
-        let mut names: Vec<String> = match std::fs::read_dir(&self.inbox) {
+        // a name stored in an old code page is shown in its UTF-8 spelling, but found on disk by its own bytes
+        let mut names: Vec<(String, PathBuf)> = match std::fs::read_dir(&self.inbox) {
             Ok(rd) => rd
                 .flatten()
-                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .map(|e| (crate::charset::name(&e.file_name()), e.path()))
                 .collect(),
             Err(e) => {
                 // e.g. no read permission (PUID/PGID): shown on the page instead of an empty inbox
@@ -2301,14 +2302,13 @@ impl Pipeline {
                 return Vec::new();
             }
         };
-        names.sort_by_cached_key(|n| natural_key(n));
+        names.sort_by_cached_key(|(n, _)| natural_key(n));
         let mut added = Vec::new();
         let mut present: HashSet<PathBuf> = HashSet::new();
-        for name in names {
+        for (name, path) in names {
             if !visible(&name) {
                 continue;
             }
-            let path = self.inbox.join(&name);
             if std::fs::symlink_metadata(&path).is_ok_and(|m| m.file_type().is_symlink()) {
                 continue; // never follow links out of the inbox
             }
@@ -2354,6 +2354,11 @@ impl Pipeline {
                 continue;
             }
             drop(watch);
+            // names in an old code page get their UTF-8 spelling first: every later step finds the files by name
+            let (path, renamed) = crate::charset::utf8_names(&path);
+            if !renamed.is_empty() {
+                text::info(&name, &renamed_note(&renamed));
+            }
             let units = book_units(&path);
             if units.is_empty() {
                 continue;
@@ -2592,6 +2597,8 @@ impl Pipeline {
                 j.pack.clone(),
             )
         };
+        // names copied from a Mac spell "ä" as "a" + "¨": the same letter for every search and comparison
+        let (name, rel) = (crate::charset::nfc(&name), crate::charset::nfc(&rel));
         if !source.exists() {
             return Err(PipeError::Failed(t(
                 "Quelle nicht mehr vorhanden: {path}",
@@ -4819,6 +4826,21 @@ fn book_event(app: &Arc<App>, slot: &JobRef) {
             Some(4),
         ),
         _ => {}
+    }
+}
+
+/// The log line for names that were given their UTF-8 spelling.
+pub fn renamed_note(renamed: &[String]) -> String {
+    let first = renamed.last().map(String::as_str).unwrap_or("");
+    match renamed.len() {
+        1 => t(
+            "Name in UTF-8 umgeschrieben (er war im alten Windows-Zeichensatz gespeichert): {name}",
+            &[("name", first)],
+        ),
+        n => t(
+            "{n} Namen in UTF-8 umgeschrieben (sie waren im alten Windows-Zeichensatz gespeichert): {name}",
+            &[("n", &n.to_string()), ("name", first)],
+        ),
     }
 }
 

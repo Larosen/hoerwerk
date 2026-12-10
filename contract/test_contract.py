@@ -17,6 +17,7 @@ import signal
 import sqlite3
 import subprocess
 import time
+import unicodedata
 import unittest
 import urllib.parse
 from typing import Optional
@@ -2137,6 +2138,128 @@ class Library(unittest.TestCase):
                                   "asin": "B0EDITION2"}, 200)):
                 status, data = admin.call("POST", "/api/requests", {"book": {**book, **extra}}, expect=None)
                 self.assertEqual(status, want, (extra, data))
+        finally:
+            s.cleanup()
+
+
+def bare_mp3(seconds: float = 1.5) -> bytes:
+    """MPEG audio without any tag, to put hand-made tags around it."""
+    return subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", f"sine=f=440:d={seconds}", "-ar", "22050",
+                           "-ac", "1", "-c:a", "libmp3lame", "-b:a", "32k", "-map_metadata", "-1", "-id3v2_version", "0",
+                           "-f", "mp3", "-"], check=True, capture_output=True).stdout
+
+
+def id3v2(frames: list, version: int = 4) -> bytes:
+    """An ID3v2 tag from (frame id, text encoding byte, raw text) – the bytes exactly as given, right or wrong."""
+    def syncsafe(n: int) -> bytes:
+        return bytes([(n >> 21) & 127, (n >> 14) & 127, (n >> 7) & 127, n & 127])
+    body = b""
+    for fid, encoding, text in frames:
+        data = bytes([encoding]) + text
+        body += fid.encode() + (syncsafe(len(data)) if version == 4 else len(data).to_bytes(4, "big")) + b"\0\0" + data
+    return b"ID3" + bytes([version, 0, 0]) + syncsafe(len(body)) + body
+
+
+def id3v1(artist: bytes, album: bytes) -> bytes:
+    def pad(b: bytes, n: int) -> bytes:
+        return b[:n].ljust(n, b"\0")
+    return b"TAG" + pad(b"Kapitel 1", 30) + pad(artist, 30) + pad(album, 30) + b"2009" + pad(b"", 30) + bytes([255])
+
+
+class Encodings(unittest.TestCase):
+    """Umlauts as old collections store them: names and tags in Windows-1252 or DOS code page 850 instead of UTF-8,
+    and macOS's decomposed letters ("a" + combining diaeresis). Every book is found, and its search term carries the
+    umlaut itself – not "�", which no shop finds."""
+
+    def test_umlauts_in_old_encodings_reach_the_search(self):
+        s = Server()
+        inbox, library = os.fsencode(s.inbox), os.fsencode(s.library)
+        audio = bare_mp3()
+
+        def put(path: bytes, data: bytes) -> None:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "wb") as fh:
+                fh.write(data)
+        # a folder copied from an old share or unpacked from a Windows ZIP: name and files in Windows-1252
+        put(library + b"/Patrick S\xfcskind/Das Parf\xfcm/01 - Gr\xfc\xdfe.mp3", audio)
+        try:
+            s.start()
+            admin = Client(s, ADMIN["name"], ADMIN["password"])
+            admin.wait(lambda: admin.get("/api/library")["books"] == 1, 30, what="the Windows-1252 folder is read")
+            self.assertEqual([b["path"] for b in admin.get("/api/library/books")["books"]], ["Patrick Süskind/Das Parfüm"])
+            self.assertEqual(sorted(os.listdir(os.path.join(s.library, "Patrick Süskind", "Das Parfüm"))), ["01 - Grüße.mp3"])
+
+            incoming = os.path.join(os.fsencode(s.dir), b".incoming")
+            # copied from a Mac: "a" + combining diaeresis; the job keeps the name the folder has on disk
+            mac = unicodedata.normalize("NFD", "Marc-Uwe Kling - Die Känguru-Offenbarung")
+            books = {
+                b"Marc-Uwe Kling - Die K\xe4nguru-Chroniken": (b"01 - Gr\xfc\xdfe.mp3", audio),
+                b"tagged-utf8-but-latin1": (b"01.mp3", id3v2([("TALB", 3, "Das Känguru-Manifest".encode("cp1252")),
+                                                              ("TPE1", 3, b"Marc-Uwe Kling")]) + audio),
+                b"id3v1-windows": (b"01.mp3", audio + id3v1(b"Marc-Uwe Kling", "Die Känguru-Apokryphen".encode("cp1252"))),
+                b"id3v1-dos": (b"01.mp3", audio + id3v1(b"Marc-Uwe Kling", "Die Känguru-Rebellion".encode("cp850"))),
+                mac.encode(): (b"01.mp3", audio),
+            }
+            for folder, (file, data) in books.items():
+                put(incoming + b"/" + folder + b"/" + file, data)
+                os.rename(incoming + b"/" + folder, inbox + b"/" + folder)
+            s.scan_now()
+            want = {"Marc-Uwe Kling - Die Känguru-Chroniken": "Marc Uwe Kling Die Känguru Chroniken",
+                    "tagged-utf8-but-latin1": "Das Känguru Manifest Marc Uwe Kling",
+                    "id3v1-windows": "Die Känguru Apokryphen Marc Uwe Kling",
+                    "id3v1-dos": "Die Känguru Rebellion Marc Uwe Kling",
+                    mac: "Marc Uwe Kling Die Känguru Offenbarung"}
+
+            def settled():
+                jobs = {j["name"]: j for j in admin.get("/api/audiobooks")["jobs"]}
+                if all(jobs.get(n, {}).get("status") in ("done", "failed", "review") for n in want):
+                    return jobs
+                return None
+            jobs = admin.wait(settled, 90, what="all five books read")
+            self.assertEqual({n: jobs[n]["hints"]["query"] for n in want}, want)
+            for name in want:
+                self.assertEqual(jobs[name]["status"], "done", jobs[name])
+            filed = sorted(b["path"] for b in admin.get("/api/library/books")["books"])
+            # no tags and no lookup (matching is off here): filed under the folder's name – with its umlaut
+            self.assertIn("Unbekannt/Marc-Uwe Kling - Die Känguru-Chroniken", filed)
+            self.assertIn("Unbekannt/Marc-Uwe Kling - Die Känguru-Offenbarung", filed)
+            self.assertFalse(any("�" in p or "̈" in p for p in filed), filed)
+            logs = " ".join(e["text"] for e in admin.get("/api/logs?after=0&level=info")["entries"])
+            self.assertIn("3 Namen in UTF-8 umgeschrieben", logs, "the renames are noted in the log")
+        finally:
+            s.cleanup()
+
+
+@unittest.skipUnless(os.environ.get("HW_LIVE") == "1", "asks the real shops – HW_LIVE=1 (weekly in CI, and by hand)")
+class Internet(unittest.TestCase):
+    """With the internet, as at home: what no stand-in can show – the shops' real answers to the texts of real files.
+    Every other test runs offline on purpose (the same result on every run, no load on the shops)."""
+
+    def test_old_tags_find_the_book_at_audible(self):
+        s = Server({"MATCH_MODE": "auto", "METADATA_FALLBACK": "true", "AUDIBLE_REGION": "de"})
+        try:
+            s.start()
+            admin = Client(s, ADMIN["name"], ADMIN["password"])
+            found = admin.call("POST", "/api/search/books", {"query": "Die Känguru-Chroniken", "language": "de"})["books"]
+            self.assertEqual((found[0]["title"], found[0]["authors"]), ("Die Känguru-Chroniken", ["Marc-Uwe Kling"]))
+            # an MP3 whose only tag is ID3v1 (Latin-1 by definition): the umlaut has to reach the shop
+            folder = os.path.join(s.dir, ".incoming", "alt")
+            os.makedirs(folder)
+            with open(os.path.join(folder, "01.mp3"), "wb") as fh:
+                fh.write(bare_mp3() + id3v1(b"Marc-Uwe Kling", "Die Känguru-Chroniken".encode("cp1252")))
+            os.rename(folder, os.path.join(s.inbox, "alt"))
+            s.scan_now()
+
+            def looked_up():
+                job = next((j for j in admin.get("/api/audiobooks")["jobs"] if j["name"] == "alt"), None)
+                return job if job and job["status"] in ("done", "review", "failed") else None
+            job = admin.wait(looked_up, 180, what="the shops answered: " + s.output()[-600:])
+            self.assertEqual(job["hints"]["query"], "Die Känguru Chroniken Marc Uwe Kling")
+            # Audible found the book (for "K\ufffdnguru" it finds nothing); which candidate comes first is up to the
+            # runtime, and this file lasts a second and a half
+            audible = [c for c in job["candidates"] if c["source"] == "audible"]
+            self.assertTrue(audible, job["candidates"][:3])
+            self.assertEqual((audible[0]["title"], audible[0]["authors"]), ("Die Känguru-Chroniken", ["Marc-Uwe Kling"]))
         finally:
             s.cleanup()
 

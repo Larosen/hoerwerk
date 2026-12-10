@@ -407,9 +407,23 @@ impl LibraryIndex {
             let Ok(rd) = std::fs::read_dir(&folder) else { continue };
             let (mut dirs, mut audio) = (Vec::new(), Vec::new());
             for e in rd.flatten() {
-                let name = e.file_name().to_string_lossy().into_owned();
-                let path = e.path();
+                let mut path = e.path();
                 let Ok(ft) = e.file_type() else { continue };
+                if e.file_name().to_str().is_none() {
+                    // stored in an old code page: unreadable under the name every other step would use for it
+                    let shown = crate::charset::name(&e.file_name());
+                    if shown.starts_with(['_', '.']) || crate::trash::system_folder(&shown) {
+                        continue; // not read anyway
+                    }
+                    let (now, renamed) = crate::charset::utf8_names(&path);
+                    if renamed.is_empty() {
+                        unreadable_name(&path);
+                        continue;
+                    }
+                    crate::text::info("Bibliothek", &crate::pipeline::renamed_note(&renamed));
+                    path = now;
+                }
+                let name = crate::charset::name(path.file_name().unwrap_or_default());
                 if ft.is_dir() {
                     if !name.starts_with('_') && !crate::trash::system_folder(&name) {
                         dirs.push(name);
@@ -1011,6 +1025,25 @@ fn py_str(v: &Value) -> String {
         Value::Null => String::new(),
         Value::String(x) => x.clone(),
         other => other.to_string(),
+    }
+}
+
+/// A name in an old code page that could not be given its UTF-8 spelling (read-only, or that name is taken): said
+/// once, instead of the book silently missing.
+fn unreadable_name(path: &Path) {
+    static SAID: LazyLock<Mutex<BTreeSet<PathBuf>>> = LazyLock::new(Default::default);
+    if SAID
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(path.to_path_buf())
+    {
+        crate::text::warn(
+            "Bibliothek",
+            &crate::text::t(
+                "Name nicht lesbar (alter Windows-Zeichensatz, nicht UTF-8) und nicht umzubenennen: {name}",
+                &[("name", &crate::charset::name(path.as_os_str()))],
+            ),
+        );
     }
 }
 
