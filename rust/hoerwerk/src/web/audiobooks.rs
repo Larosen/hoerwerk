@@ -259,12 +259,15 @@ pub async fn tidy_chapters(app: Arc<App>, req: Req, _: Params) -> Reply {
             .collect();
         return json_reply(json!({"changed": plan.changed(), "total": rows.len(), "rows": rows}));
     }
+    // the book keeps the dates its files had: new names are no reason for it to look newly added
+    let before = app.library.times_before(&rel);
     match blocking(move || a.pipeline.tidy_file(&a, &f, &book, &name)).await {
         Ok(Some((n, first, last))) => {
             // Audiobookshelf reads the chapters from metadata.json first: give it the same names, then let
             // the media servers read the book again
             let chapters = crate::encoder::file_chapters(&file);
             let sidecar = crate::tagger::rename_abs_chapters(&folder, &chapters).unwrap_or(false);
+            app.library.put_back_times(&rel, before);
             crate::mediaservers::request_scans(&app);
             app.audit(&req.user_name(), &req.ip, "library_chapters", &rel);
             let (a, r) = (app.clone(), rel.clone());
@@ -290,6 +293,7 @@ pub async fn tidy_chapters(app: Arc<App>, req: Req, _: Params) -> Reply {
                         .count()
                 });
             if stale > 0 && crate::tagger::rename_abs_chapters(&folder, &chapters).unwrap_or(false) {
+                app.library.put_back_times(&rel, before);
                 crate::mediaservers::request_scans(&app);
                 app.audit(&req.user_name(), &req.ip, "library_chapters", &rel);
                 let (first, last) = (chapters[0].title.clone(), chapters[chapters.len() - 1].title.clone());

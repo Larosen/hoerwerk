@@ -283,6 +283,7 @@ class FakeMediaServers:
         self.calls = []
         self.extra_items = []                  # further library items a test puts in (id, relPath, path)
         self.plex_albums = []                  # Plex albums: {ratingKey, addedAt, tracks: [{ratingKey, addedAt, file}]}
+        self.on_refresh = None                 # called when Hörwerk asks Plex to read the files
         fake = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -317,6 +318,9 @@ class FakeMediaServers:
                 elif path == "/api/libraries":
                     out = {"libraries": [{"id": "lib-books", "name": "Hörbücher", "mediaType": "book"},
                                          {"id": "lib-pods", "name": "Podcasts", "mediaType": "podcast"}]}
+                elif path == "/library/sections/7/refresh":
+                    if fake.on_refresh:
+                        fake.on_refresh()
                 elif path == "/library/sections/7/all" and self.command == "GET":
                     albums = sorted(fake.plex_albums, key=lambda a: -a["addedAt"])
                     out = {"MediaContainer": {"Metadata": [{"ratingKey": a["ratingKey"], "addedAt": a["addedAt"]}

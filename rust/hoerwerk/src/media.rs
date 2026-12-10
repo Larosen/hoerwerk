@@ -634,16 +634,175 @@ pub fn probe(path: &Path) -> Value {
     info
 }
 
-static CACHE: LazyLock<Mutex<HashMap<PathBuf, (f64, Value)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static CACHE: LazyLock<Mutex<HashMap<PathBuf, (Stamp, Value)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// What tells that a file changed: its modification time, size and status-change time. Hörwerk puts the
+/// modification time of a reworked book back (see `Times`), the status-change time it cannot: a cache keyed by
+/// this sees every rewrite.
+pub type Stamp = (f64, u64, i64, i64);
+
+pub fn stamp(path: &Path) -> Option<Stamp> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(path).ok()?;
+    let modified = m
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_secs_f64();
+    Some((modified, m.len(), m.ctime(), m.ctime_nsec()))
+}
 
 pub fn mtime(path: &Path) -> Option<f64> {
     let m = std::fs::metadata(path).ok()?.modified().ok()?;
     Some(m.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs_f64())
 }
 
-/// probe() cached by modification time (meta.cache.probe); {} when the file is gone.
+/// The dates of a book's files and folder, taken before Hörwerk rewrites it (tags, chapters, cover, filed anew) and
+/// put back afterwards: a reworked book is not a new one for the programs that go by the files' dates. Paths are
+/// relative to the book's folder ("" is the folder itself); times in seconds since 1970 (modified, accessed).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Times {
+    entries: Vec<(String, f64, f64)>,
+}
+
+/// Disc folders (CD1, CD2) and a little more; a folder deeper than this is no book's.
+const TIMES_DEPTH: usize = 3;
+const TIMES_MAX: usize = 5000;
+
+fn secs(t: std::io::Result<std::time::SystemTime>) -> Option<f64> {
+    Some(t.ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_secs_f64())
+}
+
+fn system_time(secs: f64) -> std::time::SystemTime {
+    std::time::UNIX_EPOCH + Duration::from_secs_f64(secs.max(0.0))
+}
+
+impl Times {
+    /// The dates as they are now (empty when the folder is not there).
+    pub fn of(folder: &Path) -> Times {
+        let mut entries = Vec::new();
+        let Ok(m) = std::fs::metadata(folder) else {
+            return Times::default();
+        };
+        if !m.is_dir() {
+            return Times::default();
+        }
+        let (Some(md), Some(ac)) = (secs(m.modified()), secs(m.accessed())) else {
+            return Times::default();
+        };
+        entries.push((String::new(), md, ac));
+        fn walk(dir: &Path, rel: &str, depth: usize, out: &mut Vec<(String, f64, f64)>) {
+            let Ok(rd) = std::fs::read_dir(dir) else { return };
+            for e in rd.flatten() {
+                if out.len() >= TIMES_MAX {
+                    return;
+                }
+                let Ok(meta) = std::fs::symlink_metadata(e.path()) else {
+                    continue;
+                };
+                if meta.file_type().is_symlink() {
+                    continue;
+                }
+                let name = e.file_name().to_string_lossy().into_owned();
+                let path = if rel.is_empty() { name } else { format!("{rel}/{name}") };
+                if let (Some(md), Some(ac)) = (secs(meta.modified()), secs(meta.accessed())) {
+                    out.push((path.clone(), md, ac));
+                }
+                if meta.is_dir() && depth < TIMES_DEPTH {
+                    walk(&e.path(), &path, depth + 1, out);
+                }
+            }
+        }
+        walk(folder, "", 1, &mut entries);
+        Times { entries }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// The book's own date: the newest audio file (what the library shows and compares).
+    pub fn audio(&self) -> Option<f64> {
+        self.entries
+            .iter()
+            .filter(|(p, _, _)| !p.is_empty() && is_audio(p))
+            .map(|(_, m, _)| *m)
+            .reduce(f64::max)
+    }
+
+    /// Puts the dates back into `folder` (the book's folder now – it may have moved): every file and folder that
+    /// was there gets its own date, one that is new (a cover, the M4B of a book filed anew) the book's date. Files
+    /// first, the folders last, the deepest first – writing into a folder changes its date. Returns how many dates
+    /// were set; one that cannot be set (another owner, a share without dates) is left as it is.
+    pub fn put_back(&self, folder: &Path) -> usize {
+        let Some(book) = self
+            .audio()
+            .or_else(|| self.entries.iter().map(|(_, m, _)| *m).reduce(f64::max))
+        else {
+            return 0;
+        };
+        let known: HashMap<&str, (f64, f64)> = self.entries.iter().map(|(p, m, a)| (p.as_str(), (*m, *a))).collect();
+        let now = Times::of(folder);
+        let mut todo: Vec<(&str, bool)> = Vec::new();
+        for (p, _, _) in &now.entries {
+            let is_dir = p.is_empty() || folder.join(p).is_dir();
+            todo.push((p.as_str(), is_dir));
+        }
+        // files before folders; deeper folders before the ones that hold them
+        todo.sort_by_key(|(p, is_dir)| {
+            (
+                *is_dir,
+                std::cmp::Reverse(p.matches('/').count() + usize::from(!p.is_empty())),
+            )
+        });
+        let mut set = 0;
+        for (p, _) in todo {
+            let (m, a) = known.get(p).copied().unwrap_or((book, book));
+            let path = if p.is_empty() {
+                folder.to_path_buf()
+            } else {
+                folder.join(p)
+            };
+            let times = std::fs::FileTimes::new()
+                .set_modified(system_time(m))
+                .set_accessed(system_time(a));
+            if std::fs::File::open(&path).and_then(|f| f.set_times(times)).is_ok() {
+                set += 1;
+            }
+        }
+        set
+    }
+
+    pub fn to_json(&self) -> Value {
+        json!(
+            self.entries
+                .iter()
+                .map(|(p, m, a)| json!([p, m, a]))
+                .collect::<Vec<_>>()
+        )
+    }
+
+    pub fn from_json(v: &Value) -> Times {
+        let entries = v
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|e| {
+                Some((
+                    e.get(0)?.as_str()?.to_string(),
+                    e.get(1)?.as_f64()?,
+                    e.get(2)?.as_f64()?,
+                ))
+            })
+            .collect();
+        Times { entries }
+    }
+}
+
+/// probe() cached by the file's stamp (time, size, status change); {} when the file is gone.
 pub fn probe_cached(path: &Path) -> Value {
-    let Some(mt) = mtime(path) else { return json!({}) };
+    let Some(mt) = stamp(path) else { return json!({}) };
     if let Some((t, v)) = CACHE.lock().unwrap_or_else(|p| p.into_inner()).get(path)
         && *t == mt
     {
@@ -715,7 +874,53 @@ pub fn image_type(data: &[u8]) -> Option<&'static str> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
+    use std::path::Path;
+
+    /// Sets a file's or folder's dates (modified and accessed) to `secs` since 1970.
+    pub fn date(path: &Path, secs: f64) {
+        let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs_f64(secs);
+        let times = std::fs::FileTimes::new().set_modified(at).set_accessed(at);
+        std::fs::File::open(path).unwrap().set_times(times).unwrap();
+    }
+
+    #[test]
+    fn a_reworked_book_gets_its_dates_back() {
+        use std::fs;
+        let dir = std::env::temp_dir().join(format!("hw-times-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("CD1")).unwrap();
+        fs::write(dir.join("CD1/01.mp3"), b"x").unwrap();
+        fs::write(dir.join("cover.jpg"), b"x").unwrap();
+        date(&dir.join("CD1/01.mp3"), 1_600_000_000.0);
+        date(&dir.join("cover.jpg"), 1_500_000_000.0);
+        date(&dir.join("CD1"), 1_600_000_100.0);
+        date(&dir, 1_600_000_200.0);
+        let before = super::Times::of(&dir);
+        assert_eq!(before.audio(), Some(1_600_000_000.0));
+        assert_eq!(super::Times::from_json(&before.to_json()), before);
+        // the rework: tags written, a picture replaced, a file that was not there
+        fs::write(dir.join("CD1/01.mp3"), b"xy").unwrap();
+        fs::write(dir.join("cover.jpg"), b"neu").unwrap();
+        fs::write(dir.join("metadata.json"), b"{}").unwrap();
+        assert_eq!(before.put_back(&dir), 5);
+        let m = |p: &str| super::mtime(&dir.join(p)).unwrap();
+        assert_eq!(m("CD1/01.mp3"), 1_600_000_000.0);
+        assert_eq!(m("cover.jpg"), 1_500_000_000.0);
+        assert_eq!(m("metadata.json"), 1_600_000_000.0, "a new file gets the book's date");
+        assert_eq!(m("CD1"), 1_600_000_100.0);
+        assert_eq!(
+            super::mtime(&dir).unwrap(),
+            1_600_000_200.0,
+            "the folder last: writing into it dates it"
+        );
+        // nothing there: nothing taken, nothing set
+        assert!(super::Times::of(&dir.join("nichtda")).is_empty());
+        assert!(super::Times::of(&dir.join("cover.jpg")).is_empty());
+        assert_eq!(super::Times::default().put_back(&dir), 0);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn leftovers_of_tools_are_no_audio() {
         for name in [

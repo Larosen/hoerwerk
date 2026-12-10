@@ -662,6 +662,22 @@ impl Plex {
         }
     }
 
+    /// Blocks until Plex has read the files after a scan was asked for (at most 15 minutes). Blocking.
+    pub fn wait_scanned(&self) {
+        let c = self.load();
+        std::thread::sleep(Duration::from_secs(2));
+        let end = now() + 900.0;
+        while now() < end
+            && self
+                .sections()
+                .ok()
+                .and_then(|s| s.into_iter().find(|x| x["key"] == c["section"]))
+                .is_some_and(|s| s["refreshing"] == true)
+        {
+            std::thread::sleep(Duration::from_secs(5));
+        }
+    }
+
     /// After a scan: the books Hörwerk rewrote that Plex now dates as just added get back the date Hörwerk first
     /// saw them (album and tracks; music libraries only, where Plex keeps audiobooks). Returns how many. Blocking.
     pub fn restore_added(&self) -> Res<usize> {
@@ -681,11 +697,7 @@ impl Plex {
             return Ok(0);
         }
         // the dates are only there once Plex has read the files
-        std::thread::sleep(Duration::from_secs(2));
-        let end = now() + 900.0;
-        while now() < end && section(self.sections()?).is_some_and(|s| s["refreshing"] == true) {
-            std::thread::sleep(Duration::from_secs(5));
-        }
+        self.wait_scanned();
         let since = kept.values().map(|(_, at)| *at).fold(f64::MAX, f64::min) - 300.0;
         let albums = self.get(&format!(
             "/library/sections/{key}/all?type=9&sort=addedAt:desc&X-Plex-Container-Start=0&X-Plex-Container-Size=200"
@@ -1209,16 +1221,26 @@ pub fn request_scans(app: &Arc<crate::app::App>) {
     if app.plex.configured() {
         let a = app.clone();
         app.plex.debounce.later(scan_delay(), move || {
+            let asked = now();
             if let Some(e) = a.plex.scan_now() {
                 a.notifier
                     .send("plex_error", &t("Plex: Einlesen fehlgeschlagen", &[]), &e, None);
                 return;
+            }
+            // Plex has read the new files: the reworked books get their dates back (it skips a folder whose
+            // date did not change, so not before)
+            if a.library.holds_times() {
+                a.plex.wait_scanned();
+                a.library.put_back_held(asked);
             }
             // a book Hörwerk only rewrote stays where it was under "recently added"
             if let Err(e) = a.plex.restore_added() {
                 text::warn("Plex", &e.message);
             }
         });
+    } else {
+        // no Plex (any more): nothing to wait for
+        app.library.put_back_held(f64::MAX);
     }
 }
 

@@ -241,10 +241,12 @@ pub fn retarget(app: &Arc<App>, rel: &str) -> Result<Option<Retargeted>, String>
         book[key] = value;
     }
     let settings = Value::Object(app.settings());
+    let before = app.library.times_before(rel);
     tagger::write_tags(&file, &book, &settings, None)?;
     if folder.join(tagger::METADATA_FILE).is_file() {
         let _ = tagger::write_abs_metadata(&folder, &book, &encoder::file_chapters(&file), dur);
     }
+    app.library.put_back_times(rel, before);
     app.library.refresh(rel);
     app.health.recheck(app, rel);
     Ok(Some(Retargeted {
@@ -457,6 +459,7 @@ fn fill_from(
         return Ok((0, book));
     }
     let settings = Value::Object(app.settings());
+    let before = app.library.times_before(rel);
     // the tags are rewritten in place: same file, same place in the library; the picture stays when there is no new one
     tagger::write_tags(file, &book, &settings, cover.clone())?;
     if let Some(c) = &cover {
@@ -467,6 +470,7 @@ fn fill_from(
         let dur = media::probe_cached(file)["duration"].as_f64().unwrap_or(0.0);
         let _ = tagger::write_abs_metadata(folder, &book, &encoder::file_chapters(file), dur);
     }
+    app.library.put_back_times(rel, before);
     app.library.refresh(rel);
     app.health.recheck(app, rel);
     Ok((added, book))

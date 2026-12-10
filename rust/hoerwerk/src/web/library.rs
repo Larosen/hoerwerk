@@ -458,6 +458,7 @@ pub async fn put_cover(app: Arc<App>, mut req: Req, _: HashMap<String, String>) 
 
 fn set_cover(app: &Arc<App>, rel: &str, folder: &Path, data: Vec<u8>, ctype: &str) -> Result<(), String> {
     let name = if ctype == "image/png" { "cover.png" } else { "cover.jpg" };
+    let before = app.library.times_before(rel);
     // one cover file: the other kind would win or confuse a media server
     for other in COVER_FILES.iter().filter(|f| **f != name && f.starts_with("cover.")) {
         let _ = std::fs::remove_file(folder.join(other));
@@ -470,6 +471,7 @@ fn set_cover(app: &Arc<App>, rel: &str, folder: &Path, data: Vec<u8>, ctype: &st
     {
         crate::tagger::set_cover(&folder.join(file), data)?;
     }
+    app.library.put_back_times(rel, before);
     app.library.refresh(rel);
     app.health.recheck(app, rel);
     // an own picture: this is the admin's own work (a recording or a conference nobody sells, a cover made by hand).

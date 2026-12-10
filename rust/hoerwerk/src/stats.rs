@@ -24,7 +24,7 @@ pub fn period_days(period: &str) -> Option<Option<i64>> {
 
 #[derive(Default)]
 pub struct Stats {
-    sizes: Mutex<HashMap<PathBuf, (f64, u64)>>,
+    sizes: Mutex<HashMap<PathBuf, (crate::media::Stamp, u64)>>,
 }
 
 #[derive(Clone)]
@@ -191,7 +191,8 @@ impl Stats {
         let Some(folder) = self.folder(app, req_path, book) else {
             return 0;
         };
-        let Some(mtime) = crate::media::mtime(&folder) else {
+        // by the folder's stamp: a reworked book keeps its date, not its status-change time
+        let Some(mtime) = crate::media::stamp(&folder) else {
             return 0;
         };
         if let Some((m, s)) = self.sizes.lock().unwrap_or_else(|p| p.into_inner()).get(&folder)
