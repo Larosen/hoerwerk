@@ -1734,7 +1734,14 @@ pub fn from_dnb(rec: roxmltree::Node) -> Option<Value> {
     if title.is_empty() {
         return None;
     }
-    let (part_no, part_name) = (first("245", "n"), first("245", "p"));
+    // "[Teil 1]." is part 1, "[...]" a part without a number; the statement of responsibility (" / Hans Sarkowicz
+    // (Hg.) ; Sprecher: …") sometimes runs on in the part's name, which is no title any more
+    let part_no = first("245", "n")
+        .replace(['[', ']'], "")
+        .trim_end_matches('.')
+        .trim()
+        .to_string();
+    let part_name = marc_clean(first("245", "p").split(" / ").next().unwrap_or("")).replace(" : ", " – ");
     if !part_no.is_empty() {
         title = format!("{title} {part_no}");
     }
@@ -1750,18 +1757,23 @@ pub fn from_dnb(rec: roxmltree::Node) -> Option<Value> {
     };
     // the main entry (100) is the author – unless its role says otherwise ("Künstler", "Sprecher"): then it only
     // counts when no other field names an author
-    let mut others: Vec<String> = vec![];
+    let (mut others, mut editors, mut helpers): (Vec<String>, Vec<String>, Vec<String>) = (vec![], vec![], vec![]);
     for f in fields("100").into_iter().chain(fields("700")) {
         let main = f.attribute("tag") == Some("100");
         let role: Vec<String> = subs(f, "4").into_iter().chain(subs(f, "e")).collect();
         let has = |w: &[&str]| role.iter().any(|r| w.iter().any(|x| r.to_lowercase().contains(x)));
         let name = subs(f, "a").first().map(|a| marc_name(a)).unwrap_or_default();
+        if has(&["edt", "herausgeber"]) {
+            add(&mut editors, name.clone());
+        }
         if has(&["spk", "nrt", "sprecher", "erzähler"]) {
             add(&mut narrators, name);
         } else if has(&["aut", "verfasser"]) || (main && role.is_empty()) {
             add(&mut authors, name);
         } else if main {
             add(&mut others, name);
+        } else if has(&["ctb", "mitwirkender"]) {
+            add(&mut helpers, name);
         }
     }
     if authors.is_empty() {
@@ -1770,13 +1782,27 @@ pub fn from_dnb(rec: roxmltree::Node) -> Option<Value> {
         }
     }
     if authors.is_empty() {
-        // CDs often list everybody as "Mitwirkender": the first names of the statement of responsibility
-        // ("Martin Wehrle. Hörbuchbearb.: Anne Büntig …") are the authors
-        let resp = first("245", "c");
+        // CDs often list everybody as "Mitwirkender", anthologies only their editors: the first names of the
+        // statement of responsibility ("Martin Wehrle. Hörbuchbearb.: Anne Büntig …", "Hans Sarkowicz [und
+        // weitere] (Hg.)", "A/B/C (Hrsg.)") are the authors, then the editors
+        let resp = rx::sub(rx!(r"\[[^\]]*\]|\([^)]*\)"), &first("245", "c"), "");
         let head = resp.split(['.', ';']).next().unwrap_or("");
-        for n in rx::split(rx!(r"\s*(?:,|&|\bund\b)\s*"), head) {
+        for n in rx::split(rx!(r"\s*(?:,|&|/|\bund\b)\s*"), head) {
             let n = n.trim().to_string();
             if (1..=4).contains(&n.split_whitespace().count()) && !n.contains(':') {
+                add(&mut authors, n);
+            }
+        }
+        for n in editors {
+            add(&mut authors, n);
+        }
+    }
+    if authors.is_empty() {
+        // a live recording that names its author only as "Mitwirkender": the one, or the one the title names
+        let named = format!("{title} {subtitle}").to_lowercase();
+        let sole = helpers.len() == 1;
+        for n in helpers {
+            if sole || named.contains(&n.to_lowercase()) {
                 add(&mut authors, n);
             }
         }
@@ -3153,6 +3179,135 @@ mod tests {
         assert_eq!(books[0]["narrators"], json!(["David Elevenlabs"]));
         assert_eq!(marc_name("Gerda Strehlow, Gerda"), "Gerda Strehlow");
         assert_eq!(marc_name("Strehlow, Gerda"), "Gerda Strehlow");
+    }
+
+    #[test]
+    fn a_collection_in_the_national_library_gets_clean_authors_and_title() {
+        // real records of the German National Library (fields cut down): anthologies name only their editors, a
+        // live recording only its "Mitwirkender"; a part's title holds the statement of responsibility
+        let field = |tag: &str, subs: &[(&str, &str)]| {
+            let inner: String = subs
+                .iter()
+                .map(|(c, v)| format!(r#"<subfield code="{c}">{v}</subfield>"#))
+                .collect();
+            format!(r#"<datafield tag="{tag}" ind1=" " ind2=" ">{inner}</datafield>"#)
+        };
+        let person = |name: &str, roles: &[(&str, &str)]| {
+            let mut subs = vec![("a", name)];
+            for (e, four) in roles {
+                subs.extend([("e", *e), ("4", *four)]);
+            }
+            field("700", &subs)
+        };
+        let record = |title: Vec<(&str, &str)>, people: Vec<String>| {
+            let xml = format!(
+                "<record>{}{}{}{}</record>",
+                field("245", &title),
+                people.concat(),
+                field("300", &[("a", "3 CDs")]),
+                field("336", &[("a", "gesprochenes Wort"), ("b", "spw")])
+            );
+            let wrapped = format!(
+                "<searchRetrieveResponse><records><record><recordData>{xml}</recordData></record></records></searchRetrieveResponse>"
+            );
+            parse_dnb(&wrapped).unwrap().remove(0)
+        };
+        let four = json!([
+            "Hans Sarkowicz",
+            "Ulrich Herbert",
+            "Michael Krüger",
+            "Christiane Collorio"
+        ]);
+        // 1230763422: no person fields, "[und weitere]" and "(Hg.)" in the statement of responsibility
+        let b = record(
+            vec![
+                ("a", "Jahrhundertstimmen"),
+                ("n", "[Teil 1]."),
+                ("p", "1900-1945"),
+                (
+                    "c",
+                    "Hans Sarkowicz [und weitere] (Hg.) ; Sprecher: Hans Sarkowicz [und weitere]",
+                ),
+            ],
+            vec![],
+        );
+        assert_eq!(b["authors"], json!(["Hans Sarkowicz"]));
+        assert_eq!(b["title"], "Jahrhundertstimmen Teil 1: 1900-1945");
+        // 1285430697: the part's name runs on into subtitle, editors and narrators
+        let b = record(
+            vec![
+                ("a", "Jahrhundertstimmen"),
+                ("n", "Teil 2."),
+                (
+                    "p",
+                    "1945-2000 : deutsche Geschichte in über 400 Originalaufnahmen / Hans Sarkowicz, Ulrich Herbert, Michael Krüger, Ines Geipel, Christiane Collorio (Hg.) ; Sprecher: Hans Sarkowicz, Ulrich Herbert, Michael Krüger und Ines Geipel",
+                ),
+            ],
+            vec![],
+        );
+        assert_eq!(
+            b["title"],
+            "Jahrhundertstimmen Teil 2: 1945-2000 – deutsche Geschichte in über 400 Originalaufnahmen"
+        );
+        // 126444494X: the editors listed with commas
+        let b = record(
+            vec![
+                ("a", "Jahrhundertstimmen"),
+                ("n", "[...]"),
+                ("p", "1900-1945"),
+                (
+                    "c",
+                    "Hans Sarkowicz, Ulrich Herbert, Michael Krüger, Christiane Collorio (Hg.) ; Sprecher: Hans Sarkowicz, Ulrich Herbert, Michael Krüger und Annette Vogt",
+                ),
+            ],
+            vec![],
+        );
+        assert_eq!(b["authors"], four);
+        assert_eq!(b["title"], "Jahrhundertstimmen: 1900-1945");
+        // 1260645479: joined with "/", and each editor in a field of their own (the first is the narrator too)
+        let b = record(
+            vec![
+                ("a", "Jahrhundertstimmen 1900-1945"),
+                (
+                    "c",
+                    "Hans Sarkowicz/Ulrich Herbert/Michael Krüger/Christiane Collorio (Hrsg.)",
+                ),
+            ],
+            vec![
+                person("Sarkowicz, Hans", &[("Herausgeber", "edt"), ("Erzähler", "nrt")]),
+                person("Herbert, Ulrich", &[("Herausgeber", "edt")]),
+                person("Krüger, Michael", &[("Herausgeber", "edt")]),
+                person("Collorio, Christiane", &[("Herausgeber", "edt")]),
+            ],
+        );
+        assert_eq!((&b["authors"], &b["narrators"]), (&four, &json!(["Hans Sarkowicz"])));
+        // 1285430697: the first editor only in the statement, the others only in their fields
+        let b = record(
+            vec![("a", "Jahrhundertstimmen"), ("c", "Hans Sarkowicz [und weitere] (Hg.)")],
+            vec![
+                person("Krüger, Michael", &[("Herausgeber", "edt")]),
+                person("Geipel, Ines", &[("Herausgeber", "edt")]),
+            ],
+        );
+        assert_eq!(b["authors"], json!(["Hans Sarkowicz", "Michael Krüger", "Ines Geipel"]));
+        // 1209627957: nothing but one "Mitwirkender", whose name is in the title
+        let b = record(
+            vec![
+                ("a", "Marc-Uwe Kling live, Die Känguru-Chroniken"),
+                ("b", "Live-Mitschnitte ; Lesung"),
+            ],
+            vec![person("Kling, Marc-Uwe", &[("Mitwirkender", "ctb")])],
+        );
+        assert_eq!(b["authors"], json!(["Marc-Uwe Kling"]));
+        // a CD that lists its musicians as "Mitwirkende": none of them is taken for the author
+        let b = record(
+            vec![("a", "Lieder für Kinder")],
+            vec![
+                person("Muster, Max", &[("Mitwirkender", "ctb")]),
+                person("Beispiel, Erika", &[("Mitwirkender", "ctb")]),
+            ],
+        );
+        assert_eq!(b["authors"], json!([]));
     }
 
     #[test]
