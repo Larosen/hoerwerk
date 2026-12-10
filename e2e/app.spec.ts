@@ -74,6 +74,59 @@ test("Bibliothek: alle Bücher, mit Suche", async ({ page }) => {
   expect(errors).toEqual([]);
 });
 
+test("Regal: Titel und Autor stehen lesbar unter dem Cover, das Menü liegt auf dem Cover und bleibt im Fenster", async ({ page }) => {
+  const errors = await open(page);
+  const book = (i: number) => ({ path: `Autor ${i}/Buch ${i}`, title: `Ein ziemlich langer Buchtitel ${i}`, authors: [`Autor ${i}`], series: null,
+    series_position: null, asin: null, format: "m4b", files: 1 });
+  await page.route("**/api/library/books?*", (r) => r.fulfill({ json: { total: 9, books: [1, 2, 3, 4, 5, 6, 7, 8, 9].map(book) } }));
+  await page.evaluate(() => localStorage.setItem("br:libraryView", JSON.stringify("regal")));
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 720 });
+    await page.goto("/books");
+    await page.locator("#bookFilter").getByRole("button", { name: /Bibliothek/ }).click();
+    const first = page.locator(".lib-rows.regal > li.lib-row").first();
+    await expect(first).toContainText("Ein ziemlich langer Buchtitel 1");
+    const box = await first.evaluate((li) => {
+      const r = (s: string) => li.querySelector(s)!.getBoundingClientRect();
+      const cover = li.querySelector(".thumb-wrap") ? r(".thumb-wrap") : r(".thumb");
+      return { cover, main: r(".lib-main"), title: r(".lib-title"), more: r(".lib-actions .btn.more") };
+    });
+    expect(box.cover.width, `${width}: the cover fills the place on the shelf`).toBeGreaterThan(100);
+    expect(Math.abs(box.main.width - box.cover.width), `${width}: title as wide as the cover`).toBeLessThan(2);
+    expect(box.title.height, `${width}: the title can be read`).toBeGreaterThan(10);
+    expect(box.main.top, `${width}: the title under the cover`).toBeGreaterThanOrEqual(box.cover.bottom);
+    expect(box.more.top, `${width}: the menu on the cover`).toBeGreaterThanOrEqual(box.cover.top);
+    expect(box.more.right).toBeLessThanOrEqual(box.cover.right + 1);
+    expect(box.more.bottom).toBeLessThanOrEqual(box.cover.bottom);
+    // the head: search, order and view fit into the panel – nothing cut off at the edge
+    const head = await page.locator(".lib-search").evaluate((li) => {
+      const r = (s: string) => li.querySelector(s)!.getBoundingClientRect();
+      return { row: li.getBoundingClientRect(), input: r("input"), sort: r(".sort-bar"), view: r(".view-toggle") };
+    });
+    expect(head.input.width, `${width}: room to type`).toBeGreaterThan(200);
+    expect(head.sort.width, `${width}: the order can be seen`).toBeGreaterThan(150);
+    for (const part of [head.input, head.sort, head.view]) expect(part.right, `${width}: inside the panel`).toBeLessThanOrEqual(head.row.right + 1);
+    // the last cover in a row near the right edge and the first at the left: the menu opens inside the window
+    for (const li of [first, page.locator(".lib-rows.regal > li.lib-row").nth(width > 600 ? 5 : 1)]) {
+      await li.hover();
+      await li.getByRole("button", { name: "Weitere Aktionen" }).click();
+      const menu = await page.locator(".row-menu:not([hidden])").boundingBox();
+      expect(menu, `${width}: menu open`).not.toBeNull();
+      expect(menu!.x).toBeGreaterThanOrEqual(0);
+      expect(menu!.x + menu!.width).toBeLessThanOrEqual(width);
+      // every entry can be reached: nothing lies over it (the sidebar, the selection bar, the tab bar)
+      const hidden = await page.locator(".row-menu:not([hidden]) .row-menu-item").evaluateAll((items) => items.filter((i) => {
+        const r = i.getBoundingClientRect();
+        return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)?.closest(".row-menu-item") !== i;
+      }).map((i) => i.textContent));
+      expect(hidden, `${width}: covered menu entries`).toEqual([]);
+      await page.keyboard.press("Escape");
+      await expect(page.locator(".row-menu:not([hidden])")).toHaveCount(0);
+    }
+  }
+  expect(errors).toEqual([]);
+});
+
 test("Bibliothek: Kapitel neu benennen – Vorschau mit Grund, Abbrechen schreibt nichts, Anwenden schon", async ({ page }) => {
   const errors = await open(page);
   const book = { path: "Fitzek/Der Federmann", title: "Der Federmann", authors: ["Sebastian Fitzek"], series: null, series_position: null, asin: null, format: "m4b", files: 1 };
@@ -509,6 +562,35 @@ test("Einstellungen: Übersicht, Systemprüfung mit ffmpeg und Proxy, Design ble
   await page.emulateMedia({ colorScheme: "dark" });
   expect(await page.evaluate(() => getComputedStyle(document.body).backgroundColor)).toBe("rgb(0, 0, 0)");
   await page.emulateMedia({ colorScheme: null });
+  expect(errors).toEqual([]);
+});
+
+test("Papier: warm oder Leinen wählt jede Person selbst, es bleibt im Konto und gilt nur für die helle Farbwelt", async ({ page }) => {
+  const errors = await open(page);
+  await page.goto("/account");
+  await page.locator("#themeCards").getByRole("button", { name: /^Hell/ }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  const paper = page.locator("#paperCards");
+  await expect(paper.getByRole("button", { name: /Warmes Papier/ })).toHaveAttribute("aria-pressed", "true");   // as before
+  await expect(page.locator("html")).not.toHaveAttribute("data-paper", /./);
+  const bg = () => page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+  expect(await bg()).toBe("rgb(243, 237, 224)");
+  await paper.getByRole("button", { name: /Leinen/ }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-paper", "linen");
+  expect(await bg()).toBe("rgb(236, 235, 230)");
+  await expect(paper.getByRole("button", { name: /Leinen/ })).toHaveAttribute("aria-pressed", "true");
+  await page.reload();                                                                 // kept in the account
+  await expect(page.locator("html")).toHaveAttribute("data-paper", "linen");
+  expect((await (await page.request.get("/api/auth/prefs")).json()).paper).toBe("linen");
+  // the dark schemes stay as they are – and light comes back on linen
+  await page.locator("#themeCards").getByRole("button", { name: /^Dunkel/ }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  await expect(page.locator("html")).not.toHaveAttribute("data-paper", /./);
+  expect(await bg()).toBe("rgb(29, 25, 22)");
+  await page.locator("#themeCards").getByRole("button", { name: /^Hell/ }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-paper", "linen");
+  await paper.getByRole("button", { name: /Warmes Papier/ }).click();
+  await expect(page.locator("html")).not.toHaveAttribute("data-paper", /./);
   expect(errors).toEqual([]);
 });
 

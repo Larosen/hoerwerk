@@ -880,6 +880,8 @@ pub fn prefs(app: &App, uid: i64) -> Map<String, Value> {
 }
 
 const THEMES: [&str; 5] = ["auto", "auto-oled", "light", "dark", "oled"];
+/// The paper of the light colours: warm (yellowed, the default) or linen (whiter).
+const PAPERS: [&str; 2] = ["warm", "linen"];
 
 async fn prefs_get(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
     let p = prefs(&app, req.user_id());
@@ -891,6 +893,7 @@ async fn prefs_get(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply
         "ntfy_topic": p.get("ntfy_topic").cloned().unwrap_or(json!("")),
         "ntfy_server": server,
         "theme": theme_of(&p),
+        "paper": paper_of(&p),
         "hidden": hidden_of(&p),
     }))
 }
@@ -911,7 +914,13 @@ pub fn theme_of(p: &Map<String, Value>) -> &'static str {
     THEMES.iter().copied().find(|x| *x == t).unwrap_or("auto")
 }
 
-/// Saves what was sent: the ntfy topic, the colour scheme, hidden suggestions, the "Erste Schritte" card folded away
+/// The paper of the light colours saved for the account ("warm" until the user picks one).
+pub fn paper_of(p: &Map<String, Value>) -> &'static str {
+    let t = p.get("paper").and_then(Value::as_str).unwrap_or("warm");
+    PAPERS.iter().copied().find(|x| *x == t).unwrap_or("warm")
+}
+
+/// Saves what was sent: the ntfy topic, the colour scheme and paper, hidden suggestions, the "Erste Schritte" card folded away
 /// – a key that is missing stays as it is.
 async fn prefs_put(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
     let mut p = prefs(&app, req.user_id());
@@ -948,13 +957,20 @@ async fn prefs_put(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply
         }
         p.insert("theme".into(), json!(theme));
     }
+    if !req.get("paper").is_null() {
+        let paper = req.str("paper");
+        if !PAPERS.contains(&paper.as_str()) {
+            return error(400, t("Unbekannter Papierton", &[]));
+        }
+        p.insert("paper".into(), json!(paper));
+    }
     let _ = app.db.lock().execute(
         "UPDATE users SET prefs=? WHERE id=?",
         rusqlite::params![Value::Object(p.clone()).to_string(), req.user_id()],
     );
     json_reply(
         json!({"ok": true, "ntfy_topic": p.get("ntfy_topic").cloned().unwrap_or(json!("")), "theme": theme_of(&p),
-               "hidden": hidden_of(&p)}),
+               "paper": paper_of(&p), "hidden": hidden_of(&p)}),
     )
 }
 

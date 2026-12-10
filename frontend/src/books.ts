@@ -333,7 +333,7 @@ function renderLibrary(list: HTMLElement): void {
       for (const b of view.querySelectorAll("button")) b.setAttribute("aria-pressed", String(b === view.children[key === "regal" ? 0 : 1]));
     } }, icon(ico)));
   }
-  list.append(el("li", { class: "lib-search" }, icon("search"), q, view), el("li", { class: "lib-sort" }, sort),
+  list.append(el("li", { class: "lib-search" }, icon("search"), q, sort, view),
     ...(IS_ADMIN ? [el("li", { class: "lib-tiles", id: "libTiles" }), el("li", { class: "lib-bar", id: "libBar", hidden: true })] : []), el("li", { class: "lib-wrap" }, rows));
   updateLibBar();
   if (IS_ADMIN) loadCheck();
@@ -395,13 +395,29 @@ function rowMenu(b: LibraryBook): HTMLElement {
       closeRowMenus();
       menu.hidden = !open;
       btn.setAttribute("aria-expanded", String(open));
-      // open towards the side that has room (the right column of a shelf, a narrow phone)
-      menu.classList.remove("flip", "up");
-      const r = menu.getBoundingClientRect();
-      if (open && r.right > window.innerWidth - 8) menu.classList.add("flip");
-      if (open && r.bottom > window.innerHeight - 76) menu.classList.add("up");   // not behind the tab bar
+      menu.classList.remove("flip", "unflip", "up");
+      if (open) placeMenu(menu, btn);
     } }, icon("more"));
   return el("div", { class: "row-menu-wrap" }, btn, menu);
+}
+
+/** Opens a row's menu where it can be seen whole: towards the side with room inside the panel (the sidebar covers what
+ *  sticks out to the left), upwards only where it fits above, otherwise the page moves it out from behind the tab bar. */
+function placeMenu(menu: HTMLElement, btn: HTMLElement): void {
+  const panel = (menu.closest(".panel") ?? document.body).getBoundingClientRect();
+  const left = Math.max(8, panel.left), right = Math.min(window.innerWidth - 8, panel.right);
+  if (menu.getBoundingClientRect().right > right) menu.classList.add("flip");
+  if (menu.getBoundingClientRect().left < left) { menu.classList.remove("flip"); menu.classList.add("unflip"); }
+  // what is fixed at the bottom on a phone: the tab bar and the work bar above it
+  const bars = [...document.querySelectorAll<HTMLElement>("nav.tabs, #workbench")]
+    .filter((e) => getComputedStyle(e).position === "fixed").map((e) => e.getBoundingClientRect())
+    .filter((e) => e.height > 0 && e.top < window.innerHeight).map((e) => e.top);
+  const bottom = Math.min(window.innerHeight, ...bars) - 8;
+  const r = menu.getBoundingClientRect();
+  if (r.bottom <= bottom) return;
+  const top = Math.max(8, panel.top), b = btn.getBoundingClientRect();
+  if (b.top - r.height >= top) menu.classList.add("up");
+  else window.scrollBy({ top: r.bottom - bottom });
 }
 
 function closeRowMenus(): void {
@@ -699,9 +715,10 @@ function renderFilter(jobs: AudiobookJob[]): void {
   // these only show while there is something in them (the one that is open stays, so the view keeps its chip)
   const shown = BOOK_FILTERS.filter(([k]) => !HIDE_WHEN_EMPTY.includes(k) || !!counts[k] || books.filter === k);
   $("#bookFilter").replaceChildren(...shown.map(([k, label]) => el("button", {
-    class: "chip" + (books.filter === k ? " on" : "") + (k === "review" && counts.review ? " attention" : ""),
+    type: "button", class: "chip" + (books.filter === k ? " on" : "") + (k === "review" && counts.review ? " attention" : ""),
+    "aria-pressed": String(books.filter === k),
     onclick: () => { books.filter = k; store.set("bookFilter", k); if (k === "unconverted") loadUnconverted(); renderBooks(); },
-  }, `${label} ${counts[k] ?? ""}`.trim())));
+  }, label, ...(counts[k] === null ? [] : [" ", el("span", { class: "n" }, String(counts[k]))]))));
 }
 
 /** Title and author for the stand-in cover: the match, else "Author - Title" from the folder name. */

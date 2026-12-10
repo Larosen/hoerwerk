@@ -274,7 +274,7 @@ function isNew(r: BookRequest): boolean {
 function compactCard(r: BookRequest): HTMLLIElement {
   const b = r.book;
   const author = (b.authors || [])[0] || "";
-  return el("li", { class: "request req-compact tint-card req-available", "data-req": r.id },
+  return el("li", { class: "request req-compact req-available", "data-req": r.id },
     coverFor(b.cover_url, b.title, author, "cover"),
     el("div", { class: "s-body" },
       el("b", { class: "s-title", title: b.title }, isNew(r) ? el("span", { class: "rtag req-new" }, t("Neu")) : null, b.title),
@@ -311,7 +311,7 @@ function requestCard(r: BookRequest): HTMLLIElement {
       checked: plural(r.seen || 0, t("1 Release geprüft"), t("{n} Releases geprüft", { n: r.seen || 0 })) }) + (r.resting?.length ? " · " + restingText(r.resting) : "")
       : r.status === "downloading" && r.release ? r.release
         : recorded(r.error || (last ? last.text : ""));
-  return el("li", { class: `request tint-card req-${r.status}`, "data-req": r.id },
+  return el("li", { class: `request req-${r.status}`, "data-req": r.id },
     coverFor(b.cover_url, b.title, author, "cover"),
     el("div", { class: "s-body" },
       el("b", { class: "s-title", title: b.title }, b.title),
@@ -402,7 +402,7 @@ function groupCard(members: BookRequest[]): HTMLLIElement {
     el("ul", {}, ...members.map(volumeRow)));
   vols.open = requests.openGroups.has(g.id);
   vols.addEventListener("toggle", () => { if (vols.open) requests.openGroups.add(g.id); else requests.openGroups.delete(g.id); });
-  return el("li", { class: `request request-group tint-card req-${pending ? "pending" : first.status}` },
+  return el("li", { class: `request request-group req-${pending ? "pending" : first.status}` },
     coverFor(b.cover_url, g.title, author, "cover"),
     el("div", { class: "s-body" },
       el("b", { class: "s-title", title: g.title }, g.title),
@@ -459,7 +459,7 @@ function renderRequests(): void {
   const chips = $("#requestFilter");
   chips.replaceChildren(...Object.entries(REQ_FILTERS).map(([key, [label, states]]) => {
     const n = states.length ? all.filter((r) => states.includes(r.status)).length : all.length;
-    return el("button", { type: "button", class: "chip" + (requests.filter === key ? " on" : ""), onclick: () => {
+    return el("button", { type: "button", class: "chip" + (requests.filter === key ? " on" : ""), "aria-pressed": String(requests.filter === key), onclick: () => {
       requests.filter = key; store.set("requestFilter", key); renderRequests();
     } }, label(), " ", el("span", { class: "n" }, String(n)));
   }));
@@ -474,7 +474,7 @@ function renderRequests(): void {
   const groups = new Map<string, BookRequest[]>();
   for (const r of all) if (r.group?.id) groups.set(r.group.id, [...(groups.get(r.group.id) || []), r]);
   const seen = new Set<string>();
-  const cards: HTMLLIElement[] = [];
+  const cards: HTMLLIElement[] = [], arrived: HTMLLIElement[] = [];
   // finished ones: the latest arrival first
   const list = requests.filter === "available" ? [...all].sort((a, b) => (doneTime(b) || 0) - (doneTime(a) || 0)) : all;
   for (const r of list) {
@@ -483,9 +483,15 @@ function renderRequests(): void {
     const members = gid ? groups.get(gid)! : [r];
     if (states.length && !members.some((m) => states.includes(m.status))) continue;
     if (gid) seen.add(gid);
-    cards.push(gid ? groupCard([...members].sort((a, b) => parseFloat(a.book.series_position || "0") - parseFloat(b.book.series_position || "0"))) : requestCard(r));
+    const card = gid ? groupCard([...members].sort((a, b) => parseFloat(a.book.series_position || "0") - parseFloat(b.book.series_position || "0"))) : requestCard(r);
+    // what has arrived steps back: under the ones still running and waiting, as a quiet list
+    (members.every((m) => m.status === "available" && !m.upgrade) ? arrived : cards).push(card);
   }
-  const items = cards;
+  const head = (text: string, n: number): HTMLLIElement => el("li", { class: "req-group" },
+    el("h3", {}, text, el("span", { class: "n" }, String(n))));
+  const items = cards.length && arrived.length
+    ? [head(t("Läuft und wartet"), cards.length), ...cards, head(t("Angekommen"), arrived.length), ...arrived]
+    : [...cards, ...arrived];
   $("#requestList").replaceChildren(...(items.length ? items
     : [el("li", { class: "empty" }, d.items.length ? t("Nichts in dieser Ansicht.")
       : t("Noch keine Anfragen. Such ein Hörbuch unter „Suchen“ oder stöbere in „Entdecken“."))]));

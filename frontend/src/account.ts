@@ -30,19 +30,30 @@ const THEME_CARDS: { mode: ThemeMode; name: () => string; hint: () => string }[]
   { mode: "oled", name: () => t("OLED"), hint: () => t("Nacht – echtes Schwarz") },
 ];
 
-/** Colour world: four cards with a preview, and whether the choice counts for the account or only for this device. */
+const PAPER_CARDS: { paper: PaperTone; name: () => string; hint: () => string }[] = [
+  { paper: "warm", name: () => t("Warmes Papier"), hint: () => t("Leicht vergilbt, wie bisher") },
+  { paper: "linen", name: () => t("Leinen"), hint: () => t("Heller und weniger gelb") },
+];
+
+/** Colour world: cards with a preview, the paper of the light colours, and whether the choice counts for the account
+ *  or only for this device. */
 function renderDisplay(): void {
-  const mode = hwTheme.mode(), scope = hwTheme.scope();
-  const save = async (m: ThemeMode, where: "device" | "account"): Promise<void> => {
-    try { await hwTheme.set(m, where); renderDisplay(); } catch (e) { toast(errMsg(e), true); }
+  const mode = hwTheme.mode(), paper = hwTheme.paper(), scope = hwTheme.scope();
+  const save = async (change: () => Promise<void>): Promise<void> => {
+    try { await change(); renderDisplay(); } catch (e) { toast(errMsg(e), true); }
   };
-  $("#themeCards").replaceChildren(...THEME_CARDS.map((c) => el("button", {
-    type: "button", class: "themecard", "aria-pressed": String(c.mode === mode), onclick: () => { void save(c.mode, scope); },
-  }, el("span", { class: "pv pv-" + c.mode }, el("i"), el("i"), el("i")),
-  el("span", {}, el("b", {}, c.name()), el("small", {}, c.hint())))));
+  const card = (on: boolean, pv: string, name: string, hint: string, pick: () => Promise<void>): HTMLElement => el("button", {
+    type: "button", class: "themecard", "aria-pressed": String(on), onclick: () => { void save(pick); },
+  }, el("span", { class: "pv " + pv }, el("i"), el("i"), el("i")), el("span", {}, el("b", {}, name), el("small", {}, hint)));
+  const cards = $("#themeCards");
+  cards.classList.toggle("linen", paper === "linen");          // the light previews on the paper in use
+  cards.replaceChildren(...THEME_CARDS.map((c) =>
+    card(c.mode === mode, "pv-" + c.mode, c.name(), c.hint(), () => hwTheme.set(c.mode, scope))));
+  $("#paperCards").replaceChildren(...PAPER_CARDS.map((c) =>
+    card(c.paper === paper, "pv-paper pv-" + c.paper, c.name(), c.hint(), () => hwTheme.setPaper(c.paper, scope))));
   const radio = (where: "device" | "account", title: string, hint: string): HTMLElement => el("button", {
     type: "button", class: "radio" + (scope === where ? " on" : ""), role: "radio", "aria-checked": String(scope === where),
-    onclick: () => { void save(mode, where); },
+    onclick: () => { void save(() => hwTheme.set(mode, where)); },
   }, el("span", { class: "dot" }), el("span", {}, el("b", {}, title), el("span", { class: "d" }, hint)));
   $("#themeScope").replaceChildren(
     radio("account", t("Alle meine Geräte"), t("iPhone, iPad und Mac zeigen dieselbe Farbwelt – sie wird in deinem Konto gespeichert.")),
