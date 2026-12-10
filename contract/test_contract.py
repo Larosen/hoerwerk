@@ -2141,6 +2141,118 @@ class Library(unittest.TestCase):
             s.cleanup()
 
 
+class Robustness(unittest.TestCase):
+    """Every route, fed what a broken client, an old page or a curious person might send: never an internal error,
+    every refusal a JSON message in words, and the server stays up and keeps its admin."""
+
+    # names that forms and pages send – each one gets values of the wrong kind
+    FIELDS = ("name", "password", "current", "query", "url", "apikey", "id", "ids", "path", "paths", "role", "enabled",
+              "title", "author", "authors", "asin", "isbn", "region", "language", "note", "uses", "quota", "perms",
+              "kind", "target_id", "user_id", "token", "code", "issuer", "client_id", "client_secret", "indexers", "sab",
+              "action", "choice", "release", "guid", "series", "book", "books", "works", "auto", "reason", "text",
+              "address", "category", "nzb", "files", "size", "offset", "limit", "keys", "settings", "sources", "theme")
+    WRONG = ([], {}, 12345678901234567890, -1, True, None, 1.5, "x")
+    ODD = ("", "\u0000", "../../../etc/passwd", "<script>alert(1)</script>", "ä😀\u202e", " " * 50, "%00", "-1", "1e309")
+    IDS = ("0", "-1", "99999999999999999999", "abc", "%2e%2e", "%00", "%C3%A4", "x" * 300)
+    QUERY = ("?path=..%2F..%2Fconfig&id=abc&limit=-5&offset=1e99&q=%00&query=" + "a" * 3000
+             + "&asin=%3Cx%3E&region=zz&kind=nope&uid=-1&keys=ja&page=-1&year=x&length=x")
+    SKIP = {("GET", "/api/events")}          # the live connection stays open on purpose
+
+    @classmethod
+    def setUpClass(cls):
+        # no way out to the internet: whatever a route asks outside fails at once, as on a server without one
+        dead = "http://127.0.0.1:9"
+        cls.server = Server(env={"HTTPS_PROXY": dead, "HTTP_PROXY": dead, "https_proxy": dead, "http_proxy": dead,
+                                 "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost"}).start()
+        cls.admin = Client(cls.server, **ADMIN)
+        # something behind the ids (all number 1, the family account 2), so odd input reaches the real work
+        cls.admin.call("POST", "/api/users", {**FAMILY, "role": "user"})
+        cls.admin.call("PUT", "/api/settings", {"public_url": "https://hoerwerk.example.de"})
+        cls.admin.call("POST", "/api/invites", {"note": "Mama", "days": 7, "uses": 1})
+        cls.admin.call("POST", "/api/requests", {"book": {"title": "Der Schimmelreiter", "authors": ["Theodor Storm"],
+                                                          "language": "german"}})
+        tone(os.path.join(cls.server.library, "Anna Autorin", "Ein Buch", "01.mp3"),
+             tags={"album": "Ein Buch", "artist": "Anna Autorin"})
+        deliver(cls.server.inbox, "Max Muster - Hörbuch", {"01.mp3": {"album": "Hörbuch", "artist": "Max Muster"}})
+        cls.admin.call("POST", "/api/library/scan", {})
+        cls.admin.wait(lambda: cls.admin.get("/api/audiobooks")["jobs"], what="the delivered book as job 1")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.cleanup()
+
+    def bodies(self, route: dict):
+        if route["method"] == "GET":
+            return [("query", None, None)]
+        if route["raw_body"]:
+            return [("empty", None, b""), ("bytes", None, bytes(range(256)) * 8)]
+        wrong = {f: self.WRONG[i % len(self.WRONG)] for i, f in enumerate(self.FIELDS)}
+        odd = {f: self.ODD[i % len(self.ODD)] for i, f in enumerate(self.FIELDS)}
+        return [("no body", None, None), ("not JSON", None, b"{nicht json"), ("array", None, b"[1,2]"),
+                ("null", None, b"null"), ("string", None, b'"x"'), ("empty object", {}, None),
+                ("wrong types", wrong, None), ("odd values", odd, None),
+                ("huge values", {f: "x" * 20000 for f in self.FIELDS[:20]}, None),
+                ("deep", {"book": json.loads("[" * 200 + "]" * 200)}, None)]
+
+    def paths(self, route: dict):
+        if "{" not in route["path"]:
+            return [route["path"]]
+        return [concrete(route["path"])] + [re.sub(r"\{\w+\}", i, route["path"]) for i in self.IDS]
+
+    def send(self, who: Client, account: dict, route: dict, path: str, body, raw):
+        if route["method"] == "GET":
+            path += self.QUERY
+        headers = {**OWN, "Content-Type": "application/octet-stream"} if route["raw_body"] else OWN
+        status, h, data = self.server.request(route["method"], path, body, headers=headers, cookie=who.cookie, raw=raw)
+        if status == 401 and route["access"] != "public":
+            who.login(**account)            # a route that signs out (on purpose): sign in again and send it once more
+            status, h, data = self.server.request(route["method"], path, body, headers=headers, cookie=who.cookie,
+                                                  raw=raw)
+        return status, h, data
+
+    def test_odd_input_never_breaks_a_route(self):
+        self.sweep(self.admin, ADMIN, ROUTES)
+
+    def test_odd_input_from_a_family_account(self):
+        self.admin.call("POST", "/api/users", {**FAMILY, "role": "user"}, expect=None)    # again, if a sweep removed it
+        self.sweep(Client(self.server, **FAMILY), FAMILY, [r for r in ROUTES if r["access"] in ("user", "public")])
+
+    def sweep(self, who: Client, account: dict, routes: list):
+        found = []
+        for route in routes:
+            if (route["method"], route["path"]) in self.SKIP:
+                continue
+            for path in self.paths(route):
+                for what, body, raw in self.bodies(route):
+                    where = f'{route["method"]} {path[:70]} ({what})'
+                    try:
+                        status, h, data = self.send(who, account, route, path, body, raw)
+                    except OSError as e:
+                        found.append(f"{where}: no answer ({e})")
+                        if self.server.proc.poll() is not None:
+                            self.fail(f"{where}: the server ended\n{self.server.output()}")
+                        continue
+                    # 502/503/504: an outside service that cannot be reached – fine, when it is said in words
+                    if status >= 500 and status not in (502, 503, 504):
+                        found.append(f"{where}: {status} {data[:160]!r}")
+                    if status >= 400 and route["path"] not in ("/api/metrics",):
+                        error = json.loads(data).get("error") if h.get("content-type", "").startswith("application/json") else None
+                        if not (isinstance(error, str) and error.strip()):
+                            found.append(f"{where}: {status} without a message in words: {data[:120]!r}")
+            # after each route: still up, and the admin still in (the failed sign-ins it caused are forgiven)
+            after = f'after {route["method"]} {route["path"]}'
+            self.assertEqual(self.server.request("GET", "/api/health")[0], 200, after)
+            for client, creds in ((self.admin, ADMIN), (who, account)):
+                if client.call("GET", "/api/auth/me", expect=None)[0] == 401:
+                    client.login(**creds)
+            self.admin.call("DELETE", "/api/security/blocked", {"address": "127.0.0.1"}, expect=None)
+            self.assertEqual(self.admin.get("/api/auth/me")["role"], "admin", after)
+        with open(self.server.log, encoding="utf-8", errors="replace") as fh:
+            panics = [ln for ln in fh if "panicked" in ln or "Interner Fehler" in ln]
+        self.assertEqual(found, [])
+        self.assertEqual(panics, [])
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -53,6 +53,7 @@ const books = {
   timer: undefined as number | undefined,
   lastJson: "",
   unconverted: null as UnconvertedBook[] | null,   // library books that are not one M4B yet
+  unconvertedError: "",                             // why that list could not be loaded (shown in its place)
   picked: new Set<string>(),                  // selected paths in that list
   ucShown: 200,                               // cards shown in that list (thousands would make the page sluggish)
   tracks: null as Track[] | null,             // tracks of the book in the "Kapitel & Namen" dialog
@@ -97,7 +98,7 @@ function reportFollowed(data: AudiobooksStatus): void {
     if (!f.ran && j.status !== "done") continue;
     const name = f.name;
     if (j.status === "done") toast(t("Fertig abgelegt: {name}", { name }));
-    else if (j.status === "failed") toast(t("Fehlgeschlagen: {name} – {error}", { name, error: j.error || j.message }), "error");
+    else if (j.status === "failed") toast(t("Fehlgeschlagen: {name} – {error}", { name, error: recorded(j.error || j.message) }), "error");
     else if (j.status === "review") toast(t("Braucht deine Entscheidung: {name}", { name }), "warning");
     else if (j.status === "cancelled") toast(t("Abgebrochen: {name}", { name }), "info");
     followed.delete(j.id);
@@ -298,7 +299,7 @@ function sortState(word: string): { key: string; dir: "asc" | "desc" } {
 function renderLibrary(list: HTMLElement): void {
   const q = el("input", { type: "search", value: books.libQuery, placeholder: t("Titel, Autor, Serie oder Ordner"),
     "aria-label": t("Bibliothek durchsuchen") });
-  const rows = el("ul", { class: "lib-rows" + (books.libView === "regal" ? " regal" : ""), id: "libRows" }, el("li", { class: "empty" }, t("Lade …")));
+  const rows = el("ul", { class: "lib-rows" + (books.libView === "regal" ? " regal" : ""), id: "libRows" });
   q.addEventListener("input", () => {
     books.libQuery = q.value;
     books.libShown = 100;
@@ -336,34 +337,36 @@ function renderLibrary(list: HTMLElement): void {
     ...(IS_ADMIN ? [el("li", { class: "lib-tiles", id: "libTiles" }), el("li", { class: "lib-bar", id: "libBar", hidden: true })] : []), el("li", { class: "lib-wrap" }, rows));
   updateLibBar();
   if (IS_ADMIN) loadCheck();
-  loadLibraryBooks();
+  loadLibraryBooks(rows);              // not on the page yet: handed over, so a failure shows up in it
 }
 
-async function loadLibraryBooks(): Promise<void> {
-  const target = document.getElementById("libRows");
-  if (target && !target.children.length) skeleton(target, 6);
-  try {
-    const res = await api<{ total: number; books: LibraryBook[]; spares?: string[]; cleanup?: string[] }>("GET",
-      libraryUrl(), undefined, { key: "library" });
-    if (!books.libQuery) books.libTotal = res.total;
-    books.libMatch = res.total;
-    const had = books.libSpares.length + books.libCleanup.length;
-    books.libSpares = res.spares || [];
-    books.libCleanup = res.cleanup || [];
-    if (had !== books.libSpares.length + books.libCleanup.length) renderTiles();
-    updateLibBar();
-    const rows = document.getElementById("libRows");
-    if (!rows) return;
-    const y = window.scrollY;                       // a reload (new books filed) keeps the place in the list
-    rows.replaceChildren(...res.books.map(libraryRow));
-    if (!res.books.length) rows.append(el("li", { class: "empty" }, books.libQuery ? t("Nichts gefunden.") : t("Die Bibliothek ist leer.")));
-    if (res.total > res.books.length) {
-      rows.append(el("li", { class: "lib-more" },
-        el("span", { class: "muted small" }, t("{shown} von {total}", { shown: res.books.length, total: res.total })),
-        el("button", { class: "btn small", onclick: () => { books.libShown += 200; loadLibraryBooks(); } }, t("Mehr anzeigen"))));
-    }
-    if (window.scrollY !== y) window.scrollTo(0, y);
-  } catch (e) { toast(errMsg(e), true); }
+async function loadLibraryBooks(target = document.getElementById("libRows")): Promise<void> {
+  // the list on screen: placeholders, and "Erneut versuchen" in its place when it cannot be loaded
+  if (target) { await loadList(target, fetchLibraryBooks, { count: 6 }); return; }
+  try { await fetchLibraryBooks(); } catch (e) { if (!isSuperseded(e)) toast(errMsg(e), true); }
+}
+
+async function fetchLibraryBooks(): Promise<void> {
+  const res = await api<{ total: number; books: LibraryBook[]; spares?: string[]; cleanup?: string[] }>("GET",
+    libraryUrl(), undefined, { key: "library" });
+  if (!books.libQuery) books.libTotal = res.total;
+  books.libMatch = res.total;
+  const had = books.libSpares.length + books.libCleanup.length;
+  books.libSpares = res.spares || [];
+  books.libCleanup = res.cleanup || [];
+  if (had !== books.libSpares.length + books.libCleanup.length) renderTiles();
+  updateLibBar();
+  const rows = document.getElementById("libRows");
+  if (!rows) return;
+  const y = window.scrollY;                       // a reload (new books filed) keeps the place in the list
+  rows.replaceChildren(...res.books.map(libraryRow));
+  if (!res.books.length) rows.append(el("li", { class: "empty" }, books.libQuery ? t("Nichts gefunden.") : t("Die Bibliothek ist leer.")));
+  if (res.total > res.books.length) {
+    rows.append(el("li", { class: "lib-more" },
+      el("span", { class: "muted small" }, t("{shown} von {total}", { shown: res.books.length, total: res.total })),
+      el("button", { class: "btn small", onclick: () => { books.libShown += 200; loadLibraryBooks(); } }, t("Mehr anzeigen"))));
+  }
+  if (window.scrollY !== y) window.scrollTo(0, y);
 }
 
 /** The one "⋯" of a book: everything that can be done with it, in words (instead of four small icons). */
@@ -467,11 +470,15 @@ async function loadUnconverted(): Promise<void> {
   try {
     const res = await api<{ books: UnconvertedBook[] }>("GET", "/api/library/unconverted");
     books.unconverted = res.books;
+    books.unconvertedError = "";
     const paths = new Set(res.books.map((b) => b.path));
     for (const p of [...books.picked]) if (!paths.has(p)) books.picked.delete(p);
-    books.lastJson = "";
-    renderBooks();
-  } catch (e) { toast(errMsg(e), true); }
+  } catch (e) {
+    if (books.unconverted) { toast(t("Aktualisieren fehlgeschlagen: {error}", { error: errMsg(e) }), "warning"); return; }
+    books.unconvertedError = errMsg(e);         // nothing to show yet: the list says it, with a way to try again
+  }
+  books.lastJson = "";
+  renderBooks();
 }
 
 function pick(path: string, on: boolean): void {
@@ -480,6 +487,13 @@ function pick(path: string, on: boolean): void {
 
 function renderUnconverted(list: HTMLElement): void {
   const items = books.unconverted;
+  if (!items && books.unconvertedError) {
+    const retry = el("button", { type: "button", class: "btn small" }, icon("refresh"), t("Erneut versuchen"));
+    retry.addEventListener("click", () => { books.unconvertedError = ""; books.lastJson = ""; renderBooks(); void loadUnconverted(); });
+    list.append(el("li", { class: "load-error", role: "alert" },
+      el("span", {}, t("Laden fehlgeschlagen: {error}", { error: books.unconvertedError })), retry));
+    return;
+  }
   if (!items) { list.append(el("li", { class: "empty" }, t("Lade …"))); return; }
   const free = items.filter((b) => !b.job);
   const all = el("input", { type: "checkbox", checked: free.length > 0 && free.every((b) => books.picked.has(b.path)) });
@@ -732,7 +746,7 @@ function bookCard(j: AudiobookJob): HTMLLIElement {
         m.series ? `${m.series}${m.series_position ? " " + m.series_position : ""}` : "",
         m.narrators?.length ? t("gelesen von {names}", { names: m.narrators.join(", ") }) : "",
       ].filter(Boolean).join(" · ")) : null,
-      el("div", { class: "book-msg" }, j.status === "failed" ? j.error || j.message : j.message),
+      el("div", { class: "book-msg" }, recorded(j.status === "failed" ? j.error || j.message : j.message)),
       isActive(j.status) ? el("div", { class: "bar" }, el("i", { style: `width:${pct}%` })) : null,
       j.status === "done" && j.dest && !(j.message || "").includes(j.dest) ? el("div", { class: "book-dest" }, "→ ", el("code", {}, j.dest)) : null,
       j.status === "failed" && j.dest ? el("div", { class: "book-dest" }, "Originale: ", el("code", {}, j.dest)) : null,

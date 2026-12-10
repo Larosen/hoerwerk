@@ -42,7 +42,7 @@ function renderNotify(c: NotifyConfig): void {
   $("#notifyEvents").replaceChildren(...c.available.map((name) => el("label", { class: "check" },
     el("input", { type: "checkbox", "data-event": name, checked: !!c.events[name] }),
     NOTIFY_EVENTS[name] || name)));
-  $("#notifyState").textContent = c.last_error ? "✗ " + c.last_error
+  $("#notifyState").textContent = c.last_error ? "✗ " + recorded(c.last_error)
     : c.configured ? t("Eingerichtet") : t("Nicht eingerichtet");
 }
 

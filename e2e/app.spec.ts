@@ -1827,7 +1827,9 @@ test("Robust: kaputter Einladungslink und unbekannte Adressen zeigen Seiten stat
   await expect(page).toHaveURL(/\/login$/);                                         // the start (not signed in: the sign-in)
   const errors = await open(page);
   const res = await page.request.post("/api/search/books", { headers: OWN, data: { query: "a".repeat(5000) } });
-  expect(res.status()).toBeLessThan(500);
+  // results – or, as the tests run without internet, the catalog that cannot be reached, said in words
+  expect([200, 502], await res.text()).toContain(res.status());
+  if (res.status() === 502) expect((await res.json()).error).toMatch(/Verbindung abgelehnt|nicht erreichbar/);
   expect((await request.get("/api/health")).status()).toBe(200);                    // still there
   expect(errors).toEqual([]);
 });

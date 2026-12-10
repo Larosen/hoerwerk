@@ -3,7 +3,7 @@
 // Einstellungen → Downloads (/settings/transfers): what SABnzbd loads in the audiobook category, and its
 // history – longer than the old panel in the search, with tidying up (only for admins, like the whole page).
 // ------------------------------------------------------------------------- //
-const downloads = { timer: undefined as number | undefined, data: null as Downloads | null };
+const downloads = { timer: undefined as number | undefined, data: null as Downloads | null, failed: "" };
 const DOWNLOAD_HISTORY = 100;
 
 function downloadsVisible(): boolean {
@@ -32,7 +32,13 @@ function renderDownloads(): void {
   $<HTMLButtonElement>("#dlClear").disabled = !data.configured || !finished;
   // without SABnzbd there is nothing to hide or tidy up: only the way to set it up
   $("#dlTools").hidden = $("#dlNote").hidden = data.configured === false;
-  if (!data.configured) list.append(el("li", { class: "empty" }, t("SABnzbd ist nicht eingerichtet."), " ", el("a", { href: "/settings/downloads" }, t("Einrichten"))));
+  if (downloads.failed) {
+    // the list could not be asked for – that says nothing about SABnzbd: what is known stays, with a way to try again
+    const retry = el("button", { type: "button", class: "btn small" }, icon("refresh"), t("Erneut versuchen"));
+    retry.addEventListener("click", () => { void pollDownloads(true); });
+    list.append(el("li", { class: "load-error", role: "alert" },
+      el("span", {}, t("Laden fehlgeschlagen: {error}", { error: downloads.failed })), retry));
+  } else if (!data.configured) list.append(el("li", { class: "empty" }, t("SABnzbd ist nicht eingerichtet."), " ", el("a", { href: "/settings/downloads" }, t("Einrichten"))));
   else if (data.error) list.append(el("li", { class: "empty err" }, data.error));
   else if (!items.length) list.append(el("li", { class: "empty" }, data.items.length ? t("Nichts läuft gerade.") : t("Keine Downloads in dieser Kategorie.")));
   for (const d of items) {
@@ -56,8 +62,13 @@ function renderDownloads(): void {
 async function pollDownloads(force = false): Promise<void> {
   clearTimeout(downloads.timer);
   if (!downloadsVisible() && !force) return;
-  try { downloads.data = await api<Downloads>("GET", `/api/downloads?limit=${DOWNLOAD_HISTORY}`); }
-  catch { downloads.data = { items: [], error: t("Server nicht erreichbar") }; }
+  try {
+    downloads.data = await api<Downloads>("GET", `/api/downloads?limit=${DOWNLOAD_HISTORY}`);
+    downloads.failed = "";
+  } catch (e) {
+    downloads.failed = errMsg(e);
+    downloads.data ??= { configured: true, items: [] };
+  }
   renderDownloads();
   const busy = (downloads.data.items || []).some((d) => !d.done);
   if (downloadsVisible()) downloads.timer = setTimeout(pollDownloads, busy ? 3000 : 15000);

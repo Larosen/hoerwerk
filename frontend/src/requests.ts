@@ -310,7 +310,7 @@ function requestCard(r: BookRequest): HTMLLIElement {
     : downloads && r.status === "searching" && r.last_search ? t("Zuletzt gesucht {when} – nichts Passendes ({checked})", { when: fmtAgo(r.last_search),
       checked: plural(r.seen || 0, t("1 Release geprüft"), t("{n} Releases geprüft", { n: r.seen || 0 })) }) + (r.resting?.length ? " · " + restingText(r.resting) : "")
       : r.status === "downloading" && r.release ? r.release
-        : r.error || (last ? last.text : "");
+        : recorded(r.error || (last ? last.text : ""));
   return el("li", { class: `request tint-card req-${r.status}`, "data-req": r.id },
     coverFor(b.cover_url, b.title, author, "cover"),
     el("div", { class: "s-body" },
@@ -422,8 +422,8 @@ function volumeRow(r: BookRequest): HTMLLIElement {
   const b = r.book;
   const last = (r.history || [])[(r.history || []).length - 1];
   const detail = r.status === "declined" && r.reason ? r.reason : r.status === "downloading" && r.release ? r.release
-    : r.error || (r.status === "searching" && r.resting?.length ? restingText(r.resting)
-      : !r.live && ["processing", "searching"].includes(r.status) && last ? last.text : "");
+    : recorded(r.error) || (r.status === "searching" && r.resting?.length ? restingText(r.resting)
+      : !r.live && ["processing", "searching"].includes(r.status) && last ? recorded(last.text) : "");
   return el("li", { class: "group-vol", "data-req": r.id },
     el("span", { class: "group-vol-text" },
       el("span", { title: b.title }, [volumeLabel(b), b.title].filter(Boolean).join(" · ")),

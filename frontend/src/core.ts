@@ -30,6 +30,45 @@ function t(text: string, values: Record<string, string | number> = {}): string {
   return out;
 }
 
+/** The catalog's texts with {values} as patterns, the most specific first (built on first use). */
+let recordedPatterns: { re: RegExp; to: string; names: string[] }[] | null = null;
+const recordedSeen = new Map<string, string>();
+
+/** A message the server wrote down earlier – a job's or a request's note, a log line, the last error – in the
+ *  language of that time: shown in today's when the catalog knows it, with its values (paths, names) kept. */
+function recorded(text: string | null | undefined, depth = 0): string {
+  const s = text || "";
+  if (typeof I18N === "undefined" || LANG === "de" || !s || depth > 2) return s;
+  if (I18N.text[s]) return I18N.text[s];
+  const known = recordedSeen.get(s);
+  if (known !== undefined) return known;
+  if (!recordedPatterns) {
+    recordedPatterns = [];
+    for (const [key, to] of Object.entries(I18N.text)) {
+      const parts = key.split(/(\{[a-z_]+\})/);
+      // a pattern needs words of its own: "{name}: {error}" would match anything
+      if (parts.length < 2 || parts.filter((_, i) => i % 2 === 0).join("").replace(/[^\p{L}]/gu, "").length < 6) continue;
+      const names: string[] = [];
+      const src = parts.map((p, i) => i % 2 ? (names.push(p.slice(1, -1)), "(.+?)") : p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("");
+      recordedPatterns.push({ re: new RegExp(`^${src}$`, "su"), to, names });
+    }
+    recordedPatterns.sort((a, b) => b.re.source.length - a.re.source.length);
+  }
+  let out = s;
+  for (const { re, to, names } of recordedPatterns) {
+    const m = re.exec(s);
+    if (!m) continue;
+    out = to;
+    names.forEach((n, i) => { out = out.split(`{${n}}`).join(recorded(m[i + 1], depth + 1)); });
+    break;
+  }
+  // "host: reason" – where it went wrong stays, what went wrong is translated
+  const colon = s.lastIndexOf(": ");
+  if (out === s && colon > 0) out = s.slice(0, colon + 2) + recorded(s.slice(colon + 2), depth + 1);
+  if (recordedSeen.size < 2000) recordedSeen.set(s, out);
+  return out;
+}
+
 /** Singular or plural – both texts are passed already translated (so the catalog check finds them). */
 function plural(n: number, one: string, many: string): string {
   return n === 1 ? one : many;
@@ -695,15 +734,20 @@ async function loadList(container: HTMLElement, load: () => Promise<void>, opts:
 /** A setting changed right where it matters (saved at once, the settings dialog shows the same value). */
 function settingSelect(key: string, label: string, options: [string, string][]): HTMLLabelElement {
   const sel = el("select", { "data-setting": key }, options.map(([v, l]) => el("option", { value: v }, l)));
-  const current = (s: Settings): void => { if (s[key] !== undefined) sel.value = String(s[key]); };
+  let saved = sel.value;
+  const current = (s: Settings): void => { if (s[key] !== undefined) saved = sel.value = String(s[key]); };
   api<Settings>("GET", "/api/settings").then(current).catch(() => { /* keeps the first option */ });
   sel.addEventListener("change", async () => {
     try {
       const s = await api<Settings>("PUT", "/api/settings", { [key]: sel.value });
       if (typeof state !== "undefined") state.settings = s;
+      saved = sel.value;
       for (const other of document.querySelectorAll<HTMLSelectElement>(`select[data-setting="${key}"]`)) other.value = sel.value;
       toast(t("Gespeichert"));
-    } catch (e) { toast(errMsg(e), true); }
+    } catch (e) {
+      sel.value = saved;                      // not saved: it shows what still applies
+      toast(errMsg(e), true);
+    }
   });
   return el("label", { class: "inline-setting" }, label, sel);
 }
@@ -864,6 +908,7 @@ function labelLine(label: HTMLElement): HTMLElement {
   return line;
 }
 
+let helpFieldSeq = 0;
 function initHelp(root: ParentNode = document.body): void {
   for (const small of Array.from(root.querySelectorAll<HTMLElement>("label:not(.check) > small"))) {
     const label = small.parentElement as HTMLElement;
@@ -875,6 +920,13 @@ function initHelp(root: ParentNode = document.body): void {
     const [btn, tip] = helpToggle(Array.from(small.childNodes));
     small.replaceWith(btn);
     line.after(tip);
+    // a button inside a label would become what the label names: clicking the label's text would open the
+    // explanation and the field would lose its name – the label is pointed at its own field instead
+    const field = label.querySelector<HTMLElement>("input, select, textarea");
+    if (field && label instanceof HTMLLabelElement && !label.htmlFor) {
+      if (!field.id) field.id = `field-${++helpFieldSeq}`;
+      label.htmlFor = field.id;
+    }
   }
   // the introduction of a section: behind a "?" at its heading
   for (const legend of Array.from(root.querySelectorAll<HTMLElement>("fieldset > legend"))) {

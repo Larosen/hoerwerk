@@ -341,11 +341,13 @@ async function saveUser(id: number, changes: Record<string, unknown>): Promise<v
 }
 
 function userRow(u: UserInfo): HTMLTableRowElement {
-  const role = el("select", {}, el("option", { value: "user" }, t("Nutzer")), el("option", { value: "admin" }, t("Admin")));
+  const role = el("select", { "aria-label": t("Rolle") }, el("option", { value: "user" }, t("Nutzer")), el("option", { value: "admin" }, t("Admin")));
   role.value = u.role;
   role.addEventListener("change", () => saveUser(u.id, { role: role.value }));
   const perm = (key: string): HTMLTableCellElement => {
-    const box = el("input", { type: "checkbox", "aria-label": key });
+    const names: Record<string, string> = { see_all_requests: t("Alle Anfragen sehen"), auto_approve: t("Ohne Freigabe"),
+      interactive_search: t("Interaktive Suche") };
+    const box = el("input", { type: "checkbox", "aria-label": names[key] || key });
     box.checked = !!u.perms[key] || u.role === "admin";
     box.disabled = u.role === "admin";
     box.addEventListener("change", () => saveUser(u.id, { perms: { [key]: box.checked } }));

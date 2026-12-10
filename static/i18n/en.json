@@ -264,7 +264,6 @@
  "Serie": "Series",
  "Serien-Untertitel behalten": "Keep series subtitle",
  "Server": "Server",
- "Server nicht erreichbar": "Server unreachable",
  "Sieht aus, als wäre das schon in der Bibliothek: „{path}“. Trotzdem herunterladen?": "Looks like this is already in the library: “{path}”. Download anyway?",
  "So funktioniert's": "How it works",
  "Spanien": "Spain",
@@ -2105,5 +2104,17 @@
  "{product} antwortet – Anmeldeseite und Schlüssel sind erreichbar.": "{product} answers – its sign-in page and keys can be reached.",
  "Angaben löschen": "Delete details",
  "Die gespeicherten Angaben des Anbieters löschen, auch das Client-Secret? Verbindungen von Konten bleiben und gelten wieder, sobald derselbe Anbieter eingerichtet ist.": "Delete the stored details of the provider, the client secret too? Links of accounts stay and count again once the same provider is set up.",
- "Angaben des Anbieters gelöscht": "Details of the provider deleted"
+ "Angaben des Anbieters gelöscht": "Details of the provider deleted",
+ "Absturz": "Crash",
+ "Anmeldung": "Sign-in",
+ "Hörverlauf": "Listening history",
+ "Netz": "Network",
+ "Papierkorb": "Bin",
+ "Start": "Start",
+ "Warteschlange": "Queue",
+ "Wächter": "Watcher",
+ "Adresse nicht gefunden (DNS)": "Address not found (DNS)",
+ "Verbindung abgelehnt": "Connection refused",
+ "Netz oder Rechner nicht erreichbar": "Network or host unreachable",
+ "keine Antwort (Zeitüberschreitung)": "no answer (timeout)"
 }

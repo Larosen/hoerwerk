@@ -110,7 +110,7 @@ fn abs_call(method: &str, url: &str, token: &str, timeout: u64) -> Res<Value> {
         .limit(2 << 20)
         .send()
         .map_err(|e| {
-            if e == "timed out" {
+            if e == http::timeout_text() {
                 MediaError {
                     message: t("Audiobookshelf antwortet nicht rechtzeitig", &[]),
                     timeout: true,
@@ -1243,6 +1243,24 @@ fn recheck_gone(app: &Arc<crate::app::App>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_silent_audiobookshelf_counts_as_a_timeout() {
+        // takes the connection, never answers
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://127.0.0.1:{}/api/libraries", l.local_addr().unwrap().port());
+        let e = abs_call("GET", &url, "token", 1).unwrap_err();
+        assert!(e.timeout, "{}", e.message);
+        assert_eq!(e.message, "Audiobookshelf antwortet nicht rechtzeitig");
+        drop(l);
+        // nobody there at all: unreachable, said in words
+        let e = abs_call("GET", &url, "token", 2).unwrap_err();
+        assert!(
+            !e.timeout && e.message.ends_with("Verbindung abgelehnt"),
+            "{}",
+            e.message
+        );
+    }
 
     fn item(id: &str, rel: &str, missing: bool, title: &str, author: &str, asin: &str) -> Value {
         json!({"id": id, "relPath": rel, "isMissing": missing,
