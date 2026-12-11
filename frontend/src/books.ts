@@ -273,12 +273,16 @@ interface LibraryBook {
   leftovers?: string[];                                   // "Doppelt": what tools left in its folder (.tmp, accessTest, empty files)
 }
 interface LibraryRatings { running: boolean; done: number; total: number; with_asin: number; rated: number }
+interface BatchStatus { running: boolean; done: number; total: number; changed: number; failed: number }
+
 interface LibraryCheck {
   running: boolean; done: number; total: number; checked: number; books: number;
   tiles: { key: string; count: number }[];
   autofix: { running: boolean; done: number; total: number; settled: number };
   /** chapter names of many books renamed on the server, one after the other */
-  chapters?: { running: boolean; done: number; total: number; changed: number; failed: number };
+  chapters?: BatchStatus;
+  /** missing details of many books added on the server, one after the other */
+  enrich?: BatchStatus;
 }
 
 /** The sort keys of the library, short, each with the sort word for ascending / descending (a "-" in front reverses).
@@ -1177,17 +1181,23 @@ const TILES: { key: string; label: () => string; hint: () => string }[] = [
 async function loadCheck(): Promise<void> {
   try {
     const renaming = !!books.check?.chapters?.running;
+    const enriching = !!books.check?.enrich?.running;
     books.check = await api<LibraryCheck>("GET", "/api/library/check", undefined, { key: "libcheck" });
     const ch = books.check.chapters;
     if (renaming && ch && !ch.running) {
       toast(t("{n} Kapitelnamen umbenannt", { n: ch.changed }));
       if (ch.failed) toast(plural(ch.failed, t("1 Hörbuch ließ sich nicht umbenennen – Details im Protokoll"), t("{n} Hörbücher ließen sich nicht umbenennen – Details im Protokoll", { n: ch.failed })), true);
     }
+    const en = books.check.enrich;
+    if (enriching && en && !en.running) {
+      toast(t("{n} Angaben ergänzt", { n: en.changed }));
+      if (en.failed) toast(plural(en.failed, t("1 Hörbuch ließ sich nicht ergänzen – Details im Protokoll"), t("{n} Hörbücher ließen sich nicht ergänzen – Details im Protokoll", { n: en.failed })), true);
+    }
     books.ratings = await api<LibraryRatings>("GET", "/api/library/ratings", undefined, { key: "libratings" });
     renderTiles();
     clearTimeout(books.checkTimer);
     const going = (): boolean => !!books.check?.running || !!books.ratings?.running || !!books.check?.autofix.running
-      || !!books.check?.chapters?.running;
+      || !!books.check?.chapters?.running || !!books.check?.enrich?.running;
     if (going()) {
       books.checkTimer = setTimeout(async () => {
         await loadCheck();
@@ -1201,8 +1211,9 @@ function renderTiles(): void {
   const box = document.getElementById("libTiles");
   const c = books.check;
   if (!box || !c) return;
-  const busy = c.running || !!books.ratings?.running || c.autofix.running || !!c.chapters?.running;
+  const busy = c.running || !!books.ratings?.running || c.autofix.running || !!c.chapters?.running || !!c.enrich?.running;
   const status = c.chapters?.running ? t("Benennt Kapitel um {done}/{total}", { done: c.chapters.done, total: c.chapters.total })
+    : c.enrich?.running ? t("Ergänzt {done}/{total}", { done: c.enrich.done, total: c.enrich.total })
     : c.running ? t("Prüft {done}/{total}", { done: c.done, total: c.total })
     : c.autofix.running ? t("Ordnet zu {done}/{total}", { done: c.autofix.done, total: c.autofix.total })
     : books.ratings?.running ? t("Audible {done}/{total}", { done: books.ratings.done, total: books.ratings.total }) : "";
@@ -1349,15 +1360,24 @@ async function correctSelected(): Promise<void> {
     t("1 Hörbuch neu zuordnen? Es wird neu erkannt und wartet unter „Zu prüfen“ auf deine Wahl. Die alte Ablage bleibt, bis das korrigierte Hörbuch abgelegt ist."),
     t("{n} Hörbücher neu zuordnen? Was sicher erkannt wird, wird gleich übernommen (ist es schon richtig, bleibt alles, wie es ist), der Rest wartet unter „Zu prüfen“ auf deine Wahl. Eigene Cover bleiben.", { n: paths.length }));
   if (!(await confirmBox(question, t("Korrigieren")))) return;
+  // one call: the server queues them all, the page may close right after
   let done = 0;
   const failed: string[] = [];
-  for (const path of paths) {
-    try {
-      await api("POST", "/api/library/correct", { path, auto: paths.length > 1 });
-      done++;
-      books.libPicked.delete(path);
-    } catch (e) { failed.push(`${path.split("/").pop() || path}: ${errMsg(e)}`); }
-  }
+  const failedPaths: string[] = [];
+  try {
+    if (paths.length === 1) {
+      await api("POST", "/api/library/correct", { path: paths[0] });
+      done = 1;
+    } else {
+      const res = await api<{ count: number; failed: { path: string; error: string }[] }>("POST", "/api/library/correct", { paths });
+      failedPaths.push(...res.failed.map((f) => f.path));
+      done = res.count;
+      failed.push(...res.failed.map((f) => `${f.path.split("/").pop() || f.path}: ${f.error}`));
+    }
+    // what could not be queued stays ticked
+    const bad = new Set(failedPaths);
+    for (const p of paths) if (!bad.has(p)) books.libPicked.delete(p);
+  } catch (e) { failed.push(errMsg(e)); }
   toast(plural(done, t("1 Hörbuch wird neu erkannt"), t("{n} Hörbücher werden neu erkannt", { n: done })), failed.length ? true : "info");
   if (failed.length) toast(failed[0], true);
   updateLibBar();
@@ -1530,25 +1550,20 @@ async function previewEnrich(items: { path: string; title: string }[]): Promise<
   refresh();
   settle.onclick = () => { d.close(); void settleBooks(left.filter((p) => !picks.get(p)?.box.checked), false); };
   apply.onclick = async () => {
+    // the server adds them one after the other – the window may close, and so may the page
     apply.disabled = true;
     const chosen = [...picks.entries()].filter(([, p]) => p.box.checked);
-    const total = todo.length + chosen.length;
-    let added = 0, done = 0, failed = 0;
-    for (const path of todo) {
-      apply.textContent = t("Ergänze … ({n} von {total})", { n: ++done, total });
-      try { added += (await api<{ added: number }>("POST", "/api/library/enrich", { path })).added; } catch (e) { failed++; toast(errMsg(e), true); }
-    }
-    for (const [path, p] of chosen) {
-      apply.textContent = t("Ergänze … ({n} von {total})", { n: ++done, total });
-      try { added += (await api<{ added: number }>("POST", "/api/library/enrich", { path, pick: p.id })).added; } catch (e) { failed++; toast(errMsg(e), true); }
-    }
-    apply.textContent = t("Ergänzen");
-    toast(t("{n} Angaben ergänzt", { n: added }) + (failed ? " · " + t("{n} nicht möglich", { n: failed }) : ""), failed ? true : undefined);
-    for (const p of [...todo, ...chosen.map(([path]) => path)]) books.libPicked.delete(p);
-    d.close();
-    updateLibBar();
-    loadLibraryBooks();
-    loadCheck();                      // the tile counts follow what was just completed
+    const items = [...todo.map((path) => ({ path })), ...chosen.map(([path, p]) => ({ path, pick: p.id }))];
+    try {
+      const res = await api<{ added: number; enrich: BatchStatus }>("POST", "/api/library/enrich/batch", { items });
+      toast(plural(items.length, t("1 Hörbuch wird im Hintergrund ergänzt"), t("{n} Hörbücher werden im Hintergrund ergänzt", { n: items.length })), "info");
+      for (const it of items) books.libPicked.delete(it.path);
+      if (books.check) books.check.enrich = res.enrich;
+      d.close();
+      updateLibBar();
+      renderTiles();
+      loadCheck();                      // the tile counts follow, book by book
+    } catch (e) { apply.disabled = false; toast(errMsg(e), true); }
   };
 }
 

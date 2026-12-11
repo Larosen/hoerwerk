@@ -340,10 +340,13 @@ fn s<'a>(v: &'a Value, k: &str) -> &'a str {
 }
 
 /// Write what `plan` found into the book's M4B (tags, cover) and `metadata.json`; returns how many things were added.
-pub fn apply(app: &Arc<App>, rel: &str) -> Result<usize, String> {
+/// With `scan` the media servers are asked to read the book again (a batch asks once, at the end).
+pub fn apply(app: &Arc<App>, rel: &str, scan: bool) -> Result<usize, String> {
     match apply_inner(app, rel, false)? {
         Outcome::Added { n, .. } => {
-            crate::mediaservers::request_scans(app);
+            if scan {
+                crate::mediaservers::request_scans(app);
+            }
             Ok(n)
         }
         _ => Ok(0),
@@ -568,7 +571,7 @@ const PROPOSAL_MIN: f64 = 0.5;
 
 /// The admin took over a proposed edition (`pick` = its ASIN or id): it is written into the book like a sure match,
 /// its ASIN replacing a wrong one. Returns how many things were added.
-pub fn apply_pick(app: &Arc<App>, rel: &str, pick: &str) -> Result<usize, String> {
+pub fn apply_pick(app: &Arc<App>, rel: &str, pick: &str, scan: bool) -> Result<usize, String> {
     let mut entry = app.library.entry(rel).ok_or_else(|| t("Nicht gefunden", &[]))?;
     let folder = app.cfg.library.join(rel);
     let audio = media::collect_audio(&folder);
@@ -595,7 +598,7 @@ pub fn apply_pick(app: &Arc<App>, rel: &str, pick: &str) -> Result<usize, String
         &["no_asin", "runtime_off", "no_year", "no_narrator"],
         "admin",
     );
-    if added > 0 {
+    if added > 0 && scan {
         crate::mediaservers::request_scans(app);
     }
     Ok(added)

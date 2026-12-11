@@ -266,6 +266,16 @@ test("Bibliothek: eigenes Cover hochladen, Daten für die Auswahl ergänzen", as
       ? { status: "ready", match: { title: "Der Federmann", source: "audible" }, changes: [{ field: "release_date", label: "Jahr", to: "2016" }, { field: "narrators", label: "Sprecher", to: "Simon Jäger" }] }
       : { added: 2 } });
   });
+  // applying hands the books to the server, which adds the details on its own: the tile shows how far it is
+  const idle = { running: false, done: 0, total: 0, changed: 0, failed: 0 };
+  let check = { running: false, done: 1, total: 1, checked: 1, books: 1, tiles: [{ key: "details", count: 1 }],
+    autofix: { running: false, done: 0, total: 0, settled: 0 }, chapters: idle, enrich: idle };
+  await page.route("**/api/library/check", (r) => r.fulfill({ json: check }));
+  await page.route("**/api/library/enrich/batch", async (r) => {
+    posts.push(r.request().postDataJSON());
+    check = { ...check, enrich: { ...idle, running: true, total: 1 } };
+    await r.fulfill({ json: { added: 1, enrich: check.enrich } });
+  });
   await page.locator("nav.tabs").getByRole("link", { name: /Hörbücher/ }).click();
   await page.locator("#bookFilter").getByRole("button", { name: /Bibliothek/ }).click();
   // own cover: the picture goes to the server as it is
@@ -287,7 +297,11 @@ test("Bibliothek: eigenes Cover hochladen, Daten für die Auswahl ergänzen", as
   await page.locator("#libBar").getByRole("button", { name: "Ergänzen", exact: true }).click();
   await dialog.getByRole("button", { name: "Ergänzen", exact: true }).click();
   await expect(dialog).not.toBeVisible();
-  expect(posts.at(-1)).toEqual({ path: book.path });
+  await expect.poll(() => posts.at(-1)).toEqual({ items: [{ path: book.path }] });   // one call, the server does the rest
+  await expect(page.locator("#libTiles")).toContainText("Ergänzt 0/1");
+  check = { ...check, tiles: [{ key: "details", count: 0 }], enrich: { ...idle, done: 1, total: 1, changed: 2 } };
+  await expect(page.locator("#toast")).toContainText("2 Angaben ergänzt");
+  await expect(page.locator("#libTiles")).toBeHidden();
   expect(errors).toEqual([]);
 });
 
@@ -319,12 +333,10 @@ test("Bibliothek: mehrere ausgewählte Bücher auf einmal neu zuordnen", async (
   const mk = (n: number) => ({ path: `A/Buch ${n}`, title: `Buch ${n}`, authors: ["A"], series: null, series_position: null, asin: null,
     format: "m4b", files: 1, findings: ["no_asin"] });
   await page.route("**/api/library/books?*", (r) => r.fulfill({ json: { total: 3, offset: 0, books: [mk(1), mk(2), mk(3)] } }));
-  const corrected: string[] = [];
-  const auto: boolean[] = [];
+  const sent: unknown[] = [];
   await page.route("**/api/library/correct", async (r) => {
-    corrected.push(r.request().postDataJSON().path);
-    auto.push(r.request().postDataJSON().auto);
-    await r.fulfill({ json: { id: corrected.length, name: "x", status: "queued" } });
+    sent.push(r.request().postDataJSON());
+    await r.fulfill({ json: { count: 1, failed: [{ path: "A/Buch 3", error: "In diesem Ordner liegt kein Hörbuch mehr" }] } });
   });
   await page.locator("nav.tabs").getByRole("link", { name: /Hörbücher/ }).click();
   await page.locator("#bookFilter").getByRole("button", { name: /Bibliothek/ }).click();
@@ -335,8 +347,9 @@ test("Bibliothek: mehrere ausgewählte Bücher auf einmal neu zuordnen", async (
   await expect(page.locator("#confirmText")).toContainText("2 Hörbücher neu zuordnen?");
   await expect(page.locator("#confirmText")).toContainText("Was sicher erkannt wird, wird gleich übernommen");
   await page.locator("#confirmOk").click();
-  await expect.poll(() => corrected).toEqual(["A/Buch 1", "A/Buch 3"]);              // one after another, only the ticked ones
-  expect(auto).toEqual([true, true]);                                                // in bulk: what is sure is taken
+  await expect.poll(() => sent).toEqual([{ paths: ["A/Buch 1", "A/Buch 3"] }]);      // one call with only the ticked ones
+  await expect(page.locator("#toast")).toContainText("Buch 3: In diesem Ordner liegt kein Hörbuch mehr");
+  await expect.poll(() => page.evaluate(() => [...books.libPicked])).toEqual(["A/Buch 3"]);   // what could not be queued stays ticked
   await expect(page.locator("#bookFilter").getByRole("button", { name: /Zu prüfen/ })).toHaveClass(/\bon\b/);
   expect(errors).toEqual([]);
 });

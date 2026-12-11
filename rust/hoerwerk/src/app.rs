@@ -51,7 +51,9 @@ pub struct App {
     /// the library tidies itself: unmatched books are looked up, gaps filled where the edition is sure
     pub autofix: Arc<crate::autofix::Autofix>,
     /// chapter names of many library books renamed in the background
-    pub renamer: crate::renamer::Renamer,
+    pub renamer: Arc<crate::batch::Batch>,
+    /// missing details of many library books added in the background
+    pub enricher: Arc<crate::batch::Batch>,
     pub free: crate::free::Free,
     pub discover: crate::discover::Discover,
     /// the daily database snapshot: when it last worked, why it last failed ("" = fine), when it last ran
@@ -117,7 +119,8 @@ impl App {
             health: Arc::new(crate::health::Health::new(&db)),
             ratings: Arc::new(crate::ratings::Ratings::new(&db)),
             autofix: Arc::new(crate::autofix::Autofix::new(&db)),
-            renamer: crate::renamer::Renamer::default(),
+            renamer: Arc::new(crate::batch::Batch::new(crate::batch::Kind::Chapters)),
+            enricher: Arc::new(crate::batch::Batch::new(crate::batch::Kind::Enrich)),
             free: crate::free::Free::default(),
             discover: crate::discover::Discover::new(true),
             db_backup: Mutex::new((None, String::new(), 0.0)),

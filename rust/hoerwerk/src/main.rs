@@ -14,6 +14,7 @@ mod app;
 mod audible;
 mod authlog;
 mod autofix;
+mod batch;
 mod chapters;
 mod charset;
 mod config;
@@ -159,7 +160,7 @@ async fn library_rescanner(app: Arc<App>) {
     app.health.start_if_new(&app); // a library seen for the first time is looked at in the background
     app.ratings.start(&app); // Audible's data of the books that have none yet (slowly, in the background)
     // only now: books are checked against the library for duplicates
-    app.pipeline.note(String::new());
+    app.pipeline.note(crate::pipeline::ScanNote::None);
     app.engine.start();
     let mut waiting: Vec<_> = app
         .pipeline
@@ -413,7 +414,7 @@ async fn main() {
     if !recovered.is_empty() {
         app.pipeline.arrived(&recovered);
     }
-    app.pipeline.note(t("Wartet, bis die Bibliothek eingelesen ist …", &[]));
+    app.pipeline.note(crate::pipeline::ScanNote::WaitingForLibrary);
     tokio::spawn(library_rescanner(app.clone()));
     std::thread::spawn({
         let app = app.clone();

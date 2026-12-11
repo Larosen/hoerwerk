@@ -534,6 +534,19 @@ class Settings(ContractTest):
         self.assertEqual(status, 400)
         self.admin.call("PUT", "/api/settings", {"audio_quality": "high"})
 
+    def test_inbox_line_follows_the_language(self):
+        """What the last look at the inbox found is said in the language chosen now, not in the one of that look."""
+        self.admin.call("POST", "/api/audiobooks/scan", {})
+        self.admin.wait(lambda: self.admin.get("/api/audiobooks")["scan_note"], what="inbox looked at")
+        try:
+            self.admin.call("PUT", "/api/settings", {"language": "en"})
+            note = self.admin.get("/api/audiobooks")["scan_note"]
+            self.assertTrue(note in ("Nothing new",) or "new audiobook" in note, note)
+        finally:
+            self.admin.call("PUT", "/api/settings", {"language": "de"})
+        note = self.admin.get("/api/audiobooks")["scan_note"]
+        self.assertTrue(note == "Nichts Neues" or "neue" in note, note)
+
     def test_family_may_read_not_change(self):
         eva = self.family()
         self.assertIn("language", eva.get("/api/settings"))
@@ -1137,6 +1150,51 @@ class Processing(ContractTest):
                                           capture_output=True, text=True, check=True).stdout)
         self.assertEqual([c["tags"]["title"] for c in probe["chapters"]], [f"Kapitel {i}" for i in range(1, 4)])
         self.assertNotIn(rel, [b["path"] for b in self.admin.get("/api/library/books?issue=chapters&limit=500")["books"]])
+
+    def test_library_enrich_and_correct_take_many_books_in_one_call(self):
+        """Adding details to many books is one call, worked through by the server (status in the check); several books
+        go back for a correction in one call too, and what cannot be queued is named."""
+        tags = {"artist": "Ella Echo", "album_artist": "Ella Echo", "album": "Der Ergaenzer", "genre": "Hörbuch"}
+        deliver(self.server.inbox, "Ella Echo - Der Ergaenzer", {"01.mp3": {**tags, "title": "Eins", "track": "1"}})
+        job = self.job("Ella Echo - Der Ergaenzer")
+        self.assertEqual(job["status"], "done", job)
+        rel = os.path.relpath(os.path.dirname(job["dest"]), self.server.library)
+        # refused before anything starts
+        self.admin.call("POST", "/api/library/enrich/batch", {"items": []}, expect=400)
+        self.admin.call("POST", "/api/library/enrich/batch", {"items": [{"path": rel, "pick": 7}]}, expect=400)
+        status, _ = self.admin.call("POST", "/api/library/enrich/batch", {"items": [{"path": "../etc"}]}, expect=None)
+        self.assertIn(status, (400, 403, 404))
+        self.family().call("POST", "/api/library/enrich/batch", {"items": [{"path": rel}]}, expect=403)
+
+        def finished():
+            e = self.admin.get("/api/library/check")["enrich"]
+            return e if not e["running"] and e["done"] >= 1 else None
+        # a proposal that is gone by now: that book fails, the run ends all the same
+        out = self.admin.call("POST", "/api/library/enrich/batch", {"items": [{"path": rel, "pick": "B0NICHTDA1"}, {"path": rel}]})
+        self.assertEqual(out["added"], 1, out)                              # each book once
+        done = self.admin.wait(finished, 60, what="enrich batch")
+        self.assertEqual((done["done"], done["total"], done["failed"]), (1, 1, 1), done)
+        # nothing sure to add without the shops: done, nothing changed, nothing failed
+        self.admin.call("POST", "/api/library/enrich/batch", {"items": [{"path": rel}]})
+        done = self.admin.wait(finished, 60, what="enrich batch")
+        self.assertEqual((done["done"], done["total"], done["changed"], done["failed"]), (1, 1, 0, 0), done)
+        # back for a correction, several in one call: a folder without audio is named, the book is queued
+        empty = os.path.join(self.server.library, "Ella Echo", "Leerer Ordner")
+        os.makedirs(empty, exist_ok=True)
+        gone = os.path.relpath(empty, self.server.library)
+        self.admin.call("POST", "/api/library/correct", {"paths": []}, expect=400)
+        self.family().call("POST", "/api/library/correct", {"paths": [rel]}, expect=403)
+        res = self.admin.call("POST", "/api/library/correct", {"paths": [rel, gone]})
+        self.assertEqual(res["count"], 1, res)
+        self.assertEqual([f["path"] for f in res["failed"]], [gone], res)
+
+        def settled():
+            j = [j for j in self.admin.get("/api/audiobooks")["jobs"] if "Ergaenzer" in j["name"] and j["id"] != job["id"]]
+            return j if j and all(x["status"] in ("review", "done", "failed") for x in j) else None
+        for j in self.admin.wait(settled, 90, what="correction queued"):
+            if j["status"] == "review":
+                self.admin.call("POST", f'/api/audiobooks/{j["id"]}/cancel', expect=None)
+        shutil.rmtree(empty, ignore_errors=True)
 
     def test_library_check_finds_what_could_be_better(self):
         """The library check looks at every book once (nothing is changed); the tidy-up tasks (chapters, details, match,
