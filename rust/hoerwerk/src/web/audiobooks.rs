@@ -290,13 +290,55 @@ pub async fn tidy_chapters_batch(app: Arc<App>, req: Req, _: Params) -> Reply {
     if paths.is_empty() {
         return error(400, t("Kein Hörbuch angegeben", &[]));
     }
-    let n = app.renamer.add(&app, paths);
+    let items = paths
+        .into_iter()
+        .map(|path| crate::batch::Item {
+            path,
+            pick: String::new(),
+        })
+        .collect();
+    let n = app.renamer.add(&app, items);
     app.audit(&req.user_name(), &req.ip, "library_chapters", &n.to_string());
     json_reply(json!({"added": n, "chapters": app.renamer.status()}))
 }
 
-/// Any book of the library back for a correction (also without the job that filed it).
+/// Any book of the library back for a correction (also without the job that filed it). `{paths}`: several in one
+/// call – what is recognised for sure is taken right away, the rest waits under "Zu prüfen".
 pub async fn correct(app: Arc<App>, req: Req, _: Params) -> Reply {
+    if let Some(list) = req.get("paths").as_array() {
+        let Some(paths) = list
+            .iter()
+            .map(Value::as_str)
+            .collect::<Option<Vec<_>>>()
+            .filter(|l| !l.is_empty())
+        else {
+            return error(400, t("Kein Hörbuch angegeben", &[]));
+        };
+        let mut folders = Vec::new();
+        for rel in &paths {
+            match super::library::library_path(&app, rel) {
+                Ok(f) => folders.push((rel.to_string(), f)),
+                Err(r) => return r,
+            }
+        }
+        let a = app.clone();
+        let (count, failed) = blocking(move || {
+            let mut failed = Vec::new();
+            let mut count = 0;
+            for (rel, folder) in folders {
+                if !folder.is_dir() || crate::media::collect_audio(&folder).is_empty() {
+                    failed.push(json!({"path": rel, "error": t("In diesem Ordner liegt kein Hörbuch mehr", &[])}));
+                    continue;
+                }
+                a.pipeline.correct(&a, &folder, true);
+                count += 1;
+            }
+            (count, failed)
+        })
+        .await;
+        app.audit(&req.user_name(), &req.ip, "library_correct", &count.to_string());
+        return json_reply(json!({"count": count, "failed": failed}));
+    }
     let rel = match &req.get("path") {
         Value::String(s) => s.clone(),
         _ => return error(400, t("Kein Hörbuch angegeben", &[])),

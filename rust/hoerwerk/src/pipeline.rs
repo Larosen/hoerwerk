@@ -362,6 +362,30 @@ impl Slot {
     }
 }
 
+/// What the last look at the inbox found.
+pub enum ScanNote {
+    None,
+    /// at the start, until the library has been read
+    WaitingForLibrary,
+    NoInbox,
+    Failed(String),
+    Added(usize),
+}
+
+impl ScanNote {
+    fn text(&self) -> String {
+        match self {
+            ScanNote::None => String::new(),
+            ScanNote::WaitingForLibrary => t("Wartet, bis die Bibliothek eingelesen ist …", &[]),
+            ScanNote::NoInbox => t("Eingangsordner nicht gefunden", &[]),
+            ScanNote::Failed(e) => t("Fehler beim Durchsuchen: {error}", &[("error", e)]),
+            ScanNote::Added(0) => t("Nichts Neues", &[]),
+            ScanNote::Added(1) => t("1 neues Hörbuch", &[]),
+            ScanNote::Added(n) => t("{n} neue Hörbücher", &[("n", &n.to_string())]),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub enum PipeError {
     Cancelled,
@@ -500,7 +524,8 @@ pub struct Pipeline {
     watch: Mutex<Watch>,
     wake: Condvar,
     pub last_scan: Mutex<Option<f64>>,
-    pub scan_note: Mutex<String>,
+    /// what the last look at the inbox found – put into words when it is read, in the language of that moment
+    scan_note: Mutex<ScanNote>,
     pub stopping: AtomicBool,
     /// library folders the gentle conversion has started already (not tried twice while the server runs)
     trickle_tried: Mutex<HashSet<String>>,
@@ -967,7 +992,7 @@ impl Pipeline {
             watch: Mutex::new(Watch::default()),
             wake: Condvar::new(),
             last_scan: Mutex::new(None),
-            scan_note: Mutex::new(String::new()),
+            scan_note: Mutex::new(ScanNote::None),
             stopping: AtomicBool::new(false),
             trickle_tried: Mutex::new(HashSet::new()),
             inbox: if inbox.as_os_str().is_empty() {
@@ -993,8 +1018,8 @@ impl Pipeline {
         self.list().clone()
     }
 
-    pub fn note(&self, text: String) {
-        *self.scan_note.lock().unwrap_or_else(|p| p.into_inner()) = text;
+    pub fn note(&self, note: ScanNote) {
+        *self.scan_note.lock().unwrap_or_else(|p| p.into_inner()) = note;
     }
 
     // -- persistence (table "jobs") -----------------------------------------------------------------
@@ -1191,7 +1216,7 @@ impl Pipeline {
             "inbox_ok": !self.inbox.as_os_str().is_empty() && self.inbox.is_dir(),
             "library_ok": !self.library.as_os_str().is_empty() && self.library.is_dir(),
             "last_scan": *self.last_scan.lock().unwrap_or_else(|p| p.into_inner()),
-            "scan_note": *self.scan_note.lock().unwrap_or_else(|p| p.into_inner()),
+            "scan_note": self.scan_note.lock().unwrap_or_else(|p| p.into_inner()).text(),
             "waiting": waiting, "jobs": jobs, "review": review, "ignored": ignored,
         })
     }
@@ -2287,7 +2312,7 @@ impl Pipeline {
     pub fn scan_once(&self, app: &Arc<App>, settle: i64) -> Vec<JobRef> {
         *self.last_scan.lock().unwrap_or_else(|p| p.into_inner()) = Some(now());
         if !self.inbox.is_dir() {
-            self.note(t("Eingangsordner nicht gefunden", &[]));
+            self.note(ScanNote::NoInbox);
             return Vec::new();
         }
         // a name stored in an old code page is shown in its UTF-8 spelling, but found on disk by its own bytes
@@ -2298,7 +2323,7 @@ impl Pipeline {
                 .collect(),
             Err(e) => {
                 // e.g. no read permission (PUID/PGID): shown on the page instead of an empty inbox
-                self.note(t("Fehler beim Durchsuchen: {error}", &[("error", &e.to_string())]));
+                self.note(ScanNote::Failed(e.to_string()));
                 return Vec::new();
             }
         };
@@ -2386,11 +2411,7 @@ impl Pipeline {
                 .collect();
             let _ = app.db.put("inbox_ignored", &Value::Object(keep));
         }
-        self.note(match added.len() {
-            0 => t("Nichts Neues", &[]),
-            1 => t("1 neues Hörbuch", &[]),
-            n => t("{n} neue Hörbücher", &[("n", &n.to_string())]),
-        });
+        self.note(ScanNote::Added(added.len()));
         app.publish("audiobooks");
         added
     }

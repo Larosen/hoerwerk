@@ -837,7 +837,6 @@
  "Kapitel von {n} Hörbüchern werden im Hintergrund umbenannt": "Chapters of {n} audiobooks are renamed in the background",
  "Kapitel von 1 Hörbuch werden im Hintergrund umbenannt": "Chapters of 1 audiobook are renamed in the background",
  "… und {n} weitere": "… and {n} more",
- "{n} nicht möglich": "{n} not possible",
  "Dieses Buch:": "This book:",
  "Bitte einen Link von Audible, BookBeat, Thalia oder Amazon (mit ISBN) einfügen": "Please paste a link from Audible, BookBeat, Thalia or Amazon (with an ISBN)",
  "Zur ISBN {isbn} aus dem Amazon-Link hat keine Quelle etwas gefunden": "No source found anything for the ISBN {isbn} from the Amazon link",
@@ -1783,7 +1782,6 @@
  "Das ist kein JPEG- oder PNG-Bild": "That is not a JPEG or PNG image",
  "Daten ergänzen": "Complete details",
  "Daten ergänzen geht nur bei einer einzelnen M4B": "Completing details only works for a single M4B",
- "Ergänze … ({n} von {total})": "Adding … ({n} of {total})",
  "Ergänzen": "Add",
  "Fassung: {title}": "Edition: {title}",
  "Fehlendes (Jahr, Sprecher, Cover …) ergänzen, wo die Fassung sicher ist": "Add what is missing (year, narrator, cover …) where the edition is sure",
@@ -2135,5 +2133,13 @@
  "Vorschau {n} von {total} … – anwenden geht schon, für alle gewählten": "Preview {n} of {total} … – you can apply already, for all selected",
  "{n} Hörbücher ließen sich nicht umbenennen – Details im Protokoll": "{n} audiobooks could not be renamed – details in the log",
  "Hier gibt es nichts mehr aufzuräumen.": "Nothing left to tidy up here.",
- "Alle Bücher zeigen": "Show all books"
+ "Alle Bücher zeigen": "Show all books",
+ "1 Hörbuch ließ sich nicht ergänzen – Details im Protokoll": "1 audiobook could not be updated – see the log",
+ "1 Hörbuch wird im Hintergrund ergänzt": "Details are being added to 1 audiobook in the background",
+ "Ergänzt {done}/{total}": "Adding details {done}/{total}",
+ "Ergänzt: {n} Angaben in {books} Hörbüchern": "Details added: {n} in {books} audiobooks",
+ "Ungültiger Vorschlag": "Invalid suggestion",
+ "{n} Hörbücher ließen sich nicht ergänzen – Details im Protokoll": "{n} audiobooks could not be updated – see the log",
+ "{n} Hörbücher werden im Hintergrund ergänzt": "Details are being added to {n} audiobooks in the background",
+ "{path} nicht ergänzt: {error}": "{path}: details not added: {error}"
 }

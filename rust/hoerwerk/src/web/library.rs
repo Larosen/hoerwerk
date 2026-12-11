@@ -376,6 +376,7 @@ pub async fn check_run(app: Arc<App>, req: Req, _: HashMap<String, String>) -> R
         app.health.stop();
         app.autofix.stop();
         app.renamer.stop();
+        app.enricher.stop();
     }
     app.audit(
         &req.user_name(),
@@ -535,9 +536,9 @@ pub async fn enrich(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Repl
     let (a, r) = (app.clone(), rel.clone());
     let done = tokio::task::spawn_blocking(move || {
         if apply && !pick.is_empty() {
-            crate::enrich::apply_pick(&a, &r, &pick).map(|n| json!({"added": n}))
+            crate::enrich::apply_pick(&a, &r, &pick, true).map(|n| json!({"added": n}))
         } else if apply {
-            crate::enrich::apply(&a, &r).map(|n| json!({"added": n}))
+            crate::enrich::apply(&a, &r, true).map(|n| json!({"added": n}))
         } else {
             // with why the book is on the tidy-up lists: "nothing to add" alone does not say why it is there
             crate::enrich::plan(&a, &r).map(|mut v| {
@@ -559,6 +560,36 @@ pub async fn enrich(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Repl
         }
         Err(e) => error(502, e),
     }
+}
+
+/// `POST /api/library/enrich/batch {items: [{path, pick?}]}` – the missing details of many books added on the server,
+/// one after the other (admins): from the sure edition, or from the one the admin took over (`pick`). It goes on when
+/// the page is closed, and the tidy-up tiles show how far it is.
+pub async fn enrich_batch(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
+    let Some(list) = req.get("items").as_array().filter(|l| !l.is_empty()) else {
+        return error(400, t("Kein Hörbuch angegeben", &[]));
+    };
+    let mut items = Vec::new();
+    for v in list {
+        let (Some(path), pick) = (v["path"].as_str(), &v["pick"]) else {
+            return error(400, t("Kein Hörbuch angegeben", &[]));
+        };
+        let pick = match pick {
+            Value::Null => "",
+            Value::String(s) if s.len() <= 64 => s.as_str(),
+            _ => return error(400, t("Ungültiger Vorschlag", &[])),
+        };
+        if let Err(r) = library_path(&app, path) {
+            return r;
+        }
+        items.push(crate::batch::Item {
+            path: path.to_string(),
+            pick: pick.to_string(),
+        });
+    }
+    let n = app.enricher.add(&app, items);
+    app.audit(&req.user_name(), &req.ip, "library_enrich", &n.to_string());
+    json_reply(json!({"added": n, "enrich": app.enricher.status()}))
 }
 
 /// `POST /api/library/delete {paths}` – several books at once (admins): each goes as `DELETE /api/library/book`
