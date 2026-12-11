@@ -379,6 +379,50 @@ test("Aufgeräumte Bibliothek: keine leeren Kacheln, keine Leisten, kein doppelt
   expect(errors).toEqual([]);
 });
 
+test("Aufträge: ausgeblendete Fertige sagen es, die Bibliothek zählt alle Bücher, der Ablageort steht einmal da", async ({ page }) => {
+  await page.route("**/api/events*", (r) => r.abort());                              // no live updates over the mocked list
+  await page.route("**/api/audiobooks", async (r) => {
+    const real = await (await r.fetch()).json();
+    real.jobs = [1, 2].map((n) => ({ id: `fertig-${n}`, source: `/inbox/A - Buch ${n}`, rel: `A - Buch ${n}`, name: `A - Buch ${n}`, origin: "inbox",
+      status: "done", stage: "", message: `Abgelegt: A/Buch ${n}/Buch ${n}.m4b`, progress: 1, files: [], duration: 3600, hints: {}, candidates: [],
+      match: { title: `Buch ${n}`, authors: ["A"] }, region: null, dest: `/audiobooks/A/Buch ${n}/Buch ${n}.m4b`, error: null,
+      converted_info: {}, duplicate: null, log: [] }));
+    await r.fulfill({ json: real });
+  });
+  // 1131 books, 338 of them with chapters to tidy: the tab counts the library, not the open task
+  await page.route("**/api/library", async (r) => r.fulfill({ json: { ...(await (await r.fetch()).json()), books: 1131 } }));
+  const book = { path: "A/Buch", title: "Buch", authors: ["A"], series: null, series_position: null, asin: "B0X", format: "m4b", files: 1 };
+  await page.route("**/api/library/books?*", (r) => r.fulfill({ json: {
+    total: new URL(r.request().url()).searchParams.get("issue") ? 338 : 1131, books: [book] } }));
+  await page.route("**/api/library/ratings", (r) => r.fulfill({ json: { running: false, done: 0, total: 0, with_asin: 1, rated: 1 } }));
+  await page.route("**/api/library/check", (r) => r.fulfill({ json: { running: false, done: 1, total: 1, checked: 1, books: 1,
+    tiles: [{ key: "chapters", count: 338 }], autofix: { running: false, done: 0, total: 0, settled: 0 } } }));
+  const errors = watchErrors(page);
+  await page.request.post("/api/auth/login", { headers: OWN, data: { ...ADMIN, remember: false } });
+  await page.goto("/");
+  await page.locator("nav.tabs").getByRole("link", { name: /Hörbücher/ }).click();
+  const tabs = page.locator("#bookFilter");
+  await tabs.getByRole("button", { name: /Bibliothek/ }).click();
+  await expect(tabs.getByRole("button", { name: /Bibliothek/ })).toContainText("1131");
+  await page.locator("#libTiles .tile").first().click();
+  await expect(page.locator("#libTiles .tile.on")).toContainText("338");
+  await expect.poll(() => page.evaluate(() => books.libMatch)).toBe(338);       // the list of the task has loaded
+  expect(await page.evaluate(() => books.libTotal)).toBe(1131);
+  await expect(tabs.getByRole("button", { name: /Bibliothek/ })).toContainText("1131");
+  // the filed place once: "Abgelegt: A/Buch 1/…" already says where it went
+  await tabs.getByRole("button", { name: /Aufträge/ }).click();
+  await expect(page.locator("#bookList .book.done")).toHaveCount(2);
+  await expect(page.locator("#bookList .book-dest")).toHaveCount(0);
+  // finished ones hidden: the tab counts what it shows, the list says why it is empty, "Fertig" holds them
+  await page.locator("#clearBooksBtn").click();
+  await expect(tabs.getByRole("button", { name: /Aufträge/ })).toContainText("0");
+  await expect(page.locator("#bookList .empty")).toContainText("ausgeblendet");
+  await expect(tabs.getByRole("button", { name: /Fertig/ })).toContainText("2");
+  await page.locator("#clearBooksBtn").click();                                 // shown again for the next tests
+  await expect(page.locator("#bookList .book.done")).toHaveCount(2);
+  expect(errors.filter((e) => !e.includes("ERR_FAILED"))).toEqual([]);          // the live updates turned off above
+});
+
 test("Bibliothek aufräumen: vier Kacheln mit Zahlen als Filter, Sortierung mit Richtung, Bewertung in der Zeile", async ({ page }) => {
   const errors = await open(page);
   const urls: string[] = [];

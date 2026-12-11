@@ -201,7 +201,9 @@ function renderBooks(): void {
     }
   }
   if (!jobs.length && !(d.waiting.length && ["all", "active"].includes(books.filter))) {
-    list.append(el("li", { class: "empty" }, d.jobs.length ? t("Nichts in dieser Ansicht.")
+    const hidden = books.filter === "all" && books.hideDone && d.jobs.some((j) => j.status === "done");
+    list.append(el("li", { class: "empty" }, hidden ? t("Die fertigen Aufträge sind ausgeblendet – unter „Fertig“ stehen sie alle.")
+      : d.jobs.length ? t("Nichts in dieser Ansicht.")
       : d.inbox_ok ? t("Noch keine Hörbücher. Lege einen Ordner in den Eingang.")
         : t("Der Eingangsordner ist nicht eingebunden. In Docker/Unraid einen Pfad auf /inbox mappen.")));
   }
@@ -350,7 +352,8 @@ async function loadLibraryBooks(target = document.getElementById("libRows")): Pr
 async function fetchLibraryBooks(): Promise<void> {
   const res = await api<{ total: number; books: LibraryBook[]; spares?: string[]; cleanup?: string[] }>("GET",
     libraryUrl(), undefined, { key: "library" });
-  if (!books.libQuery) books.libTotal = res.total;
+  // the whole library only: a search or an open task ("Kapitel 338") is not the number on the tab
+  if (!books.libQuery && !books.libIssue) books.libTotal = res.total;
   books.libMatch = res.total;
   const had = books.libSpares.length + books.libCleanup.length;
   books.libSpares = res.spares || [];
@@ -705,7 +708,8 @@ function isTrouble(j: AudiobookJob): boolean {
 function renderFilter(jobs: AudiobookJob[]): void {
   // null = not loaded yet: no number (a "0" would claim an empty library)
   const counts: Record<BookFilter, number | null> = {
-    all: jobs.length,
+    // what the list shows: with the finished ones hidden, they do not count here ("Fertig" holds them)
+    all: books.hideDone ? jobs.filter((j) => j.status !== "done").length : jobs.length,
     review: jobs.filter((j) => j.status === "review").length,
     active: jobs.filter((j) => isActive(j.status)).length,
     done: jobs.filter((j) => j.status === "done").length,
@@ -716,7 +720,7 @@ function renderFilter(jobs: AudiobookJob[]): void {
   // these only show while there is something in them (the one that is open stays, so the view keeps its chip)
   // "Fertig" says nothing new while every job is done – then "Aufträge" shows the same list
   const shown = BOOK_FILTERS.filter(([k]) => books.filter === k
-    || (!HIDE_WHEN_EMPTY.includes(k) || !!counts[k]) && !(k === "done" && counts.done === counts.all));
+    || (!HIDE_WHEN_EMPTY.includes(k) || !!counts[k]) && !(k === "done" && !books.hideDone && counts.done === counts.all));
   $("#bookFilter").replaceChildren(...shown.map(([k, label]) => el("button", {
     type: "button", class: "chip" + (books.filter === k ? " on" : "") + (k === "review" && counts.review ? " attention" : ""),
     "aria-pressed": String(books.filter === k),
@@ -768,7 +772,9 @@ function bookCard(j: AudiobookJob): HTMLLIElement {
       ].filter(Boolean).join(" · ")) : null,
       el("div", { class: "book-msg" }, recorded(j.status === "failed" ? j.error || j.message : j.message)),
       isActive(j.status) ? el("div", { class: "bar" }, el("i", { style: `width:${pct}%` })) : null,
-      j.status === "done" && j.dest && !(j.message || "").includes(j.dest) ? el("div", { class: "book-dest" }, "→ ", el("code", {}, j.dest)) : null,
+      // where it went – unless the message says so already ("Abgelegt: Autor/Titel/Titel.m4b")
+      j.status === "done" && j.dest && !(j.message || "").includes(j.dest.split("/").pop() || j.dest)
+        ? el("div", { class: "book-dest" }, "→ ", el("code", {}, j.dest)) : null,
       j.status === "failed" && j.dest ? el("div", { class: "book-dest" }, "Originale: ", el("code", {}, j.dest)) : null,
     ),
   );
