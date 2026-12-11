@@ -259,50 +259,40 @@ pub async fn tidy_chapters(app: Arc<App>, req: Req, _: Params) -> Reply {
             .collect();
         return json_reply(json!({"changed": plan.changed(), "total": rows.len(), "rows": rows}));
     }
-    // the book keeps the dates its files had: new names are no reason for it to look newly added
-    let before = app.library.times_before(&rel);
-    match blocking(move || a.pipeline.tidy_file(&a, &f, &book, &name)).await {
-        Ok(Some((n, first, last))) => {
-            // Audiobookshelf reads the chapters from metadata.json first: give it the same names, then let
-            // the media servers read the book again
-            let chapters = crate::encoder::file_chapters(&file);
-            let sidecar = crate::tagger::rename_abs_chapters(&folder, &chapters).unwrap_or(false);
-            app.library.put_back_times(&rel, before);
-            crate::mediaservers::request_scans(&app);
+    let (a, r) = (app.clone(), rel.clone());
+    match blocking(move || crate::renamer::rename(&a, &r, &folder, true)).await {
+        Ok(Some(done)) => {
             app.audit(&req.user_name(), &req.ip, "library_chapters", &rel);
-            let (a, r) = (app.clone(), rel.clone());
-            blocking(move || {
-                a.library.refresh(&r);
-                a.health.recheck(&a, &r);
-            })
-            .await;
-            json_reply(json!({"changed": n, "first": first, "last": last, "metadata_json": sidecar}))
+            json_reply(json!({"changed": done.changed, "first": done.first, "last": done.last,
+                              "metadata_json": done.metadata_json}))
         }
-        Ok(None) => {
-            // the M4B is clean already – but an older metadata.json may still carry the long names
-            let chapters = crate::encoder::file_chapters(&file);
-            let stale = std::fs::read_to_string(folder.join(crate::tagger::METADATA_FILE))
-                .ok()
-                .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-                .and_then(|d| d["chapters"].as_array().cloned())
-                .filter(|l| l.len() == chapters.len())
-                .map_or(0, |l| {
-                    l.iter()
-                        .zip(&chapters)
-                        .filter(|(a, b)| a["title"] != json!(b.title))
-                        .count()
-                });
-            if stale > 0 && crate::tagger::rename_abs_chapters(&folder, &chapters).unwrap_or(false) {
-                app.library.put_back_times(&rel, before);
-                crate::mediaservers::request_scans(&app);
-                app.audit(&req.user_name(), &req.ip, "library_chapters", &rel);
-                let (first, last) = (chapters[0].title.clone(), chapters[chapters.len() - 1].title.clone());
-                return json_reply(json!({"changed": stale, "first": first, "last": last, "metadata_json": true}));
-            }
-            json_reply(json!({"changed": 0}))
-        }
+        Ok(None) => json_reply(json!({"changed": 0})),
         Err(e) => pipe_error(e, 409, 500),
     }
+}
+
+/// `POST /api/library/chapters/batch {paths}` – the chapter names of many books renamed on the server, one after the
+/// other: it goes on when the page is closed, and the tidy-up tiles show how far it is.
+pub async fn tidy_chapters_batch(app: Arc<App>, req: Req, _: Params) -> Reply {
+    let Some(list) = req.get("paths").as_array() else {
+        return error(400, t("Kein Hörbuch angegeben", &[]));
+    };
+    let mut paths = Vec::new();
+    for v in list {
+        let Some(rel) = v.as_str() else {
+            return error(400, t("Kein Hörbuch angegeben", &[]));
+        };
+        if let Err(r) = super::library::library_path(&app, rel) {
+            return r;
+        }
+        paths.push(rel.to_string());
+    }
+    if paths.is_empty() {
+        return error(400, t("Kein Hörbuch angegeben", &[]));
+    }
+    let n = app.renamer.add(&app, paths);
+    app.audit(&req.user_name(), &req.ip, "library_chapters", &n.to_string());
+    json_reply(json!({"added": n, "chapters": app.renamer.status()}))
 }
 
 /// Any book of the library back for a correction (also without the job that filed it).

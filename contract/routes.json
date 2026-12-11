@@ -380,6 +380,12 @@
    "raw_body": false
   },
   {
+   "method": "POST",
+   "path": "/api/library/chapters/batch",
+   "access": "admin",
+   "raw_body": false
+  },
+  {
    "method": "PUT",
    "path": "/api/library/cover",
    "access": "admin",

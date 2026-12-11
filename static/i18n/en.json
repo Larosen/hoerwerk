@@ -837,7 +837,6 @@
  "Kapitel von {n} Hörbüchern werden im Hintergrund umbenannt": "Chapters of {n} audiobooks are renamed in the background",
  "Kapitel von 1 Hörbuch werden im Hintergrund umbenannt": "Chapters of 1 audiobook are renamed in the background",
  "… und {n} weitere": "… and {n} more",
- "Vorschau {n} von {total} … – Umbenennen geht schon für die gezeigten": "Preview {n} of {total} … – renaming already works for the ones shown",
  "{n} nicht möglich": "{n} not possible",
  "Dieses Buch:": "This book:",
  "Bitte einen Link von Audible, BookBeat, Thalia oder Amazon (mit ISBN) einfügen": "Please paste a link from Audible, BookBeat, Thalia or Amazon (with an ISBN)",
@@ -2128,5 +2127,13 @@
  "Warmes Papier": "Warm paper",
  "Läuft und wartet": "Running and waiting",
  "Angekommen": "Arrived",
- "Die fertigen Aufträge sind ausgeblendet – unter „Fertig“ stehen sie alle.": "Finished jobs are hidden – “Done” lists them all."
+ "Die fertigen Aufträge sind ausgeblendet – unter „Fertig“ stehen sie alle.": "Finished jobs are hidden – “Done” lists them all.",
+ "1 Hörbuch ließ sich nicht umbenennen – Details im Protokoll": "1 audiobook could not be renamed – details in the log",
+ "Benennt Kapitel um {done}/{total}": "Renaming chapters {done}/{total}",
+ "Kapitel umbenannt: {n} Namen in {books} Hörbüchern": "Chapters renamed: {n} names in {books} audiobooks",
+ "Kapitel von {path} nicht umbenannt: {error}": "Chapters of {path} not renamed: {error}",
+ "Vorschau {n} von {total} … – anwenden geht schon, für alle gewählten": "Preview {n} of {total} … – you can apply already, for all selected",
+ "{n} Hörbücher ließen sich nicht umbenennen – Details im Protokoll": "{n} audiobooks could not be renamed – details in the log",
+ "Hier gibt es nichts mehr aufzuräumen.": "Nothing left to tidy up here.",
+ "Alle Bücher zeigen": "Show all books"
 }

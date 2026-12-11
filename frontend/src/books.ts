@@ -277,6 +277,8 @@ interface LibraryCheck {
   running: boolean; done: number; total: number; checked: number; books: number;
   tiles: { key: string; count: number }[];
   autofix: { running: boolean; done: number; total: number; settled: number };
+  /** chapter names of many books renamed on the server, one after the other */
+  chapters?: { running: boolean; done: number; total: number; changed: number; failed: number };
 }
 
 /** The sort keys of the library, short, each with the sort word for ascending / descending (a "-" in front reverses).
@@ -364,7 +366,19 @@ async function fetchLibraryBooks(): Promise<void> {
   if (!rows) return;
   const y = window.scrollY;                       // a reload (new books filed) keeps the place in the list
   rows.replaceChildren(...res.books.map(libraryRow));
-  if (!res.books.length) rows.append(el("li", { class: "empty" }, books.libQuery ? t("Nichts gefunden.") : t("Die Bibliothek ist leer.")));
+  if (!res.books.length) {
+    // a tidy-up task with nothing left (e.g. all chapters renamed): say so, and lead back to all books
+    rows.append(books.libQuery ? el("li", { class: "empty" }, t("Nichts gefunden."))
+      : books.libIssue ? el("li", { class: "empty" }, t("Hier gibt es nichts mehr aufzuräumen."), " ",
+        el("button", { type: "button", class: "linkish", onclick: () => {
+          books.libIssue = "";
+          books.libPicked.clear();
+          updateLibBar();
+          renderTiles();
+          loadLibraryBooks();
+        } }, t("Alle Bücher zeigen")))
+      : el("li", { class: "empty" }, t("Die Bibliothek ist leer.")));
+  }
   if (res.total > res.books.length) {
     rows.append(el("li", { class: "lib-more" },
       el("span", { class: "muted small" }, t("{shown} von {total}", { shown: res.books.length, total: res.total })),
@@ -1162,11 +1176,18 @@ const TILES: { key: string; label: () => string; hint: () => string }[] = [
 /** The check and Audible's data run by themselves in the background; this only shows how far they are. */
 async function loadCheck(): Promise<void> {
   try {
+    const renaming = !!books.check?.chapters?.running;
     books.check = await api<LibraryCheck>("GET", "/api/library/check", undefined, { key: "libcheck" });
+    const ch = books.check.chapters;
+    if (renaming && ch && !ch.running) {
+      toast(t("{n} Kapitelnamen umbenannt", { n: ch.changed }));
+      if (ch.failed) toast(plural(ch.failed, t("1 Hörbuch ließ sich nicht umbenennen – Details im Protokoll"), t("{n} Hörbücher ließen sich nicht umbenennen – Details im Protokoll", { n: ch.failed })), true);
+    }
     books.ratings = await api<LibraryRatings>("GET", "/api/library/ratings", undefined, { key: "libratings" });
     renderTiles();
     clearTimeout(books.checkTimer);
-    const going = (): boolean => !!books.check?.running || !!books.ratings?.running || !!books.check?.autofix.running;
+    const going = (): boolean => !!books.check?.running || !!books.ratings?.running || !!books.check?.autofix.running
+      || !!books.check?.chapters?.running;
     if (going()) {
       books.checkTimer = setTimeout(async () => {
         await loadCheck();
@@ -1180,8 +1201,9 @@ function renderTiles(): void {
   const box = document.getElementById("libTiles");
   const c = books.check;
   if (!box || !c) return;
-  const busy = c.running || !!books.ratings?.running || c.autofix.running;
-  const status = c.running ? t("Prüft {done}/{total}", { done: c.done, total: c.total })
+  const busy = c.running || !!books.ratings?.running || c.autofix.running || !!c.chapters?.running;
+  const status = c.chapters?.running ? t("Benennt Kapitel um {done}/{total}", { done: c.chapters.done, total: c.chapters.total })
+    : c.running ? t("Prüft {done}/{total}", { done: c.done, total: c.total })
     : c.autofix.running ? t("Ordnet zu {done}/{total}", { done: c.autofix.done, total: c.autofix.total })
     : books.ratings?.running ? t("Audible {done}/{total}", { done: books.ratings.done, total: books.ratings.total }) : "";
   // one button: look at everything again (check and Audible's data); while it runs it stops
@@ -1546,17 +1568,19 @@ async function previewChapters(items: { path: string; title: string }[]): Promis
   if (!d.open) d.showModal();
   let stop = false;
   d.addEventListener("close", () => { stop = true; }, { once: true });
-  const todo: { path: string; changed: number }[] = [];
+  // books the preview found clean (or could not read) are left out; the ones not previewed yet go along
+  const skip = new Set<string>();
+  let some = false;
   const SHOWN = 4;          // a few "now → new" per book are enough to judge
   apply.onclick = () => {
-    // renaming runs on in the background, one book after the other – the window may close, the page stays usable
+    // the server renames them one after the other – the window may close, and so may the page
     stop = true;
     d.close();
-    void renameChapters([...todo]);
+    void renameChapters(items.map((x) => x.path).filter((p) => !skip.has(p)));
   };
   for (const [i, it] of items.entries()) {
     if (stop) return;
-    if (items.length > 1) progress.textContent = t("Vorschau {n} von {total} … – Umbenennen geht schon für die gezeigten", { n: i + 1, total: items.length });
+    if (items.length > 1) progress.textContent = t("Vorschau {n} von {total} … – anwenden geht schon, für alle gewählten", { n: i + 1, total: items.length });
     const head = el("h3", {}, it.title);
     let rows: HTMLElement | null = null;
     try {
@@ -1578,29 +1602,28 @@ async function previewChapters(items: { path: string; title: string }[]): Promis
             } }, t("… und {n} weitere", { n: changedRows.length - SHOWN })))
           : null;
         rows = el("ul", { class: "chap-rows" }, changedRows.slice(0, SHOWN).map(row), more);
-        todo.push({ path: it.path, changed: plan.changed });
-      }
-    } catch (e) { head.append(" ", el("span", { class: "muted small" }, errMsg(e))); }
+        some = true;
+      } else skip.add(it.path);
+    } catch (e) { skip.add(it.path); head.append(" ", el("span", { class: "muted small" }, errMsg(e))); }
     list.append(el("section", { class: "chap-book" }, head, rows));
-    apply.disabled = !todo.length;
+    apply.disabled = !some;
   }
   progress.textContent = items.length > 1 ? plural(items.length, t("1 Hörbuch geprüft."), t("{n} Hörbücher geprüft.", { n: items.length })) : "";
 }
 
-/** Rename the chapters of the books in the background, one after the other (a toast at the end). */
-async function renameChapters(todo: { path: string; changed: number }[]): Promise<void> {
-  if (!todo.length) return;
-  toast(plural(todo.length, t("Kapitel von 1 Hörbuch werden im Hintergrund umbenannt"), t("Kapitel von {n} Hörbüchern werden im Hintergrund umbenannt", { n: todo.length })), "info");
-  let changed = 0;
-  for (const x of todo) {
-    try { changed += (await api<{ changed: number }>("POST", "/api/library/chapters", { path: x.path }, { button: false, timeout: 600_000 })).changed; }
-    catch (e) { toast(errMsg(e), true); }
-    books.libPicked.delete(x.path);
-  }
-  toast(t("{n} Kapitelnamen umbenannt", { n: changed }));
-  updateLibBar();
-  loadLibraryBooks();
-  loadCheck();
+/** The server renames the chapters of the books in the background, one after the other: it goes on when the page
+ *  is closed or the phone locked. The tidy-up tiles show how far it is; a toast at the end (see loadCheck). */
+async function renameChapters(paths: string[]): Promise<void> {
+  if (!paths.length) return;
+  try {
+    const res = await api<{ added: number; chapters: NonNullable<LibraryCheck["chapters"]> }>("POST", "/api/library/chapters/batch", { paths });
+    toast(plural(paths.length, t("Kapitel von 1 Hörbuch werden im Hintergrund umbenannt"), t("Kapitel von {n} Hörbüchern werden im Hintergrund umbenannt", { n: paths.length })), "info");
+    for (const p of paths) books.libPicked.delete(p);
+    if (books.check) books.check.chapters = res.chapters;
+    updateLibBar();
+    renderTiles();
+    loadCheck();
+  } catch (e) { toast(errMsg(e), true); }
 }
 
 /** Any book of the library back for a correction – also when its import is long gone from the list. */
