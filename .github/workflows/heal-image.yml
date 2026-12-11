@@ -42,7 +42,10 @@ jobs:
             echo "not only the image job failed: $failed"; exit 0
           fi
           job=$(cut -d' ' -f1 <<<"$failed")
-          if ! gh api "repos/$GH_REPO/actions/jobs/$job/logs" | grep -q "transparency log"; then
+          # read the log whole first: "grep -q" stops at the first match, and under pipefail the cut-off
+          # "gh api" would make the pipe fail as if nothing matched
+          log=$(gh api "repos/$GH_REPO/actions/jobs/$job/logs")
+          if ! grep -q "transparency log" <<<"$log"; then
             echo "the image job failed for another reason – look at it by hand"; exit 0
           fi
           gh api -X POST "repos/$GH_REPO/actions/runs/$id/rerun-failed-jobs"
