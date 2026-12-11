@@ -141,6 +141,16 @@ test("Bibliothek: Kapitel neu benennen – Vorschau mit Grund, Abbrechen schreib
     sent.push(body);
     await r.fulfill({ json: body.apply === false ? plan : { changed: 2, first: "Kapitel 1", last: "Kapitel 2" } });
   });
+  // applying hands the books to the server, which renames them on its own: the tile shows how far it is
+  const idle = { running: false, done: 0, total: 0, changed: 0, failed: 0 };
+  let check = { running: false, done: 1, total: 1, checked: 1, books: 1, tiles: [{ key: "chapters", count: 1 }],
+    autofix: { running: false, done: 0, total: 0, settled: 0 }, chapters: idle };
+  await page.route("**/api/library/check", (r) => r.fulfill({ json: check }));
+  await page.route("**/api/library/chapters/batch", async (r) => {
+    sent.push(r.request().postDataJSON());
+    check = { ...check, chapters: { ...idle, running: true, total: 1 } };
+    await r.fulfill({ json: { added: 1, chapters: check.chapters } });
+  });
   await page.locator("nav.tabs").getByRole("link", { name: /Hörbücher/ }).click();
   await page.locator("#bookFilter").getByRole("button", { name: /Bibliothek/ }).click();
   await page.locator(".lib-row .lib-actions").getByRole("button", { name: "Weitere Aktionen" }).click();
@@ -159,7 +169,63 @@ test("Bibliothek: Kapitel neu benennen – Vorschau mit Grund, Abbrechen schreib
   await page.locator("#libBar").getByRole("button", { name: "Kapitel", exact: true }).click();
   await dialog.getByRole("button", { name: "Umbenennung anwenden" }).click();
   await expect(dialog).not.toBeVisible();
-  expect(sent.at(-1)).toEqual({ path: book.path });                                // applied: the real call
+  await expect.poll(() => sent.at(-1)).toEqual({ paths: [book.path] });            // applied: one call, the server does the rest
+  await expect(page.locator("#libTiles")).toContainText("Benennt Kapitel um 0/1");
+  // done: the tile is gone, a toast says how many names changed
+  check = { ...check, tiles: [{ key: "chapters", count: 0 }], chapters: { ...idle, done: 1, total: 1, changed: 2 } };
+  await expect(page.locator("#toast")).toContainText("2 Kapitelnamen umbenannt");
+  await expect(page.locator("#libTiles")).toBeHidden();
+  expect(errors).toEqual([]);
+});
+
+test("Kapitel für viele Bücher: anwenden während der Vorschau nimmt auch die noch nicht gezeigten, nicht die sauberen", async ({ page }) => {
+  const errors = await open(page);
+  const mk = (n: string) => ({ path: `A/${n}`, title: n, authors: ["A"], series: null, series_position: null, asin: null, format: "m4b", files: 1 });
+  const list = [mk("Eins"), mk("Zwei"), mk("Drei")];
+  await page.route("**/api/library/books?*", (r) => r.fulfill({ json: { total: 3, books: list } }));
+  await page.route("**/api/library/chapters", async (r) => {
+    const path = r.request().postDataJSON().path;
+    if (path === "A/Drei") return;                                                 // the third preview takes long
+    await r.fulfill({ json: path === "A/Eins"
+      ? { changed: 1, total: 2, rows: [{ from: "Eins001", to: "Kapitel 1", why: "" }, { from: "Ende", to: "Ende", why: "" }] }
+      : { changed: 0, total: 2, rows: [] } });
+  });
+  const batch: unknown[] = [];
+  await page.route("**/api/library/chapters/batch", async (r) => {
+    batch.push(r.request().postDataJSON());
+    await r.fulfill({ json: { added: 2, chapters: { running: true, done: 0, total: 2, changed: 0, failed: 0 } } });
+  });
+  await page.locator("nav.tabs").getByRole("link", { name: /Hörbücher/ }).click();
+  await page.locator("#bookFilter").getByRole("button", { name: /Bibliothek/ }).click();
+  const checks = page.locator(".lib-row .lib-check input");
+  await expect(checks).toHaveCount(3);
+  for (const cb of await checks.all()) await cb.check();
+  await expect(page.locator("#libBar .sel-n")).toHaveText("3");
+  await page.locator("#libBar").getByRole("button", { name: "Kapitel", exact: true }).click();
+  const dialog = page.locator("#chaptersDialog");
+  await expect(dialog).toContainText("schon sauber");
+  await dialog.getByRole("button", { name: "Umbenennung anwenden" }).click();
+  await expect.poll(() => batch).toEqual([{ paths: ["A/Eins", "A/Drei"] }]);
+  await expect(page.locator("#toast")).toContainText("Kapitel von 2 Hörbüchern werden im Hintergrund umbenannt");
+  expect(errors).toEqual([]);
+});
+
+test("Aufräumen: eine erledigte Aufgabe sagt es und führt zurück zu allen Büchern, statt „Bibliothek leer“", async ({ page }) => {
+  const errors = await open(page);
+  const book = { path: "A/Buch", title: "Buch", authors: ["A"], series: null, series_position: null, asin: null, format: "m4b", files: 1 };
+  await page.route("**/api/library/books?*", (r) => r.fulfill({ json: r.request().url().includes("issue=chapters")
+    ? { total: 0, books: [] } : { total: 1, books: [book] } }));
+  await page.route("**/api/library/check", (r) => r.fulfill({ json: { running: false, done: 1, total: 1, checked: 1, books: 1,
+    tiles: [{ key: "chapters", count: 1 }], autofix: { running: false, done: 0, total: 0, settled: 0 } } }));
+  await page.locator("nav.tabs").getByRole("link", { name: /Hörbücher/ }).click();
+  await page.locator("#bookFilter").getByRole("button", { name: /Bibliothek/ }).click();
+  await page.locator("#libTiles .tile").click();
+  const empty = page.locator("#libRows .empty");
+  await expect(empty).toContainText("Hier gibt es nichts mehr aufzuräumen.");
+  await expect(empty).not.toContainText("leer");
+  await empty.getByRole("button", { name: "Alle Bücher zeigen" }).click();
+  await expect(page.locator("#libTiles .tile.on")).toHaveCount(0);
+  await expect(page.locator(".lib-row")).toHaveCount(1);
   expect(errors).toEqual([]);
 });
 
@@ -379,6 +445,50 @@ test("Aufgeräumte Bibliothek: keine leeren Kacheln, keine Leisten, kein doppelt
   expect(errors).toEqual([]);
 });
 
+test("Aufträge: ausgeblendete Fertige sagen es, die Bibliothek zählt alle Bücher, der Ablageort steht einmal da", async ({ page }) => {
+  await page.route("**/api/events*", (r) => r.abort());                              // no live updates over the mocked list
+  await page.route("**/api/audiobooks", async (r) => {
+    const real = await (await r.fetch()).json();
+    real.jobs = [1, 2].map((n) => ({ id: `fertig-${n}`, source: `/inbox/A - Buch ${n}`, rel: `A - Buch ${n}`, name: `A - Buch ${n}`, origin: "inbox",
+      status: "done", stage: "", message: `Abgelegt: A/Buch ${n}/Buch ${n}.m4b`, progress: 1, files: [], duration: 3600, hints: {}, candidates: [],
+      match: { title: `Buch ${n}`, authors: ["A"] }, region: null, dest: `/audiobooks/A/Buch ${n}/Buch ${n}.m4b`, error: null,
+      converted_info: {}, duplicate: null, log: [] }));
+    await r.fulfill({ json: real });
+  });
+  // 1131 books, 338 of them with chapters to tidy: the tab counts the library, not the open task
+  await page.route("**/api/library", async (r) => r.fulfill({ json: { ...(await (await r.fetch()).json()), books: 1131 } }));
+  const book = { path: "A/Buch", title: "Buch", authors: ["A"], series: null, series_position: null, asin: "B0X", format: "m4b", files: 1 };
+  await page.route("**/api/library/books?*", (r) => r.fulfill({ json: {
+    total: new URL(r.request().url()).searchParams.get("issue") ? 338 : 1131, books: [book] } }));
+  await page.route("**/api/library/ratings", (r) => r.fulfill({ json: { running: false, done: 0, total: 0, with_asin: 1, rated: 1 } }));
+  await page.route("**/api/library/check", (r) => r.fulfill({ json: { running: false, done: 1, total: 1, checked: 1, books: 1,
+    tiles: [{ key: "chapters", count: 338 }], autofix: { running: false, done: 0, total: 0, settled: 0 } } }));
+  const errors = watchErrors(page);
+  await page.request.post("/api/auth/login", { headers: OWN, data: { ...ADMIN, remember: false } });
+  await page.goto("/");
+  await page.locator("nav.tabs").getByRole("link", { name: /Hörbücher/ }).click();
+  const tabs = page.locator("#bookFilter");
+  await tabs.getByRole("button", { name: /Bibliothek/ }).click();
+  await expect(tabs.getByRole("button", { name: /Bibliothek/ })).toContainText("1131");
+  await page.locator("#libTiles .tile").first().click();
+  await expect(page.locator("#libTiles .tile.on")).toContainText("338");
+  await expect.poll(() => page.evaluate(() => books.libMatch)).toBe(338);       // the list of the task has loaded
+  expect(await page.evaluate(() => books.libTotal)).toBe(1131);
+  await expect(tabs.getByRole("button", { name: /Bibliothek/ })).toContainText("1131");
+  // the filed place once: "Abgelegt: A/Buch 1/…" already says where it went
+  await tabs.getByRole("button", { name: /Aufträge/ }).click();
+  await expect(page.locator("#bookList .book.done")).toHaveCount(2);
+  await expect(page.locator("#bookList .book-dest")).toHaveCount(0);
+  // finished ones hidden: the tab counts what it shows, the list says why it is empty, "Fertig" holds them
+  await page.locator("#clearBooksBtn").click();
+  await expect(tabs.getByRole("button", { name: /Aufträge/ })).toContainText("0");
+  await expect(page.locator("#bookList .empty")).toContainText("ausgeblendet");
+  await expect(tabs.getByRole("button", { name: /Fertig/ })).toContainText("2");
+  await page.locator("#clearBooksBtn").click();                                 // shown again for the next tests
+  await expect(page.locator("#bookList .book.done")).toHaveCount(2);
+  expect(errors.filter((e) => !e.includes("ERR_FAILED"))).toEqual([]);          // the live updates turned off above
+});
+
 test("Bibliothek aufräumen: vier Kacheln mit Zahlen als Filter, Sortierung mit Richtung, Bewertung in der Zeile", async ({ page }) => {
   const errors = await open(page);
   const urls: string[] = [];
@@ -512,7 +622,9 @@ test("Eingang → M4B → Bibliothek, Doppeltes wird erkannt", async ({ page }) 
   await page.locator("#scanBtn").click();
   const card = page.locator("#bookList .book", { hasText: "Neues Buch" });
   await expect(card).toHaveClass(/done/);
-  await expect(card.locator(".book-dest")).toContainText("Erika Muster/Neues Buch/Neues Buch.m4b");
+  // where it was filed stands once: in the message, not a second time below it
+  await expect(card).toContainText("Abgelegt: Erika Muster/Neues Buch/Neues Buch.m4b");
+  await expect(card.locator(".book-dest")).toHaveCount(0);
   expect(existsSync(join(ROOT, "library", "Erika Muster", "Neues Buch", "metadata.json"))).toBe(true);
 
   // the same book again: not filed a second time, a person decides

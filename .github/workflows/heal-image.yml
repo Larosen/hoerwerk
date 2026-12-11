@@ -1,0 +1,49 @@
+name: Finish the image after a signing outage
+
+# The image job of "Test & Docker-Image" signs the published image and attests its SBOM and provenance through the
+# public Sigstore transparency log. When that log is down for longer than the job's own retries, the job fails
+# although every test passed and the image is out. This runs the failed image job again every hour – only for the
+# newest commit of main (an older run would set "latest" back), only when nothing else failed and the job died at
+# the transparency log, and at most a few times.
+on:
+  schedule:
+    - cron: "23 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  rerun:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write       # run the failed job again
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Run the image job of main again when Sigstore stopped it
+        run: |
+          set -euo pipefail
+          busy=$(gh api "repos/$GH_REPO/actions/workflows/docker.yml/runs?branch=main&per_page=20" \
+            --jq '[.workflow_runs[] | select(.status != "completed")] | length')
+          if [ "$busy" != 0 ]; then echo "a run of main is still going"; exit 0; fi
+          head=$(gh api "repos/$GH_REPO/commits/main" --jq .sha)
+          read -r id sha conclusion attempt < <(gh api "repos/$GH_REPO/actions/workflows/docker.yml/runs?branch=main&per_page=1" \
+            --jq '.workflow_runs[0] | "\(.id) \(.head_sha) \(.conclusion) \(.run_attempt)"')
+          echo "newest run of main: $id ($sha, $conclusion, attempt $attempt); main is at $head"
+          if [ "$sha" != "$head" ] || [ "$conclusion" != failure ]; then exit 0; fi
+          if [ "$attempt" -ge 8 ]; then
+            echo "::warning::the image job of run $id failed $attempt times – look at it by hand"; exit 0
+          fi
+          failed=$(gh api "repos/$GH_REPO/actions/runs/$id/attempts/$attempt/jobs?per_page=100" \
+            --jq '[.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled")] | map("\(.id) \(.name)") | .[]')
+          if [ "$(wc -l <<<"$failed")" != 1 ] || [ "$(cut -d' ' -f2- <<<"$failed")" != image ]; then
+            echo "not only the image job failed: $failed"; exit 0
+          fi
+          job=$(cut -d' ' -f1 <<<"$failed")
+          if ! gh api "repos/$GH_REPO/actions/jobs/$job/logs" | grep -q "transparency log"; then
+            echo "the image job failed for another reason – look at it by hand"; exit 0
+          fi
+          gh api -X POST "repos/$GH_REPO/actions/runs/$id/rerun-failed-jobs"
+          echo "image job of run $id started again"

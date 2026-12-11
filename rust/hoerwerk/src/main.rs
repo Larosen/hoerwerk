@@ -48,6 +48,7 @@ mod publishers;
 mod quality;
 mod ratings;
 mod releases;
+mod renamer;
 mod requests;
 mod robust;
 mod rx;

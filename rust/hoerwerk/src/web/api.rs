@@ -140,6 +140,7 @@ fn handler_for(method: &str, path: &str) -> Handler {
         ("POST", "/api/library/upgrade") => h!(super::requests::upgrade),
         ("POST", "/api/library/trickle") => h!(super::library::trickle),
         ("POST", "/api/library/chapters") => h!(super::audiobooks::tidy_chapters),
+        ("POST", "/api/library/chapters/batch") => h!(super::audiobooks::tidy_chapters_batch),
         ("GET", "/api/library/check") => h!(super::library::check_status),
         ("POST", "/api/library/check") => h!(super::library::check_run),
         ("POST", "/api/library/enrich") => h!(super::library::enrich),

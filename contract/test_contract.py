@@ -1099,6 +1099,45 @@ class Processing(ContractTest):
         log = self.admin.get("/api/logs?after=0&level=info")
         self.assertIn("Kapitelnamen geändert", json.dumps(log, ensure_ascii=False))
 
+    def test_library_chapters_batch_runs_on_the_server(self):
+        """Renaming the chapters of many books is one call: the server works through them on its own (a phone may lock
+        its screen meanwhile), the check status shows how far it is, and each book leaves the "Kapitel" tile when done."""
+        tags = {"artist": "Ella Echo", "album_artist": "Ella Echo", "album": "Der Stapel", "genre": "Hörbuch"}
+        deliver(self.server.inbox, "Ella Echo - Der Stapel",
+                {f"{i + 1:02d}.mp3": {**tags, "title": f"Teil {i + 1}", "track": str(i + 1)} for i in range(3)})
+        job = self.job("Ella Echo - Der Stapel")
+        self.assertEqual(job["status"], "done", job)
+        dest = job["dest"]
+        rel = os.path.relpath(os.path.dirname(dest), self.server.library)
+        meta = os.path.join(self.server.dir, "stapel.ffmeta")
+        with open(meta, "w", encoding="utf-8") as fh:
+            fh.write(";FFMETADATA1\n")
+            for i in range(3):
+                fh.write(f"[CHAPTER]\nTIMEBASE=1/1000\nSTART={i * 1000}\nEND={(i + 1) * 1000}\ntitle=Der Stapel{i + 1:03d}\n")
+        ugly = dest + ".ugly.m4b"
+        subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", dest, "-i", meta, "-map", "0", "-map_metadata", "0",
+                        "-map_chapters", "1", "-c", "copy", "-f", "mp4", ugly], check=True)
+        os.replace(ugly, dest)
+        self.admin.call("POST", "/api/library/scan")                     # the library notices the changed file …
+        self.admin.wait(lambda: not self.admin.get("/api/library/books?limit=1").get("scanning"), what="library scan")
+        self.admin.call("POST", "/api/library/check", {"on": True})      # … and the check finds the long names
+        self.admin.wait(lambda: rel in [b["path"] for b in self.admin.get("/api/library/books?issue=chapters&limit=500")["books"]],
+                        seconds=90, what="the book on the chapters tile")
+        # what is not a library book, or nothing at all, is refused before anything starts
+        status, _ = self.admin.call("POST", "/api/library/chapters/batch", {"paths": [rel, "../etc"]}, expect=None)
+        self.assertIn(status, (400, 403, 404))
+        self.admin.call("POST", "/api/library/chapters/batch", {"paths": []}, expect=400)
+        self.family().call("POST", "/api/library/chapters/batch", {"paths": [rel]}, expect=403)
+        out = self.admin.call("POST", "/api/library/chapters/batch", {"paths": [rel, rel]})
+        self.assertEqual(out["added"], 1, out)                              # each book once
+        done = self.admin.wait(lambda: (lambda c: c if not c["running"] and c["done"] >= 1 else None)(
+            self.admin.get("/api/library/check")["chapters"]), seconds=90, what="the chapter rename")
+        self.assertEqual((done["done"], done["total"], done["changed"], done["failed"]), (1, 1, 3, 0), done)
+        probe = json.loads(subprocess.run(["ffprobe", "-v", "error", "-print_format", "json", "-show_chapters", dest],
+                                          capture_output=True, text=True, check=True).stdout)
+        self.assertEqual([c["tags"]["title"] for c in probe["chapters"]], [f"Kapitel {i}" for i in range(1, 4)])
+        self.assertNotIn(rel, [b["path"] for b in self.admin.get("/api/library/books?issue=chapters&limit=500")["books"]])
+
     def test_library_check_finds_what_could_be_better(self):
         """The library check looks at every book once (nothing is changed); the tidy-up tasks (chapters, details, match,
         lowrated) count books, filter the library and are for admins only."""
