@@ -39,7 +39,7 @@ function whyInTile(findings: string[] | undefined, runtime?: { file: number; aud
   return (findings || []).filter((f) => !mine || mine.includes(f)).map((f) => findingText(f, runtime)).filter(Boolean).join(" · ");
 }
 /** Filters shown only while at least one book is in them. */
-const HIDE_WHEN_EMPTY: BookFilter[] = ["review", "active", "failed", "unconverted"];
+const HIDE_WHEN_EMPTY: BookFilter[] = ["all", "review", "active", "done", "failed", "unconverted"];
 const ACTIVE_STATES: BookStatus[] = ["queued", "matching", "converting", "tagging"];
 const REGIONS = ["de", "us", "uk", "fr", "it", "es", "ca", "au", "in", "jp"];
 
@@ -174,6 +174,10 @@ function renderBooks(): void {
   const list = $("#bookList");
   // the library does not depend on the jobs: a live update (a conversion's progress, every few seconds) must not
   // rebuild and reload it – that threw a reader scrolling through it back to the top
+  // "Fertige ausblenden" belongs to the list of jobs (and only while some are done)
+  const clear = $("#clearBooksBtn");
+  clear.hidden = books.filter !== "all" || !d.jobs.some((j) => j.status === "done");
+  clear.textContent = books.hideDone ? t("Fertige einblenden") : t("Fertige ausblenden");
   if (books.filter === "library" && list.dataset.view === "library") return;
   const y = window.scrollY;                          // a rebuild (live update) keeps the place on the page
   queueMicrotask(() => { if (window.scrollY !== y) window.scrollTo(0, y); });
@@ -181,9 +185,6 @@ function renderBooks(): void {
   list.dataset.view = books.filter;
   if (books.filter === "unconverted") { renderUnconverted(list); return; }
   if (books.filter === "library") { renderLibrary(list); return; }
-  const clear = $("#clearBooksBtn");
-  clear.hidden = books.filter !== "all" || !d.jobs.some((j) => j.status === "done");
-  clear.textContent = books.hideDone ? t("Fertige einblenden") : t("Fertige ausblenden");
   const jobs = d.jobs.filter((j) => books.filter === "all" ? !(books.hideDone && j.status === "done")
     : (books.filter === "active" ? isActive(j.status)
       : books.filter === "failed" ? isTrouble(j) : j.status === books.filter));
@@ -713,7 +714,9 @@ function renderFilter(jobs: AudiobookJob[]): void {
     library: books.libTotal ?? null,
   };
   // these only show while there is something in them (the one that is open stays, so the view keeps its chip)
-  const shown = BOOK_FILTERS.filter(([k]) => !HIDE_WHEN_EMPTY.includes(k) || !!counts[k] || books.filter === k);
+  // "Fertig" says nothing new while every job is done – then "Aufträge" shows the same list
+  const shown = BOOK_FILTERS.filter(([k]) => books.filter === k
+    || (!HIDE_WHEN_EMPTY.includes(k) || !!counts[k]) && !(k === "done" && counts.done === counts.all));
   $("#bookFilter").replaceChildren(...shown.map(([k, label]) => el("button", {
     type: "button", class: "chip" + (books.filter === k ? " on" : "") + (k === "review" && counts.review ? " attention" : ""),
     "aria-pressed": String(books.filter === k),
@@ -1189,9 +1192,9 @@ function renderTiles(): void {
   const tiles = TILES.map((tile) => {
     const n = c.tiles.find((x) => x.key === tile.key)?.count ?? 0;
     const on = books.libIssue === tile.key;
-    // "Doppelt" only while there are doubles (or while it is the open filter)
-    if (tile.key === "duplicates" && !n && !on) return null;
-    return el("button", { type: "button", class: "tile" + (on ? " on" : "") + (n || on ? "" : " none"), "aria-pressed": String(on), title: tile.hint(),
+    // a task shows only while it has books (or while it is the open filter): a tidy library shows none
+    if (!n && !on) return null;
+    return el("button", { type: "button", class: "tile" + (on ? " on" : "") + (n ? "" : " none"), "aria-pressed": String(on), title: tile.hint(),
       onclick: () => {
         books.libIssue = on ? "" : tile.key;
         // a selection belongs to the list it was made in: another tile starts empty (no 119 out of 111)
@@ -1233,10 +1236,13 @@ function renderTiles(): void {
         plural(books.libCleanup.length, t("Doppelte Dateien & Reste entfernen (1)"), t("Doppelte Dateien & Reste entfernen ({n})", { n: books.libCleanup.length }))) : null,
       el("span", { class: "muted small" }, t("Von zwei Fassungen bleibt die vollständigere: M4B, mit Audible-Verknüpfung, mit Cover, in besserem Zustand, die neuere. Doppelte Dateien und Reste von Programmen (.tmp, .part, accessTest) können aus dem Ordner – das Hörbuch bleibt.")))
     : null;
+  // nothing to tidy up and nothing running: no box at all
+  const shown = tiles.filter((x) => x !== null);
+  box.hidden = !shown.length && !busy;
   box.replaceChildren(
     el("div", { class: "tiles-head" }, el("span", { class: "tiles-title" }, t("Zum Aufräumen")),
       el("span", { class: "muted small" }, status), again),
-    el("div", { class: "tiles" }, tiles), guided || dupGuide || "");
+    shown.length ? el("div", { class: "tiles" }, shown) : "", guided || dupGuide || "");
 }
 
 /** The bar over the library: how many books are ticked, and the way to the chapter preview. */
@@ -1258,7 +1264,8 @@ function updateLibBar(): void {
       updateLibBar();
     } catch (e) { toast(errMsg(e), true); }
   } }, icon("check"), t("Alle ({n})", { n: books.libMatch }));
-  bar.hidden = !n && !books.libMatch;
+  // nothing ticked: the bar (with "Alle") only while a task is open – a tidy library shows no bar
+  bar.hidden = !n && (!books.libMatch || !books.libIssue);
   if (!n) { bar.replaceChildren(all); return; }
   bar.replaceChildren(
     el("span", { class: "sel-n" }, String(n)),

@@ -290,6 +290,7 @@ test("Bibliothek: alle auswählen (auch die noch nicht geladenen) – dann ist L
   });
   await page.locator("nav.tabs").getByRole("link", { name: /Hörbücher/ }).click();
   await page.locator("#bookFilter").getByRole("button", { name: /Bibliothek/ }).click();
+  await page.locator(".lib-row .lib-check input").first().check();                  // the bar comes with the first tick
   await page.locator("#libBar").getByRole("button", { name: "Alle (250)" }).click();      // all matches, not just the ones shown
   await expect(page.locator("#confirmText")).toContainText("Alle 250 Treffer auswählen?");  // asked once before
   await page.locator("#confirmOk").click();
@@ -338,6 +339,43 @@ test("Bibliothek: „Passt so“ merkt sich die Entscheidung des Admins, Zurück
   await second.getByRole("menuitem", { name: "Wieder prüfen lassen" }).click();
   await expect.poll(() => posted.length).toBe(2);
   expect(posted[1]).toEqual({ paths: ["A/Buch 2"], undo: true });
+  expect(errors).toEqual([]);
+});
+
+test("Aufgeräumte Bibliothek: keine leeren Kacheln, keine Leisten, kein doppelter Reiter", async ({ page }) => {
+  const errors = await open(page);
+  const book = { path: "A/Gut", title: "Gutes Buch", authors: ["A"], series: null, series_position: null, asin: "B0X", format: "m4b", files: 1 };
+  await page.route("**/api/library/books?*", (r) => r.fulfill({ json: { total: 1, books: [book] } }));
+  await page.route("**/api/library/ratings", (r) => r.fulfill({ json: { running: false, done: 0, total: 0, with_asin: 1, rated: 1 } }));
+  let tiles = [{ key: "chapters", count: 0 }, { key: "details", count: 0 }, { key: "match", count: 0 }, { key: "lowrated", count: 0 }];
+  await page.route("**/api/library/check", (r) => r.fulfill({ json: { running: false, done: 1, total: 1, checked: 1, books: 1, tiles,
+    autofix: { running: false, done: 0, total: 0, settled: 0 } } }));
+  // every job done: "Fertig" would only repeat "Aufträge"
+  await page.route("**/api/audiobooks", async (r) => {
+    const real = await (await r.fetch()).json();
+    real.jobs = [1, 2].map((n) => ({ id: `fertig-${n}`, source: `/inbox/A - Buch ${n}`, rel: `A - Buch ${n}`, name: `A - Buch ${n}`, origin: "inbox",
+      status: "done", stage: "", message: "", progress: 1, files: [], duration: 3600, hints: {}, candidates: [],
+      match: { title: `Buch ${n}`, authors: ["A"] }, region: null, dest: `/library/A/Buch ${n}/Buch ${n}.m4b`, error: null,
+      converted_info: {}, duplicate: null, log: [] }));
+    await r.fulfill({ json: real });
+  });
+  await page.locator("nav.tabs").getByRole("link", { name: /Hörbücher/ }).click();
+  await page.locator("#bookFilter").getByRole("button", { name: /Bibliothek/ }).click();
+  await expect(page.locator(".lib-row")).toHaveCount(1);
+  await expect(page.locator("#libTiles")).toBeHidden();                         // nothing to tidy up: no box
+  await expect(page.locator("#libBar")).toBeHidden();                           // nothing ticked: no bar
+  await expect(page.locator("#clearBooksBtn")).toBeHidden();                    // belongs to the list of jobs
+  await expect(page.locator("#bookFilter").getByRole("button", { name: /Fertig/ })).toHaveCount(0);
+  await expect(page.locator("#bookFilter").getByRole("button", { name: /Aufträge/ })).toBeVisible();
+  // one task with books: only that tile; ticking a book brings the bar
+  tiles = [{ key: "chapters", count: 3 }, { key: "details", count: 0 }, { key: "match", count: 0 }, { key: "lowrated", count: 0 }];
+  await page.evaluate(() => loadCheck());
+  await expect(page.locator("#libTiles .tile")).toHaveCount(1);
+  await expect(page.locator("#libTiles .tile")).toContainText("Kapitel");
+  await page.locator(".lib-row .lib-check input").check();
+  await expect(page.locator("#libBar .sel-n")).toHaveText("1");
+  await page.locator("#bookFilter").getByRole("button", { name: /Aufträge/ }).click();
+  await expect(page.locator("#clearBooksBtn")).toBeVisible();
   expect(errors).toEqual([]);
 });
 
