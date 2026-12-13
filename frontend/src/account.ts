@@ -151,8 +151,22 @@ function ssoField(id: string): HTMLInputElement {
   return $<HTMLInputElement>(id);
 }
 
+/** While the stored provider settings are not read, the form is locked (saving empty fields would overwrite them). */
+function lockSso(locked: boolean): void {
+  for (const c of $("#ssoAdmin").querySelectorAll<HTMLInputElement | HTMLButtonElement>("input, button:not(.sso-retry)")) c.disabled = locked;
+}
+
 async function loadSsoAdmin(): Promise<void> {
-  try { fillSsoAdmin(await api<SsoConfig>("GET", "/api/sso")); } catch { /* the page shows what it has */ }
+  try {
+    fillSsoAdmin(await api<SsoConfig>("GET", "/api/sso"));
+    lockSso(false);
+  } catch (e) {
+    lockSso(true);
+    const state = $("#ssoState");
+    state.classList.remove("on");
+    state.replaceChildren(t("Laden fehlgeschlagen: {error}", { error: errMsg(e) }), " ",
+      el("button", { type: "button", class: "btn small sso-retry", onclick: () => { void loadSsoAdmin(); } }, icon("refresh"), t("Erneut versuchen")));
+  }
 }
 
 function fillSsoAdmin(c: SsoConfig): void {

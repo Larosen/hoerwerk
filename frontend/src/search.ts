@@ -89,6 +89,21 @@ function showChosenName(input: HTMLInputElement, name?: string): void {
   if (name && input.value) input.insertAdjacentElement("afterend", el("small", { class: "muted chosen-name" }, `${t("Gewählt")}: ${name}`));
 }
 
+/** Indexers that are saved but not in the list on the page yet are added to it; the rows there (typed, unsaved) stay. */
+function addIndexerRows(list: Indexer[]): void {
+  const rows = document.querySelector("#indexerRows");
+  if (!rows) return;
+  const shown = new Set([...rows.querySelectorAll<HTMLElement>(".indexer-row")].map((r) => r.dataset.id).filter(Boolean));
+  const fresh = list.filter((i) => !shown.has(i.id || ""));
+  if (!fresh.length) return;
+  // the empty row of a new form makes room
+  for (const r of rows.querySelectorAll<HTMLElement>(".indexer-row")) {
+    const empty = !r.dataset.id && ["name", "url", "apikey"].every((n) => !(r.querySelector<HTMLInputElement>(`[name=${n}]`)?.value));
+    if (empty) r.remove();
+  }
+  rows.append(...fresh.map((i) => indexerRow(i)));
+}
+
 function fillSources(): void {
   const s: Sources = search.sources || { on: false, indexers: [], sab: {}, configured: { indexers: 0, sab: false } };
   const on = field($<HTMLFormElement>("#sourcesForm"), "downloads_on");
@@ -118,6 +133,42 @@ function fillSources(): void {
   plexToken.placeholder = plex?.token_set ? t("Gespeichert – leer lassen") : "X-Plex-Token";
 }
 
+/** The library / section the connection test picked (or Audiobookshelf's and Plex's names for them): in the form at once. */
+function showPickedServices(s: Sources): void {
+  const f = $<HTMLFormElement>("#sourcesForm");
+  const pick = (name: string, value: string | undefined, label: string | undefined): void => {
+    const input = field(f, name);
+    if (!input.value && value) input.value = value;       // what is typed stays; an empty field shows the pick
+    if (input.value === (value || "")) showChosenName(input, label);
+  };
+  pick("abs_library", s.abs?.library, s.abs?.library_name);
+  pick("plex_section", s.plex?.section, s.plex?.section_name);
+}
+
+/** What a changed address took with it: a saved key or token never follows an address to another server. */
+function droppedKeys(before: Sources | null, saved: Sources, typed: { sab: boolean; abs: boolean; plex: boolean; indexers: Set<string> }): string[] {
+  if (!before) return [];
+  const out: string[] = [];
+  if (before.sab.apikey_set && !saved.sab.apikey_set && saved.sab.url && !typed.sab) out.push("SABnzbd");
+  if (before.abs?.token_set && !saved.abs?.token_set && saved.abs?.url && !typed.abs) out.push("Audiobookshelf");
+  if (before.plex?.token_set && !saved.plex?.token_set && saved.plex?.url && !typed.plex) out.push("Plex");
+  for (const i of before.indexers) {
+    const now = saved.indexers.find((x) => x.id === i.id);
+    if (i.apikey_set && now && !now.apikey_set && !typed.indexers.has(i.id || "")) out.push(i.name || now.name || "Indexer");
+  }
+  return out;
+}
+
+/** The field of the sources form an error is about: a control name, or "indexers.<row>.url" for a row of the list. */
+function problemInSources(e: unknown): void {
+  if (!(e instanceof ApiError) || !e.field) return;
+  const row = /^indexers\.(\d+)\.(\w+)$/.exec(e.field);
+  const input = row
+    ? document.querySelectorAll<HTMLElement>("#indexerRows .indexer-row")[Number(row[1])]?.querySelector<HTMLInputElement>(`[name=${row[2]}]`)
+    : $<HTMLFormElement>("#sourcesForm").elements.namedItem(e.field);
+  if (input instanceof HTMLInputElement || input instanceof HTMLSelectElement || input instanceof HTMLTextAreaElement) markField(input, errMsg(e));
+}
+
 async function saveSources(): Promise<void> {
   const f = $<HTMLFormElement>("#sourcesForm");
   const value = (row: Element, name: string): HTMLInputElement => {
@@ -139,32 +190,39 @@ async function saveSources(): Promise<void> {
   const abs = { url: field(f, "abs_url").value, token: field(f, "abs_token").value, library: field(f, "abs_library").value };
   const plex = { url: field(f, "plex_url").value, token: field(f, "plex_token").value, section: field(f, "plex_section").value,
     empty_trash: field(f, "plex_empty_trash").checked };
+  const before = search.sources;
   let saved: Sources;
   try {
     saved = search.sources = await api<Sources>("PUT", "/api/sources",
       { on: field(f, "downloads_on").checked, indexers, sab, abs, plex });
-  } catch (e) { toast(errMsg(e), true); return; }
+  } catch (e) { toast(errMsg(e), true); problemInSources(e); return; }
+  fillSources();                         // what the server stored (it cleans addresses), not what was typed
+  const dropped = droppedKeys(before, saved, { sab: !!sab.apikey, abs: !!abs.token, plex: !!plex.token,
+    indexers: new Set(indexers.filter((i) => i.apikey).map((i) => i.id || "")) });
+  if (dropped.length) {
+    toast(plural(dropped.length,
+      t("{names}: Die Adresse hat sich geändert, deshalb wurde der gespeicherte Schlüssel aus Sicherheitsgründen gelöscht – bitte neu eintragen.", { names: dropped.join(", ") }),
+      t("{names}: Die Adressen haben sich geändert, deshalb wurden die gespeicherten Schlüssel aus Sicherheitsgründen gelöscht – bitte neu eintragen.", { names: dropped.join(", ") })), "warning");
+  }
   await loadSources();
-  // test everything that is set up, report in one toast
+  // test everything that is set up, report in one toast (every answer says who it is about)
   type TestResult = { ok: boolean; message: string };
+  const line = (r: TestResult): string => (r.ok ? "✓ " : "✗ ") + r.message;
   const tests: Promise<string>[] = saved.indexers.filter((i) => i.enabled && i.apikey_set)
-    .map((i) => api<TestResult>("POST", "/api/sources/test", { kind: "indexer", id: i.id })
-      .then((r) => `${i.name}: ${r.ok ? "✓ " + r.message : "✗ " + r.message}`));
+    .map((i) => api<TestResult>("POST", "/api/sources/test", { kind: "indexer", id: i.id }).then(line)
+      .catch((e: unknown) => `✗ ${i.name}: ${errMsg(e)}`));
   if (saved.configured.sab) {
-    tests.push(api<TestResult>("POST", "/api/sources/test", { kind: "sab" }).then((r) => (r.ok ? "✓ " : "✗ SABnzbd: ") + r.message));
+    tests.push(api<TestResult>("POST", "/api/sources/test", { kind: "sab" }).then(line).catch((e: unknown) => `✗ SABnzbd: ${errMsg(e)}`));
   }
   if (saved.abs?.url && saved.abs?.token_set) {
-    tests.push(api<TestResult>("POST", "/api/sources/test", { kind: "abs" })
-      .then((r) => (r.ok ? "✓ Audiobookshelf: " : "✗ ") + r.message)
-      .finally(loadSources));
+    tests.push(api<TestResult>("POST", "/api/sources/test", { kind: "abs" }).then(line).catch((e: unknown) => `✗ Audiobookshelf: ${errMsg(e)}`));
   }
   if (saved.plex?.url && saved.plex?.token_set) {
-    tests.push(api<TestResult>("POST", "/api/sources/test", { kind: "plex" })
-      .then((r) => (r.ok ? "✓ Plex: " : "✗ ") + r.message)
-      .finally(loadSources));
+    tests.push(api<TestResult>("POST", "/api/sources/test", { kind: "plex" }).then(line).catch((e: unknown) => `✗ Plex: ${errMsg(e)}`));
   }
-  const lines = await Promise.all(tests.map((p) => p.catch((e: unknown) => "✗ " + errMsg(e))));
-  if (lines.length) toast(lines.join(" · "), lines.some((l) => l.startsWith("✗") || l.includes(": ✗")));
+  const lines = await Promise.all(tests);
+  if (saved.abs?.url || saved.plex?.url) { if (await loadSources() && search.sources) showPickedServices(search.sources); }   // the test may have picked a library
+  if (lines.length) toast(lines.join(" · "), lines.some((l) => l.startsWith("✗")));
 }
 
 function surname(name: string | undefined): string {
@@ -458,10 +516,7 @@ function initSearch(): void {
       const res = await api<{ result: { added: number; known: number; skipped: number }; sources: Sources }>("POST", "/api/sources/prowlarr",
         { url: $<HTMLInputElement>("#prowlarrUrl").value, apikey: $<HTMLInputElement>("#prowlarrKey").value });
       search.sources = res.sources;
-      const wanted = field($<HTMLFormElement>("#sourcesForm"), "downloads_on").checked;   // switched on, not saved yet
-      fillSources();
-      field($<HTMLFormElement>("#sourcesForm"), "downloads_on").checked = wanted;
-      $("#sourcesForm").classList.toggle("dl-on", wanted);
+      addIndexerRows(res.sources.indexers);   // the new ones join the list – what was typed and not saved stays
       $<HTMLInputElement>("#prowlarrKey").value = "";
       toast(t("Aus Prowlarr: {added} neu, {known} schon vorhanden, {skipped} übersprungen (Torrent oder aus)", res.result));
     } catch (err) { toast(errMsg(err), true); } finally { go.disabled = false; }

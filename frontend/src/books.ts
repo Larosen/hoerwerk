@@ -675,10 +675,13 @@ async function cleanLibrary(): Promise<void> {
   try {
     const pre = await api<{ count: number; folders: number; examples: string[] }>("GET", "/api/library/cleanup");
     if (!pre.count) { toast(t("Nichts aufzuräumen.")); return; }
-    const ok = await confirmBox(t("{n} überflüssige Dateien (desc.txt, reader.txt) in {folders} Buchordnern löschen? Hörbücher und Cover bleiben.",
-      { n: pre.count, folders: pre.folders }), t("Löschen"));
+    const files = plural(pre.count, t("1 überflüssige Datei (desc.txt, reader.txt)"),
+      t("{n} überflüssige Dateien (desc.txt, reader.txt)", { n: pre.count }));
+    const folders = plural(pre.folders, t("1 Buchordner"), t("{n} Buchordnern", { n: pre.folders }));
+    const ok = await confirmBox(t("{files} in {folders} löschen? Hörbücher und Cover bleiben.", { files, folders }), t("Löschen"));
     if (!ok) return;
     const res = await api<{ removed: number; errors: string[] }>("POST", "/api/library/cleanup");
+    await refreshSettingFields(["write_desc", "write_reader"]).catch(() => { /* the form shows the old values until the next load */ });   // the clean-up switched both off
     toast(plural(res.removed, t("1 Datei gelöscht"), t("{n} Dateien gelöscht", { n: res.removed })) + (res.errors.length ? " · " + t("Fehler: {errors}", { errors: res.errors.length }) : ""), res.errors.length > 0);
   } catch (e) { toast(errMsg(e), true); }
 }
@@ -1700,7 +1703,9 @@ interface BinState { items: number; bytes: number; size: string; days: number; n
 async function loadBin(): Promise<void> {
   try {
     const b = await api<BinState>("GET", "/api/bin");
-    $("#binInfo").textContent = b.items ? t("Im Papierkorb: {size} in {n} Einträgen", { size: b.size, n: b.items }) : t("Der Papierkorb ist leer.");
+    $("#binInfo").textContent = b.items
+      ? plural(b.items, t("Im Papierkorb: {size} in 1 Eintrag", { size: b.size }), t("Im Papierkorb: {size} in {n} Einträgen", { size: b.size, n: b.items }))
+      : t("Der Papierkorb ist leer.");
     $("#binEmptyBtn").hidden = !b.items;
     const nas = $("#binNas");
     nas.hidden = !b.nas.length;

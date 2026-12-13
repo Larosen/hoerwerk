@@ -20,6 +20,28 @@ async function clearDownloads(ids: string[] = []): Promise<void> {
   pollDownloads(true);
 }
 
+/** SABnzbd's own statuses are English words: the ones it is known to send, in the language of the page. */
+function sabStatus(status: string): string {
+  switch (status) {
+    case "Downloading": return t("Lädt");
+    case "Queued": return t("Wartet");
+    case "Paused": return t("Pausiert");
+    case "Grabbing": return t("Holt die NZB-Datei");
+    case "Fetching": return t("Holt Dateien nach");
+    case "Propagating": return t("Wartet auf den Server");
+    case "Checking": return t("Prüft");
+    case "Quick Check": case "QuickCheck": return t("Schnellprüfung");
+    case "Verifying": return t("Prüft Dateien");
+    case "Repairing": return t("Repariert");
+    case "Extracting": return t("Entpackt");
+    case "Moving": return t("Verschiebt");
+    case "Running": return t("Führt Skript aus");
+    case "Completed": return t("Fertig");
+    case "Failed": return t("Fehlgeschlagen");
+    default: return status;
+  }
+}
+
 function renderDownloads(): void {
   const data = downloads.data;
   if (!data) return;
@@ -51,7 +73,7 @@ function renderDownloads(): void {
         el("span", { class: "job-name", title: d.name }, d.name),
         el("span", { class: "row gap" },
           el("span", { class: "badge " + (failed ? "error" : d.done ? "done" : "running") },
-            d.done ? (failed ? t("Fehlgeschlagen") : t("Fertig → Eingang")) : `${d.status} ${pct}%`),
+            d.done ? (failed ? t("Fehlgeschlagen") : t("Fertig → Eingang")) : `${sabStatus(d.status)} ${pct}%`),
           remove)),
       d.error ? el("div", { class: "job-msg" }, d.error)
         : el("div", { class: "job-msg" }, [d.size, d.left && !d.done ? t("Noch {time}", { time: d.left }) : "", d.finished ? fmtAgo(d.finished) : ""].filter(Boolean).join(" · ")),
