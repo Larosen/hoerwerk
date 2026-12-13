@@ -10,8 +10,8 @@ use serde_json::{Map, Value, json};
 use crate::db::{Db, compact};
 use crate::http;
 use crate::rx;
-use crate::settings::Refused;
 use crate::rx::{is_match, search, sub};
+use crate::settings::Refused;
 use crate::text::{now, t};
 use crate::words::match_words;
 

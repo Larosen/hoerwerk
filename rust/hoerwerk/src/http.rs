@@ -243,7 +243,10 @@ pub fn status_text(status: u16) -> String {
         401 | 403 => crate::text::t("Zugangsdaten falsch", &[]),
         404 => crate::text::t("Adresse nicht gefunden (404)", &[]),
         500..=599 => crate::text::t("Serverfehler ({status})", &[("status", &status.to_string())]),
-        _ => crate::text::t("Unerwartete Antwort (HTTP {status})", &[("status", &status.to_string())]),
+        _ => crate::text::t(
+            "Unerwartete Antwort (HTTP {status})",
+            &[("status", &status.to_string())],
+        ),
     }
 }
 
