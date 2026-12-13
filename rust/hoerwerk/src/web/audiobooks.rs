@@ -119,13 +119,21 @@ pub async fn search(app: Arc<App>, req: Req, p: Params) -> Reply {
         return error(400, t("Suchbegriff fehlt", &[]));
     }
     if query.to_lowercase().starts_with("http://") || query.to_lowercase().starts_with("https://") {
-        return error(
-            400,
-            t(
-                "Bitte einen Link von Audible, BookBeat, Thalia oder Amazon (mit ISBN) einfügen",
-                &[],
-            ) + " (Rust-Backend: noch nicht umgesetzt)",
-        );
+        // a pasted link is looked up like the "Link" field of the own-data dialog: its book becomes a proposal
+        if !crate::links::is_link(&query) {
+            return error(
+                400,
+                t(
+                    "Bitte einen Link von Audible, BookBeat, Thalia oder Amazon (mit ISBN) einfügen",
+                    &[],
+                ),
+            );
+        }
+        let (a, id) = (app.clone(), p["job_id"].clone());
+        return match blocking(move || a.pipeline.add_link(&a, &id, &query)).await {
+            Ok((slot, _)) => out(&slot),
+            Err(e) => pipe_error(e, 400, 502),
+        };
     }
     let r = match region(&app, &req) {
         Ok(r) => r,
@@ -278,29 +286,28 @@ pub async fn tidy_chapters_batch(app: Arc<App>, req: Req, _: Params) -> Reply {
     let Some(list) = req.get("paths").as_array() else {
         return error(400, t("Kein Hörbuch angegeben", &[]));
     };
-    let mut paths = Vec::new();
-    for v in list {
-        let Some(rel) = v.as_str() else {
-            return error(400, t("Kein Hörbuch angegeben", &[]));
-        };
-        if let Err(r) = super::library::library_path(&app, rel) {
-            return r;
-        }
-        paths.push(rel.to_string());
-    }
-    if paths.is_empty() {
+    let Some(paths) = list
+        .iter()
+        .map(Value::as_str)
+        .collect::<Option<Vec<_>>>()
+        .filter(|l| !l.is_empty())
+    else {
         return error(400, t("Kein Hörbuch angegeben", &[]));
-    }
-    let items = paths
+    };
+    let (found, failed) = match super::library::batch_books(&app, &paths, true) {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    let items = found
         .into_iter()
-        .map(|path| crate::batch::Item {
+        .map(|(path, _)| crate::batch::Item {
             path,
             pick: String::new(),
         })
         .collect();
     let n = app.renamer.add(&app, items);
     app.audit(&req.user_name(), &req.ip, "library_chapters", &n.to_string());
-    json_reply(json!({"added": n, "chapters": app.renamer.status()}))
+    json_reply(json!({"added": n, "failed": failed, "chapters": app.renamer.status()}))
 }
 
 /// Any book of the library back for a correction (also without the job that filed it). `{paths}`: several in one
@@ -315,16 +322,12 @@ pub async fn correct(app: Arc<App>, req: Req, _: Params) -> Reply {
         else {
             return error(400, t("Kein Hörbuch angegeben", &[]));
         };
-        let mut folders = Vec::new();
-        for rel in &paths {
-            match super::library::library_path(&app, rel) {
-                Ok(f) => folders.push((rel.to_string(), f)),
-                Err(r) => return r,
-            }
-        }
+        let (folders, mut failed) = match super::library::batch_books(&app, &paths, false) {
+            Ok(x) => x,
+            Err(r) => return r,
+        };
         let a = app.clone();
         let (count, failed) = blocking(move || {
-            let mut failed = Vec::new();
             let mut count = 0;
             for (rel, folder) in folders {
                 if !folder.is_dir() || crate::media::collect_audio(&folder).is_empty() {

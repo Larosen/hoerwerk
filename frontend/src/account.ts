@@ -82,6 +82,26 @@ function renderInstall(): void {
     el("p", { class: "muted small" }, t("Danach startet Hörwerk mit eigenem Symbol im Vollbild.")));
 }
 
+/** The own ntfy topic: the field is locked until the stored value is known – saving a field that never loaded would
+ *  wipe the topic. When loading fails, a retry is offered. Without an ntfy server there is nothing to save. */
+async function loadPrefs(): Promise<void> {
+  const input = $<HTMLInputElement>("#myTopic"), save = $<HTMLButtonElement>("#myTopicSave"), test = $<HTMLButtonElement>("#myTopicTest");
+  const failed = $("#myTopicLoadErr");
+  const lock = (locked: boolean): void => { input.disabled = save.disabled = test.disabled = locked; };
+  failed.hidden = true;
+  lock(true);
+  try {
+    const p = await api<{ ntfy_topic: string; ntfy_server: boolean }>("GET", "/api/auth/prefs");
+    input.value = p.ntfy_topic;
+    input.title = p.ntfy_server ? "" : t("Der Admin hat noch keinen ntfy-Server eingerichtet");
+    save.title = test.title = input.title;
+    lock(!p.ntfy_server);
+  } catch (e) {
+    $("#myTopicLoadMsg").textContent = t("Das eigene Thema konnte nicht geladen werden: {error}", { error: errMsg(e) });
+    failed.hidden = false;
+  }
+}
+
 async function openAccount(): Promise<void> {
   renderDisplay();
   renderInstall();
@@ -100,16 +120,13 @@ async function openAccount(): Promise<void> {
     $("#accountTitle").textContent = `${me.name} · ${me.role === "admin" ? t("Admin") : t("Nutzer")}`;
     renderTotp(!!(me as { totp?: boolean }).totp);
     renderSsoAccount((me as { sso?: { name: string; linked: boolean; made: boolean } }).sso);
-    api<{ ntfy_topic: string; ntfy_server: boolean }>("GET", "/api/auth/prefs").then((p) => {
-      $<HTMLInputElement>("#myTopic").value = p.ntfy_topic;
-      $<HTMLInputElement>("#myTopic").disabled = !p.ntfy_server;
-      $<HTMLInputElement>("#myTopic").title = p.ntfy_server ? "" : t("Der Admin hat noch keinen ntfy-Server eingerichtet");
-    }).catch(() => { /* optional */ });
+    void loadPrefs();
     $("#sessionList").replaceChildren(...me.sessions.map((s) => el("li", {},
       el("span", {}, el("b", {}, deviceName(s.agent)), " ", el("span", { class: "muted small" }, `${s.ip} · ${fmtAgo(s.last_seen)}`)),
       s.id === me.session ? el("span", { class: "pill" }, t("Dieses Gerät"))
         : el("button", { type: "button", class: "btn small ghost", onclick: async () => {
-          await api("POST", "/api/auth/sessions/end", { id: s.id }); openAccount();
+          try { await api("POST", "/api/auth/sessions/end", { id: s.id }); } catch (e) { toast(errMsg(e), true); return; }
+          openAccount();
         } }, t("Abmelden")))));
   } catch (e) { toast(errMsg(e), true); }
 }
@@ -287,7 +304,11 @@ function loadSecurity(): void {
 
 async function changePassword(): Promise<void> {
   const old = $<HTMLInputElement>("#pwOld"), pw = $<HTMLInputElement>("#pwNew"), pw2 = $<HTMLInputElement>("#pwNew2");
-  if (pw.value !== pw2.value) { toast(t("Die Passwörter stimmen nicht überein"), true); return; }
+  // nothing is sent for an empty field (the server would count it as a wrong password)
+  for (const input of [old, pw, pw2]) clearFieldProblem(input);
+  const empty = [old, pw, pw2].find((input) => !input.value);
+  if (empty) { fieldProblem(empty, t("Bitte ausfüllen")); return; }
+  if (pw.value !== pw2.value) { fieldProblem(pw2, t("Die Passwörter stimmen nicht überein")); return; }
   try {
     await api("POST", "/api/auth/password", { old: old.value, new: pw.value });
     old.value = pw.value = pw2.value = "";
@@ -297,7 +318,11 @@ async function changePassword(): Promise<void> {
 }
 
 async function logout(): Promise<void> {
-  try { await api("POST", "/api/auth/logout"); } catch { /* signed out anyway */ }
+  // only when the server confirmed: otherwise the login page would send the still valid session straight back
+  try { await api("POST", "/api/auth/logout"); } catch (e) {
+    toast(t("Abmelden hat nicht geklappt – du bist noch angemeldet: {error}", { error: errMsg(e) }), true);
+    return;
+  }
   location.replace("/login");
 }
 
@@ -313,6 +338,7 @@ async function beginTotpSetup(box: HTMLElement, proof?: { password: string; code
       el("p", {}, el("a", { href: s.uri }, t("In der App öffnen")), " · ", el("code", { class: "secret" }, s.secret.replace(/(.{4})/g, "$1 ").trim())),
       ...(proof ? [el("p", { class: "muted small" }, t("Ersetzt den bisherigen Schlüssel; andere Geräte müssen sich danach neu anmelden. Der Code muss vom neuen Schlüssel stammen."))] : []),
       el("div", { class: "row gap" }, code, el("button", { type: "button", class: "btn small primary", onclick: async () => {
+        if (!code.value.trim()) { fieldProblem(code, t("Bitte den Code aus der App eingeben")); return; }
         try { await api("POST", "/api/auth/totp/confirm", { code: code.value.replace(/\s/g, "") }); toast(t("Zweitfaktor aktiv")); renderTotp(true); }
         catch (e) { toast(errMsg(e), true); }
       } }, t("Bestätigen"))));
@@ -339,12 +365,72 @@ function renderTotp(active: boolean): void {
     el("button", { type: "button", class: "btn small", onclick: () => beginTotpSetup(box) }, t("Einrichten")));
 }
 
+/** What the admin log says for an action: the internal name or the API call ("POST /api/users") in words. */
+const AUDIT_ACTIONS: Record<string, () => string> = {
+  invite_accepted: () => t("Einladung angenommen"),
+  upload: () => t("Hochgeladen"),
+  librivox_download: () => t("LibriVox-Hörbuch geladen"),
+  rematch: () => t("Neu zugeordnet"),
+  wrong_edition: () => t("Falsche Ausgabe gemeldet"),
+  wrong_release: () => t("Falsche Veröffentlichung gemeldet"),
+  inbox_deleted: () => t("Aus dem Eingang gelöscht"),
+  inbox_ignored: () => t("Im Eingang ignoriert"),
+  bin_emptied: () => t("Papierkorb geleert"),
+  downloads_cleared: () => t("Downloads aufgeräumt"),
+  kept_other: () => t("Andere Ausgabe behalten"),
+  library_chapters: () => t("Kapitel geändert"),
+  library_correct: () => t("Bibliothek korrigiert"),
+  library_cover: () => t("Cover geändert"),
+  library_deleted: () => t("Aus der Bibliothek gelöscht"),
+  library_enrich: () => t("Angaben ergänzt"),
+  library_relinked: () => t("Neu verknüpft"),
+  library_trickle: () => t("Nachträglich bearbeitet"),
+  listening_link: () => t("Hörkonto verknüpft"),
+  listening_linked: () => t("Hörkonto verknüpft"),
+  listening_merge: () => t("Hörkonten zusammengelegt"),
+  listening_split: () => t("Hörkonten getrennt"),
+  prowlarr_import: () => t("Quellen aus Prowlarr übernommen"),
+  request_approved: () => t("Anfrage freigegeben"),
+  request_declined: () => t("Anfrage abgelehnt"),
+  request_deleted: () => t("Anfrage gelöscht"),
+  request_grab: () => t("Veröffentlichung für Anfrage geholt"),
+  request_nzb: () => t("NZB für Anfrage hochgeladen"),
+  settings_export: () => t("Einstellungen exportiert"),
+  settings_import: () => t("Einstellungen importiert"),
+  user_purged: () => t("Anfragen eines Kontos gelöscht"),
+  error: () => t("Fehler"),
+};
+const AUDIT_CALLS: [RegExp, () => string][] = [
+  [/^POST \/api\/users$/, () => t("Konto angelegt")],
+  [/^PUT \/api\/users\/\d+$/, () => t("Konto geändert")],
+  [/^DELETE \/api\/users\/\d+$/, () => t("Konto gelöscht")],
+  [/^DELETE \/api\/users\/\d+\/sso$/, () => t("Verbindung eines Kontos mit dem Anbieter gelöst")],
+  [/^POST \/api\/invites$/, () => t("Einladung erstellt")],
+  [/^POST \/api\/invites\/\d+\/revoke$/, () => t("Einladung widerrufen")],
+  [/^DELETE \/api\/invites\/\d+$/, () => t("Einladung entfernt")],
+  [/^(PUT|POST) \/api\/sso/, () => t("Anmeldung über einen Anbieter geändert")],
+  [/^DELETE \/api\/security\/blocked$/, () => t("Gesperrte Adresse freigegeben")],
+  [/^PUT \/api\/settings$/, () => t("Einstellungen geändert")],
+  [/^POST \/api\/settings\/import$/, () => t("Einstellungen importiert")],
+  [/^(PUT|POST) \/api\/(sources|notify)/, () => t("Quellen oder Benachrichtigungen geändert")],
+  [/^\w+ \/api\/requests\//, () => t("Anfrage bearbeitet")],
+  [/^\w+ \/api\/(audiobooks|inbox|upload|bin|downloads)/, () => t("Auftrag oder Eingang bearbeitet")],
+  [/^\w+ \/api\/(library|abs)/, () => t("Bibliothek bearbeitet")],
+  [/^\w+ \/api\/listening/, () => t("Hörkonten bearbeitet")],
+];
+function auditWords(action: string): string {
+  const known = AUDIT_ACTIONS[action];
+  if (known) return known();
+  const call = AUDIT_CALLS.find(([re]) => re.test(action));
+  return call ? call[1]() : /^[A-Z]+ \//.test(action) ? t("Änderung durchgeführt") : action;
+}
+
 async function loadAudit(): Promise<void> {
   await loadList($("#auditList"), async () => {
     const res = await api<{ entries: { time: number; user: string; ip: string; action: string; detail: string }[] }>("GET", "/api/audit");
     $("#auditList").replaceChildren(...(res.entries.length ? res.entries.map((e) => el("li", {},
       el("span", { class: "muted small" }, new Date(e.time * 1000).toLocaleString(LANG, { dateStyle: "short", timeStyle: "short" })),
-      el("b", {}, e.user), el("code", {}, e.action), e.detail ? el("span", { class: "muted small" }, e.detail) : null,
+      el("b", {}, e.user), el("span", { title: e.action }, auditWords(e.action)), e.detail ? el("span", { class: "muted small" }, e.detail) : null,
       el("span", { class: "muted small" }, e.ip))) : [el("li", { class: "muted" }, t("Noch nichts."))]));
   }, { count: 3, kind: "line" });
 }
@@ -429,7 +515,7 @@ function deleteUser(u: UserInfo): Promise<void> {
     const days = el("input", { type: "number", min: "1", max: "3650", step: "1", value: "7", class: "quota",
       "aria-label": t("Tage") });
     const files = el("input", { type: "checkbox" });
-    const filesRow = el("label", { class: "check" }, files,
+    const filesRow = el("label", { class: "check wrap" }, files,
       el("span", {}, t("Dafür heruntergeladene Hörbücher aus der Bibliothek löschen (auch aus Audiobookshelf)")));
     const summary = el("p", { class: "muted small", "aria-live": "polite" });
     const ok = el("button", { type: "button", class: "btn primary danger" }, t("Löschen"));
@@ -585,7 +671,17 @@ async function loadInvites(): Promise<void> {
   }, { count: 2, kind: "line" });
 }
 
+/** A monthly limit must be a whole number from 0 to 1000 (or empty = default); says so at the field. */
+function quotaProblem(input: HTMLInputElement): boolean {
+  clearFieldProblem(input);
+  const v = input.value.trim();
+  if (v === "" || (/^\d+$/.test(v) && Number(v) <= 1000)) return false;
+  fieldProblem(input, t("Monatslimit: bitte eine ganze Zahl von 0 bis 1000 angeben"));
+  return true;
+}
+
 async function createInvite(): Promise<void> {
+  if (quotaProblem($<HTMLInputElement>("#inviteQuota"))) return;
   const quota = $<HTMLInputElement>("#inviteQuota").value;
   try {
     const inv = await api<Invite>("POST", "/api/invites", {
@@ -630,6 +726,7 @@ async function loadUsers(): Promise<void> {
 
 async function createUser(): Promise<void> {
   const name = $<HTMLInputElement>("#newUserName"), pw = $<HTMLInputElement>("#newUserPw");
+  if (quotaProblem($<HTMLInputElement>("#newUserQuota"))) return;
   const quota = $<HTMLInputElement>("#newUserQuota").value;
   try {
     await api("POST", "/api/users", { name: name.value, password: pw.value, role: $<HTMLSelectElement>("#newUserRole").value,
@@ -673,6 +770,7 @@ function initAccount(): void {
       toast((r.ok ? "✓ " : "✗ ") + r.message, !r.ok);
     } catch (e) { toast(errMsg(e), true); }
   });
+  $("#myTopicRetry").addEventListener("click", () => { void loadPrefs(); });
   $("#myTopicSave").addEventListener("click", async () => {
     try { await api("PUT", "/api/auth/prefs", { ntfy_topic: $<HTMLInputElement>("#myTopic").value }); toast(t("Gespeichert")); }
     catch (e) { toast(errMsg(e), true); }

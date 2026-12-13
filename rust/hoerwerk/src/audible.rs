@@ -262,7 +262,15 @@ pub fn http_get(
                 }
                 last = format!("HTTP Error {}", resp.status);
             }
-            Some(Err(e)) => last = e,
+            Some(Err(e)) => {
+                // a refused connection or an unknown name will not be different a second later (a dead proxy, no
+                // internet): ending it at once keeps a lookup across many sources from taking half a minute
+                let hopeless = e == t("Verbindung abgelehnt", &[]) || e == t("Adresse nicht gefunden (DNS)", &[]);
+                last = e;
+                if hopeless {
+                    break;
+                }
+            }
             None => last = "too many redirects".into(),
         }
         if attempt + 1 < retries {
@@ -2724,6 +2732,31 @@ pub fn auto_match(ranked: &[Value], threshold: f64) -> Option<Value> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_refused_connection_is_not_asked_again_and_again() {
+        // no internet (a dead proxy): every source answers "refused" at once – waiting between tries only adds up
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let start = std::time::Instant::now();
+        let r = super::http_get(
+            &format!("http://127.0.0.1:{port}/"),
+            3,
+            3,
+            true,
+            super::MAX_RESPONSE,
+            None,
+        );
+        assert!(r.is_err());
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "{:?}",
+            start.elapsed()
+        );
+    }
+
     #[test]
     fn a_coverless_candidate_borrows_the_cover_of_the_same_work() {
         let c = |title: &str, authors: &[&str], cover: Option<&str>| json!({"title": title, "authors": authors, "cover_url": cover});

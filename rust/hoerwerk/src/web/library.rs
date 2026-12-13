@@ -33,6 +33,34 @@ pub fn library_path(app: &App, rel: &str) -> Result<PathBuf, Reply> {
     Ok(path)
 }
 
+/// (the books that are there with their folders, the ones that are not: `{path, error}`)
+pub type BatchBooks = (Vec<(String, PathBuf)>, Vec<Value>);
+
+/// The books of a batch: what is gone (or no book at all) is named in the second list, not a reason to refuse the
+/// others. Only a path that tries to leave the library is refused as a whole.
+pub fn batch_books(app: &App, rels: &[&str], only_books: bool) -> Result<BatchBooks, Reply> {
+    let (mut found, mut failed) = (Vec::new(), Vec::new());
+    for rel in rels {
+        let odd = std::path::Path::new(rel).components().any(|c| {
+            matches!(
+                c,
+                std::path::Component::ParentDir | std::path::Component::RootDir | std::path::Component::Prefix(_)
+            )
+        });
+        if odd {
+            return Err(error(404, t("Ordner nicht in der Bibliothek gefunden", &[])));
+        }
+        match library_path(app, rel) {
+            Ok(_) if only_books && app.library.entry(rel.trim_matches('/')).is_none() => {
+                failed.push(json!({"path": rel, "error": t("Das ist kein einzelnes Hörbuch", &[])}));
+            }
+            Ok(f) => found.push((rel.to_string(), f)),
+            Err(_) => failed.push(json!({"path": rel, "error": t("Ordner nicht in der Bibliothek gefunden", &[])})),
+        }
+    }
+    Ok((found, failed))
+}
+
 fn query_usize(req: &Req, key: &str, default: usize) -> Result<usize, Reply> {
     match req.query.get(key).map(String::as_str) {
         None | Some("") => Ok(default),
@@ -569,7 +597,7 @@ pub async fn enrich_batch(app: Arc<App>, req: Req, _: HashMap<String, String>) -
     let Some(list) = req.get("items").as_array().filter(|l| !l.is_empty()) else {
         return error(400, t("Kein Hörbuch angegeben", &[]));
     };
-    let mut items = Vec::new();
+    let mut picks: Vec<(&str, String)> = Vec::new();
     for v in list {
         let (Some(path), pick) = (v["path"].as_str(), &v["pick"]) else {
             return error(400, t("Kein Hörbuch angegeben", &[]));
@@ -579,17 +607,24 @@ pub async fn enrich_batch(app: Arc<App>, req: Req, _: HashMap<String, String>) -
             Value::String(s) if s.len() <= 64 => s.as_str(),
             _ => return error(400, t("Ungültiger Vorschlag", &[])),
         };
-        if let Err(r) = library_path(&app, path) {
-            return r;
-        }
-        items.push(crate::batch::Item {
-            path: path.to_string(),
-            pick: pick.to_string(),
-        });
+        picks.push((path, pick.to_string()));
     }
+    let rels: Vec<&str> = picks.iter().map(|(p, _)| *p).collect();
+    let (found, failed) = match batch_books(&app, &rels, false) {
+        Ok(x) => x,
+        Err(r) => return r,
+    };
+    let items = picks
+        .iter()
+        .filter(|(p, _)| found.iter().any(|(f, _)| f == p))
+        .map(|(p, pick)| crate::batch::Item {
+            path: p.to_string(),
+            pick: pick.clone(),
+        })
+        .collect();
     let n = app.enricher.add(&app, items);
     app.audit(&req.user_name(), &req.ip, "library_enrich", &n.to_string());
-    json_reply(json!({"added": n, "enrich": app.enricher.status()}))
+    json_reply(json!({"added": n, "failed": failed, "enrich": app.enricher.status()}))
 }
 
 /// `POST /api/library/delete {paths}` – several books at once (admins): each goes as `DELETE /api/library/book`

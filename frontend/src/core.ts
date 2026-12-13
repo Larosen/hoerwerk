@@ -565,13 +565,20 @@ async function request<T>(method: string, url: string, body: unknown, opts: ApiO
     }
     if (!current()) throw new SupersededError();          // a newer search answered meanwhile or is running
     let data = {} as T & { error?: string; field?: string; login?: boolean };
-    let parsed = !text;
+    // an empty answer to a read is no answer (a proxy that cut it off): the pages would fail on the missing data
+    let parsed = !text && (write || res.status === 204);
     try { if (text) { data = JSON.parse(text) as typeof data; parsed = true; } } catch { /* not JSON: a proxy or the limit page */ }
-    if (res.status === 401 && data.login && location.pathname !== "/login") location.replace("/login");
+    if (res.status === 401 && data.login && location.pathname !== "/login") {
+      // the sign-in has ended (expired, or ended on another device): back to this page after signing in again
+      const next = location.pathname !== "/" ? `&next=${encodeURIComponent(location.pathname)}` : "";
+      location.replace(`/login?expired=1${next}`);
+    }
     if (!res.ok) {
       const fallback = res.status === 503 ? t("Hörwerk ist gerade ausgelastet – gleich noch einmal versuchen")
         : res.status === 502 || res.status === 504 ? t("Hörwerk ist gerade nicht erreichbar")
-        : res.status === 421 ? cleanMessage(text) : `HTTP ${res.status}`;
+        : res.status === 421 ? cleanMessage(text)
+        : res.status >= 500 ? t("Hörwerk hat einen Fehler gemeldet – bitte noch einmal versuchen")
+        : t("Hörwerk hat die Anfrage nicht angenommen");
       throw new ApiError(cleanMessage(data.error || "") || fallback, res.status, typeof data.field === "string" ? data.field : "");
     }
     // a 200 whose body is cut off or no JSON is no success

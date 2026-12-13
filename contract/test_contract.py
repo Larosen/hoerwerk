@@ -318,6 +318,65 @@ class Security(ContractTest):
 
 
 class Accounts(ContractTest):
+    def test_empty_password_change_is_no_attempt(self):
+        """An empty field says so (400) and does not count as a wrong password: the address is not blocked."""
+        user = self.admin.call("POST", "/api/users", {"name": "Leer", "password": "Kaffee Garten Hund Blume 8"})
+        c = Client(self.server, "Leer", "Kaffee Garten Hund Blume 8")
+        for body in ({}, {"old": "", "new": ""}, {"old": "Kaffee Garten Hund Blume 8", "new": ""}, {"old": "", "new": "Kaffee Garten Hund Blume 9"}):
+            for _ in range(3):
+                status, data = c.call("POST", "/api/auth/password", body, expect=None)
+                self.assertEqual(status, 400)
+                self.assertIn("Passwort", data["error"])
+        Client(self.server, "Leer", "Kaffee Garten Hund Blume 8")           # 12 empty attempts: still not blocked
+        self.admin.call("DELETE", f'/api/users/{user["id"]}')
+
+    def test_password_change_keeps_the_length_of_the_session(self):
+        """A session without "stay signed in" stays a session cookie; one with it stays a long one."""
+        user = self.admin.call("POST", "/api/users", {"name": "Sitzung", "password": "Kaffee Garten Hund Blume 8"})
+        for remember in (False, True):
+            old = "Kaffee Garten Hund Blume 8" if not remember else "Kaffee Garten Hund Blume 9"
+            new = "Kaffee Garten Hund Blume 9" if not remember else "Kaffee Garten Hund Blume 8"
+            status, h, _ = self.server.request("POST", "/api/auth/login", {"name": "Sitzung", "password": old, "remember": remember},
+                                               headers=OWN)
+            self.assertEqual(status, 200)
+            self.assertEqual("max-age" in h["set-cookie"].lower(), remember)
+            status, h, _ = self.server.request("POST", "/api/auth/password", {"old": old, "new": new}, headers=OWN,
+                                               cookie=h["set-cookie"].split(";")[0])
+            self.assertEqual(status, 200)
+            self.assertEqual("max-age" in h["set-cookie"].lower(), remember, h["set-cookie"])
+        self.admin.call("DELETE", f'/api/users/{user["id"]}')
+
+    def test_quota_must_be_a_whole_number(self):
+        for bad in (1.7, "1.7", -5, 99999):
+            status, data = self.admin.call("POST", "/api/users", {"name": "Quote", "password": "Kaffee Garten Hund Blume 8", "quota": bad}, expect=None)
+            self.assertEqual(status, 400, bad)
+            self.assertIn("Monatslimit", data["error"])
+        self.assertNotIn("Quote", [u["name"] for u in self.admin.get("/api/users")["users"]])
+
+    def test_invite_numbers_name_their_field(self):
+        self.admin.call("PUT", "/api/settings", {"public_url": "https://hoerbuecher.example.de"})
+        for body, word in (({"quota": 2.5}, "Monatslimit"), ({"quota": -5}, "Monatslimit"), ({"quota": 99999}, "Monatslimit"),
+                           ({"days": 9999}, "Gültigkeit"), ({"days": 1.5}, "Gültigkeit"), ({"uses": 500}, "Personen")):
+            status, data = self.admin.call("POST", "/api/invites", body, expect=None)
+            self.assertEqual(status, 400, body)
+            self.assertIn(word, data["error"], body)
+
+    def test_empty_second_factor_code_is_asked_for(self):
+        user = self.admin.call("POST", "/api/users", {"name": "Zweit", "password": "Kaffee Garten Hund Blume 8"})
+        c = Client(self.server, "Zweit", "Kaffee Garten Hund Blume 8")
+        c.call("POST", "/api/auth/totp/setup")
+        status, data = c.call("POST", "/api/auth/totp/confirm", {"code": "  "}, expect=None)
+        self.assertEqual(status, 400)
+        self.assertNotIn("Uhrzeit", data["error"])
+        self.admin.call("DELETE", f'/api/users/{user["id"]}')
+
+    def test_admin_second_factor_rule_needs_an_own_factor_first(self):
+        status, data = self.admin.call("PUT", "/api/settings", {"admin_totp_required": True}, expect=None)
+        self.assertEqual(status, 400)
+        self.assertEqual(data["field"], "admin_totp_required")
+        self.assertIn("Zweitfaktor", data["error"])
+        self.assertFalse(self.admin.get("/api/settings")["admin_totp_required"])
+
     def test_me_and_logout(self):
         c = Client(self.server, **ADMIN)
         me = c.get("/api/auth/me")
@@ -885,6 +944,27 @@ class Requests(ContractTest):
         self.assertEqual(eva.get(f'/api/requests/{item["id"]}')["status"], "declined")
         self.assertIn("total", self.admin.get("/api/stats?period=all"))
 
+    def test_a_request_refuses_nonsense(self):
+        base = {"title": "Unsinn", "authors": ["Anna Autorin"]}
+        for extra in ({"asin": "<b>X</b>"}, {"runtime_min": -5}, {"runtime_min": "lang"}):
+            status, body = self.admin.call("POST", "/api/requests", {"book": {**base, **extra}}, expect=None)
+            self.assertEqual(status, 400, (extra, body))
+            self.assertTrue(body["error"], body)
+        item = self.admin.call("POST", "/api/requests", {"book": {**base, "asin": "B0UNSINN01", "authors": "Bob"}})
+        self.assertEqual(item["book"]["authors"], ["Bob"])                  # a name, not its letters
+
+    def test_a_request_waiting_for_approval_is_fulfilled_when_its_book_is_filed(self):
+        eva = self.family()
+        book = {"asin": "B0SCHONDA1", "title": "Schon Da", "authors": ["Anna Autorin"], "language": "german", "runtime_min": 1}
+        item = eva.call("POST", "/api/requests", {"book": book})
+        self.assertEqual(item["status"], "pending")
+        deliver(self.server.inbox, "Anna Autorin - Schon Da",
+                {"01.mp3": {"artist": "Anna Autorin", "album_artist": "Anna Autorin", "album": "Schon Da", "title": "Eins",
+                            "track": "1", "genre": "Hörbuch"}})
+        done = self.admin.wait(lambda: (lambda r: r if r["status"] == "available" else None)(eva.get(f'/api/requests/{item["id"]}')),
+                               60, what="the request fulfilled without an approval")
+        self.assertEqual(done["status"], "available")
+
     def test_deleting_an_account_takes_its_recent_requests_along(self):
         pw = "Spam Dose Keller Lampe 9"
         uid = self.admin.call("POST", "/api/users", {"name": "Spammer", "password": pw, "role": "user"})["id"]
@@ -1181,6 +1261,48 @@ class Processing(ContractTest):
                                     expect=None)
         self.assertEqual(status, 400)
 
+    def test_a_discarded_duplicate_does_not_block_the_same_folder_dropped_again(self):
+        self.book("Anna Autorin - Wiederholt", "Wiederholt")
+        self.assertEqual(self.job("Anna Autorin - Wiederholt")["status"], "done")
+        self.book("Anna Autorin - Wiederholt (Rip)", "Wiederholt")
+        second = self.job("Anna Autorin - Wiederholt (Rip)")
+        self.assertEqual(second["status"], "review")
+        # what the search box and the own data say about odd input (the job waits under "Zu prüfen")
+        status, body = self.admin.call("POST", f'/api/audiobooks/{second["id"]}/search',
+                                       {"query": "https://example.invalid/kein-hoerbuch"}, expect=None)
+        self.assertIn(status, (400, 502))
+        self.assertNotIn("Rust-Backend", json.dumps(body, ensure_ascii=False), body)
+        for field, value in (("release_date", "31.12.2020"), ("series_position", "-3")):
+            status, body = self.admin.call("POST", f'/api/audiobooks/{second["id"]}/manual',
+                                           {"title": "Wiederholt", field: value}, expect=None)
+            self.assertEqual(status, 400, (field, body))
+            self.assertTrue(body["error"], body)
+        self.assertEqual(self.job("Anna Autorin - Wiederholt (Rip)", until=("review",))["status"], "review")
+        self.admin.call("POST", f'/api/audiobooks/{second["id"]}/duplicate', {"action": "discard"})
+        self.assertEqual(self.job("Anna Autorin - Wiederholt (Rip)", until=("cancelled",))["status"], "cancelled")
+        self.assertTrue(os.path.isdir(os.path.join(self.server.inbox, "_fertig", "Anna Autorin - Wiederholt (Rip)")))
+        # the same folder arrives again: a new job, not silence
+        self.book("Anna Autorin - Wiederholt (Rip)", "Wiederholt")
+
+        def again():
+            return next((j for j in self.admin.get("/api/audiobooks")["jobs"]
+                         if j["name"] == "Anna Autorin - Wiederholt (Rip)" and j["id"] != second["id"]), None)
+        self.assertNotEqual(self.admin.wait(again, 60, what="the folder dropped again")["status"], "cancelled")
+
+    def test_a_failed_download_is_deleted_from_the_inbox_for_good(self):
+        folder = os.path.join(self.server.dir, ".incoming", "Kaputt - Loeschen")
+        os.makedirs(folder)
+        with open(os.path.join(folder, "01.mp3"), "wb") as fh:
+            fh.write(b"ID3" + b"\x00" * 4000)
+        os.rename(folder, os.path.join(self.server.inbox, "Kaputt - Loeschen"))
+        job = self.job("Kaputt - Loeschen")
+        self.assertEqual(job["status"], "failed")
+        failed = os.path.join(self.server.inbox, "_failed", "Kaputt - Loeschen")
+        self.assertTrue(os.path.isdir(failed))
+        self.admin.call("POST", f'/api/audiobooks/{job["id"]}/delete-source')
+        self.assertFalse(os.path.exists(failed), "the files in _failed are gone, not only the entry")
+        self.assertNotIn(job["id"], [j["id"] for j in self.admin.get("/api/audiobooks")["jobs"]])
+
     def test_broken_download_fails_and_comes_back_on_retry(self):
         folder = os.path.join(self.server.dir, ".incoming", "Kaputt - Buch")
         os.makedirs(folder)
@@ -1379,6 +1501,35 @@ class Processing(ContractTest):
             if j["status"] == "review":
                 self.admin.call("POST", f'/api/audiobooks/{j["id"]}/cancel', expect=None)
         shutil.rmtree(empty, ignore_errors=True)
+
+    def test_one_vanished_book_does_not_stop_a_batch(self):
+        """The books that are there are taken, the missing one is named in `failed`; an author folder is no book;
+        a path out of the library is refused as a whole."""
+        tags = {"artist": "Ella Echo", "album_artist": "Ella Echo", "genre": "Hörbuch"}
+        rels = []
+        for name in ("Stapel Eins", "Stapel Zwei"):
+            deliver(self.server.inbox, f"Ella Echo - {name}",
+                    {"01.mp3": {**tags, "album": name, "title": "Eins", "track": "1"}})
+            job = self.job(f"Ella Echo - {name}")
+            self.assertEqual(job["status"], "done", job)
+            rels.append(os.path.relpath(os.path.dirname(job["dest"]), self.server.library))
+        here, gone = rels
+        shutil.rmtree(os.path.join(self.server.library, gone))
+        author = os.path.dirname(here)
+        for path, body in (("/api/library/chapters/batch", {"paths": [here, gone, author]}),
+                           ("/api/library/enrich/batch", {"items": [{"path": here}, {"path": gone}]}),
+                           ("/api/library/correct", {"paths": [here, gone]})):
+            out = self.admin.call("POST", path, body)
+            named = [f["path"] for f in out["failed"]]
+            self.assertIn(gone, named, (path, out))
+            self.assertNotIn(here, named, (path, out))
+            self.assertTrue(all(f["error"] for f in out["failed"]), out)
+            self.assertEqual(out.get("added", out.get("count")), 1, (path, out))
+        out = self.admin.call("POST", "/api/library/chapters/batch", {"paths": [here, author]})
+        self.assertEqual([f["path"] for f in out["failed"]], [author], out)       # a folder with books in it is no book
+        status, _ = self.admin.call("POST", "/api/library/chapters/batch", {"paths": [here, "../etc"]}, expect=None)
+        self.assertIn(status, (400, 403, 404))
+        self.admin.wait(lambda: not self.admin.get("/api/library/check")["chapters"]["running"], 60, what="batch done")
 
     def test_library_check_finds_what_could_be_better(self):
         """The library check looks at every book once (nothing is changed); the tidy-up tasks (chapters, details, match,
@@ -2381,21 +2532,24 @@ class Lifecycle(unittest.TestCase):
 
     @unittest.skipUnless(os.path.exists(FIXTURE_DB), "fixture missing")
     def test_guessing_invite_links_is_braked(self):
-        """A wrong invite link counts like a wrong password: after 5 the address is blocked (429)."""
+        """Dead invite links count on their own brake (10): they stop the invite links, never the sign-in."""
         s = Server()
         try:
             s.start()
             codes = []
-            for i in range(7):
+            for i in range(12):
                 status, _, _ = s.request("GET", f"/api/invite/{'x' * 30}{i:02d}", headers=OWN)
                 codes.append(status)
-            self.assertEqual(codes[:5], [404] * 5)
-            self.assertEqual(codes[5:], [429, 429])
+            self.assertEqual(codes[:10], [404] * 10)
+            self.assertEqual(codes[10:], [429, 429])
             status, _, _ = s.request("POST", f"/api/invite/{'y' * 32}", {"name": "a", "password": "b"}, headers=OWN)
             self.assertEqual(status, 429)
+            # the household can still sign in from the same address
+            status, _, _ = s.request("POST", "/api/auth/login", ADMIN, headers=OWN)
+            self.assertEqual(status, 200)
             with open(os.path.join(s.config, "logs", "auth.log"), encoding="utf-8") as fh:
                 text = fh.read()
-            self.assertEqual(text.count("reason=bad_invite"), 5)
+            self.assertEqual(text.count("reason=bad_invite"), 10)
             self.assertIn("event=login_blocked ip=127.0.0.1 reason=ip_blocked", text)
         finally:
             s.cleanup()

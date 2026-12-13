@@ -54,8 +54,9 @@ async function submitForm(form: HTMLFormElement, url: string, body: Record<strin
     location.replace(nextPage());
   } catch (e) {
     showError(errMsg(e));
+    // a wrong sign-in password is cleared; on the invitation and setup forms what was typed stays (twice, as typed)
     const pw = form.querySelector<HTMLInputElement>("input[type=password]");
-    if (pw) { pw.value = ""; pw.focus(); }
+    if (pw && form.id === "loginForm") { pw.value = ""; pw.focus(); }
   } finally { if (btn) btn.disabled = false; }
 }
 
@@ -115,6 +116,9 @@ async function initLogin(): Promise<void> {
   }
   const error = new URLSearchParams(location.search).get("sso_error");
   if (error) showError(ssoError(error));
+  else if (new URLSearchParams(location.search).get("expired")) {
+    showError(t("Deine Anmeldung ist abgelaufen oder wurde beendet – bitte neu anmelden. Nicht gespeicherte Eingaben sind verloren."));
+  }
   // back from the provider, the account has its own second factor and the provider saw only a password
   const hash = new URLSearchParams(location.hash.slice(1));
   if (hash.get("sso_totp")) {

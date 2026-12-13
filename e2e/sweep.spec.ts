@@ -304,7 +304,9 @@ test("Speichern schlägt fehl: jede Aktion der Einstellungen behält die Eingabe
     }
   }
   await ctx.close();
-  expect(actions, "actions in the settings").toBeGreaterThan(15);
+  // a floor, so the sweep cannot quietly stop finding the actions (the own ntfy topic's two buttons are locked
+  // without an ntfy server, as in these tests)
+  expect(actions, "actions in the settings").toBeGreaterThan(13);
   expect(found).toEqual([]);
   expect(problems.filter((p) => !p.includes("500") && !p.includes(MESSAGE))).toEqual([]);
 });

@@ -1,0 +1,153 @@
+import { expect, test, type Page, type Route } from "@playwright/test";
+
+// Fixes of Search, Discover and Requests. Answers are simulated in the browser (page.route) – the server stays untouched.
+
+const ADMIN = { name: "admin", password: "E2E-Admin-Kaffee-1" };
+const OWN = { "X-Requested-With": "Hoerwerk" };
+declare const live: { ok: boolean };
+
+async function open(page: Page, path = "/"): Promise<string[]> {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  page.on("console", (m) => { if (m.type() === "error" && !/status of (400|404|409|429|500)|ERR_FAILED/.test(m.text())) errors.push(m.text()); });
+  expect((await page.request.post("/api/auth/login", { headers: OWN, data: { ...ADMIN, remember: false } })).status()).toBe(200);
+  await page.goto(path);
+  await expect.poll(() => page.evaluate(() => live.ok), { message: "Live-Verbindung" }).toBe(true);
+  return errors;
+}
+
+test.describe.configure({ mode: "serial" });
+
+const book = (n: number) => ({ asin: `B0REQFIX0${n}`, title: `Fixbuch ${n}`, authors: ["Fia Fix"], language: "german", runtime_min: 300, source: "audible", region: "de",
+  series: "Fixreihe", series_asin: "B0FIXSERIE", series_position: String(n) });
+const EMPTY_LIST = { items: [], may_search: true, sees_all: true, pending: 0, interval: 6, quota: { limit: null, used: 0, left: null } };
+
+async function discoverMocks(page: Page, items = [book(1), book(2)]): Promise<void> {
+  await page.route("**/api/discover/genres", (r) => r.fulfill({ json: { genres: [] } }));
+  await page.route("**/api/discover?*", (r) => r.fulfill({ json: { items, updated: 1_700_000_000, error: null, running: false } }));
+  await page.route("**/api/book/detail?*", (r) => r.fulfill({ json: { book: { ...book(1), description: "" }, similar: [], region: "de" } }));
+  await page.route("**/api/requests/keys", (r) => r.fulfill({ json: { keys: {} } }));
+  await page.route(/\/api\/requests(\?.*)?$/, (r) => r.request().method() === "POST"
+    ? r.fulfill({ json: { id: 5, book: book(1), status: "pending", created: 1, updated: 1, mine: true } })
+    : r.fulfill({ json: EMPTY_LIST }));
+}
+
+test("Detailspalte: nach „Anfragen“ zeigt sie den Stand statt eines zweiten Knopfes; „Nicht interessiert“ schließt das Buch dort", async ({ page }) => {
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await discoverMocks(page);
+  await page.route("**/api/auth/prefs", (r) => r.fulfill({ json: { hidden: ["B0REQFIX01"] } }));
+  const errors = await open(page, "/discover");
+  const card = page.locator("#discoverList .suggestion").first();
+  await expect(page.locator("#bookDetail .detail-title")).toHaveText("Fixbuch 1");
+  await expect(page.locator("#bookDetail").getByRole("button", { name: "Anfragen" })).toBeVisible();
+  await card.getByRole("button", { name: "Anfragen" }).click();
+  await expect(card.locator(".rtag")).toHaveText("Wartet auf Freigabe");
+  await expect(page.locator("#bookDetail").getByRole("button", { name: "Anfragen" })).toHaveCount(0);
+  await expect(page.locator("#bookDetail .rtag")).toHaveText("Wartet auf Freigabe");
+  // hiding the book shown there: the column goes on with the next one
+  await card.getByRole("button", { name: "Nicht interessiert" }).click();
+  await expect(page.locator("#discoverList .suggestion")).toHaveCount(1);
+  await expect(page.locator("#bookDetail .detail-title")).toHaveText("Fixbuch 2");
+  expect(errors).toEqual([]);
+});
+
+test("Entdecken: eine langsame Genre-Liste hält die Bücher nicht auf", async ({ page }) => {
+  await discoverMocks(page);
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((r) => { release = r; });
+  await page.route("**/api/discover/genres", async (r: Route) => { await gate; await r.fulfill({ json: { genres: [] } }); });
+  const errors = await open(page, "/discover");
+  await expect(page.locator("#discoverList .suggestion")).toHaveCount(2);          // the books do not wait for the genres
+  release();
+  await expect(page.locator("#genreToggle")).toBeHidden();                         // (no genres in this mock)
+  expect(errors).toEqual([]);
+});
+
+test("Gefolgt: ein leerer oder zu kurzer Name sagt, was fehlt", async ({ page }) => {
+  await discoverMocks(page);
+  await page.route("**/api/follows", (r) => r.fulfill({ json: { follows: [] } }));
+  const errors = await open(page, "/discover");
+  await page.getByRole("tab", { name: "Gefolgt" }).click();
+  const input = page.locator(".follow-add input");
+  for (const v of ["", "A"]) {
+    await input.fill(v);
+    await page.locator(".follow-add button[type=submit]").click();
+    await expect(page.locator(".follow-add .err")).toContainText("Bitte den Namen eintragen");
+    await expect(input).toHaveAttribute("aria-invalid", "true");
+    await expect(page.locator("#personDialog")).not.toBeVisible();
+  }
+  await input.fill("Ab");
+  await expect(page.locator(".follow-add .err")).toBeHidden();
+  expect(errors).toEqual([]);
+});
+
+test("Reihe und Person: wird die Anfrage abgelehnt, bleibt das Fenster mit den Häkchen offen und nennt den Grund", async ({ page }) => {
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await discoverMocks(page);
+  await page.route("**/api/search/series", (r) => r.fulfill({ json: { series: { asin: "B0FIXSERIE", title: "Fixreihe", region: "de" }, books: [book(1), book(2)] } }));
+  await page.route("**/api/follows/works", (r) => r.fulfill({ json: { books: [book(1), book(2)], follow: null, language: "de" } }));
+  const sent: unknown[] = [];
+  await page.route("**/api/requests/series", (r) => {
+    sent.push(r.request().postDataJSON());
+    return sent.length < 3 ? r.fulfill({ status: 429, json: { error: "Monatslimit erreicht (0 Anfragen)" } })
+      : r.fulfill({ json: { status: "pending", items: [{ book: book(1), status: "pending" }, { book: book(2), status: "pending" }], skipped: [] } });
+  });
+  const errors = await open(page, "/discover");
+  await page.locator("#bookDetail").getByRole("button", { name: /Ganze Reihe/ }).click();
+  const series = page.locator("#seriesDialog");
+  await expect(series.locator(".series-vol")).toHaveCount(2);
+  await page.locator("#seriesOk").click();
+  await expect(page.locator("#seriesError")).toHaveText("Monatslimit erreicht (0 Anfragen)");
+  await expect(series).toBeVisible();
+  await expect(series.locator(".series-vol input:checked")).toHaveCount(2);        // the ticks are still there
+  await series.getByRole("button", { name: "Abbrechen" }).click();
+  // the person window works the same way
+  await page.locator("#bookDetail").getByRole("button", { name: "Fia Fix" }).first().click();
+  const person = page.locator("#personDialog");
+  await person.locator("#personAll").click();
+  await page.locator("#personOk").click();
+  await expect(page.locator("#personError")).toHaveText("Monatslimit erreicht (0 Anfragen)");
+  await expect(person).toBeVisible();
+  await expect(person.locator(".series-vol input:checked")).toHaveCount(2);
+  await page.locator("#personOk").click();                                            // limit raised: the second try goes through
+  await expect(person).not.toBeVisible();
+  await expect(page.locator("#toast")).toContainText("2 Hörbücher angefragt");
+  expect(errors).toEqual([]);
+});
+
+test("Downloads: Zeiten in Worten, nichts für „0:00:00“", async ({ page }) => {
+  const items = [
+    { id: "q1", name: "Queued", status: "Queued", progress: 0, done: false, size: "100 MB", left: "0:00:00", finished: null, error: null },
+    { id: "q3", name: "Running", status: "Downloading", progress: 0.5, done: false, size: "2.5 GB", left: "1:02:03", finished: null, error: null }];
+  await page.route("**/api/downloads?*", (r) => r.fulfill({ json: { configured: true, speed: "1 M", paused: false, items } }));
+  const errors = await open(page, "/settings/transfers");
+  const list = page.locator("#dlList");
+  await expect(list.locator(".job")).toHaveCount(2);
+  await expect(list).toContainText("Noch 1 Std. 2 Min.");
+  await expect(list).not.toContainText("0:00:00");
+  await expect(list.locator(".job").first()).not.toContainText("Noch");
+  expect(errors).toEqual([]);
+});
+
+test("Anfragen: nach einer fehlgeschlagenen Aktion lädt die Liste neu; Handy: der Grund steht ganz da; „angefragt von“ nur einmal", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const req = { id: 7, book: { title: "Flüchtig", authors: ["Nina Nirgends"] }, status: "pending", created: 1_700_000_000, updated: 1_700_000_000, mine: false, user: "Eva",
+    history: [{ time: 1_700_000_000, text: "Angefragt von Eva" }] };
+  const searching = { id: 8, book: { title: "Unauffindbar", authors: ["Nina Nirgends"] }, status: "searching", created: 1_700_000_000, updated: 1_700_000_000, mine: false, user: "Eva",
+    last_search: 1_700_000_000, seen: 12, history: [{ time: 1_700_000_000, text: "Angefragt von Eva" }] };
+  let lists = 0, items = [req, searching];
+  await page.route(/\/api\/requests(\?.*)?$/, (r) => { lists += 1; return r.fulfill({ json: { ...EMPTY_LIST, items, pending: 1 } }); });
+  await page.route("**/api/requests/7/approve", (r) => { items = [searching]; return r.fulfill({ status: 404, json: { error: "Nicht gefunden" } }); });
+  const errors = await open(page, "/requests");
+  const card = page.locator("li.request", { hasText: "Flüchtig" });
+  await expect(card.getByText(/^Angefragt/)).toHaveCount(1);                           // not twice
+  const detail = page.locator("li.request", { hasText: "Unauffindbar" }).locator(".req-detail");
+  await expect(detail).toContainText("Zuletzt gesucht");
+  expect(await detail.evaluate((e) => e.scrollWidth <= e.clientWidth + 1)).toBe(true);   // wrapped, not cut off
+  const before = lists;
+  await card.getByRole("button", { name: "Freigeben" }).click();
+  await expect(page.locator("#toast")).toContainText("Die Anfrage gibt es nicht mehr");
+  await expect(card).toHaveCount(0);                                                   // the dead card is gone at once
+  expect(lists).toBeGreaterThan(before);
+  expect(errors).toEqual([]);
+});

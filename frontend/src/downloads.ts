@@ -76,7 +76,7 @@ function renderDownloads(): void {
             d.done ? (failed ? t("Fehlgeschlagen") : t("Fertig → Eingang")) : `${sabStatus(d.status)} ${pct}%`),
           remove)),
       d.error ? el("div", { class: "job-msg" }, d.error)
-        : el("div", { class: "job-msg" }, [d.size, d.left && !d.done ? t("Noch {time}", { time: d.left }) : "", d.finished ? fmtAgo(d.finished) : ""].filter(Boolean).join(" · ")),
+        : el("div", { class: "job-msg" }, [d.size, d.left && !d.done && !/^[0:\s]*$/.test(d.left) ? t("Noch {time}", { time: fmtLeft(d.left) }) : "", d.finished ? fmtAgo(d.finished) : ""].filter(Boolean).join(" · ")),
       !d.done ? el("div", { class: "bar" }, el("i", { style: `width:${pct}%` })) : null));
   }
 }
