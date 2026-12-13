@@ -946,7 +946,7 @@ class Requests(ContractTest):
 
     def test_a_request_refuses_nonsense(self):
         base = {"title": "Unsinn", "authors": ["Anna Autorin"]}
-        for i, extra in enumerate(({"asin": "<b>X</b>"}, {"runtime_min": -5}, {"runtime_min": "lang"})):
+        for extra in ({"asin": "<b>X</b>"}, {"runtime_min": -5}, {"runtime_min": "lang"}):
             status, body = self.admin.call("POST", "/api/requests", {"book": {**base, **extra}}, expect=None)
             self.assertEqual(status, 400, (extra, body))
             self.assertTrue(body["error"], body)
