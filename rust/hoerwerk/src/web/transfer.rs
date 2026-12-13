@@ -50,8 +50,13 @@ pub async fn import(app: Arc<App>, req: Req, _: Params) -> Reply {
     let data = body["settings"].as_object().cloned().unwrap_or_default();
     let clean = match app.settings.clean(&data) {
         Ok(c) => c,
-        Err(key) => return error(400, t("Ungültiger Wert für {key}", &[("key", &key)])),
+        Err(r) => return error(400, r.message),
     };
+    if body["sources"].is_object()
+        && let Err(r) = crate::usenet::Usenet::validate(&body["sources"])
+    {
+        return error(400, r.message); // everything is checked before anything is written
+    }
     let n = clean.len();
     if let Err(e) = app.settings.update(&app.db, clean) {
         return error(500, e.to_string());

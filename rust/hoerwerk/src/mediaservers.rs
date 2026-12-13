@@ -40,7 +40,7 @@ fn base(url: &str) -> String {
     if !url.is_empty() && !rx::is_match(rx!(r"(?i)^https?://"), url) {
         format!("http://{url}")
     } else {
-        url.to_string()
+        http::lower_scheme(url)
     }
 }
 
@@ -124,7 +124,7 @@ fn abs_call(method: &str, url: &str, token: &str, timeout: u64) -> Res<Value> {
         })?;
     match r.status {
         401 | 403 => fail(t("Audiobookshelf: API-Token ungültig oder ohne Admin-Rechte", &[])),
-        s if !(200..300).contains(&s) => fail(format!("Audiobookshelf: HTTP {s}")),
+        s if !(200..300).contains(&s) => fail(format!("Audiobookshelf: {}", http::status_text(s))),
         _ => Ok(if r.body.iter().all(u8::is_ascii_whitespace) {
             json!({})
         } else {
@@ -387,7 +387,7 @@ impl Abs {
 
     pub fn update_config(&self, new: &Value) -> Value {
         let old = self.load();
-        let url = text_of(&new["url"]).trim().to_string();
+        let url = http::lower_scheme(text_of(&new["url"]).trim());
         let keep = if origin(&old.get("url").map(text_of).unwrap_or_default()) == origin(&url) {
             old.get("token").map(text_of).unwrap_or_default()
         } else {
@@ -427,6 +427,10 @@ impl Abs {
         } else {
             data
         };
+        if !libs.is_array() {
+            // an HTML page, or JSON of something else: not Audiobookshelf
+            return fail(t("Audiobookshelf: die Adresse antwortet nicht wie Audiobookshelf", &[]));
+        }
         Ok(libs
             .as_array()
             .into_iter()
@@ -586,7 +590,7 @@ impl Abs {
         match r.status {
             401 | 403 => return fail(t("Audiobookshelf: Benutzername oder Passwort falsch", &[])),
             429 => return fail(t("Audiobookshelf: zu viele Versuche – bitte später noch einmal", &[])),
-            s if !(200..300).contains(&s) => return fail(format!("Audiobookshelf: HTTP {s}")),
+            s if !(200..300).contains(&s) => return fail(format!("Audiobookshelf: {}", http::status_text(s))),
             _ => {}
         }
         let user = r.json().map(|d| d["user"].clone()).unwrap_or(Value::Null);
@@ -620,7 +624,7 @@ fn plex_call(method: &str, url: &str, token: &str) -> Res<Value> {
         })?;
     match r.status {
         401 | 403 => fail(t("Plex: Token ungültig", &[])),
-        s if !(200..300).contains(&s) => fail(format!("Plex: HTTP {s}")),
+        s if !(200..300).contains(&s) => fail(format!("Plex: {}", http::status_text(s))),
         _ => Ok(if r.body.iter().all(u8::is_ascii_whitespace) {
             json!({})
         } else {
@@ -777,8 +781,8 @@ impl Plex {
                "last": *self.last.lock().unwrap_or_else(|p| p.into_inner())})
     }
 
-    pub fn update_config(&self, new: &Value) -> Res<Value> {
-        let old = self.load();
+    /// The address as it is stored (scheme in lower case, only the server) – or why it is no address.
+    fn clean_url(new: &Value) -> Res<String> {
         let mut url = base(&text_of(&new["url"]));
         if !url.is_empty() {
             if !http::valid_url(&url) {
@@ -788,6 +792,17 @@ impl Plex {
             let (scheme, rest) = url.split_once("://").unwrap_or(("http", ""));
             url = format!("{scheme}://{}", rest.split(['/', '?', '#']).next().unwrap_or(""));
         }
+        Ok(url)
+    }
+
+    /// Would `update_config` accept this? (Nothing is stored – a refused save must change nothing.)
+    pub fn validate(new: &Value) -> Res<()> {
+        Self::clean_url(new).map(|_| ())
+    }
+
+    pub fn update_config(&self, new: &Value) -> Res<Value> {
+        let old = self.load();
+        let url = Self::clean_url(new)?;
         let keep = if origin(&old.get("url").map(text_of).unwrap_or_default()) == origin(&url) {
             old.get("token").map(text_of).unwrap_or_default()
         } else {
@@ -822,6 +837,9 @@ impl Plex {
 
     pub fn sections(&self) -> Res<Vec<Value>> {
         let data = self.get("/library/sections")?;
+        if !data["MediaContainer"].is_object() {
+            return fail(t("Plex: die Adresse antwortet nicht wie Plex", &[]));
+        }
         Ok(data["MediaContainer"]["Directory"]
             .as_array()
             .into_iter()

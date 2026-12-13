@@ -10,6 +10,7 @@ use serde_json::{Map, Value, json};
 use crate::db::{Db, compact};
 use crate::http;
 use crate::rx;
+use crate::settings::Refused;
 use crate::rx::{is_match, search, sub};
 use crate::text::{now, t};
 use crate::words::match_words;
@@ -71,7 +72,7 @@ pub fn http_get(url: &str) -> Result<Vec<u8>> {
         ));
     }
     if !r.ok() {
-        return fail(format!("HTTP {}", r.status));
+        return fail(http::status_text(r.status));
     }
     if r.body.len() as u64 > MAX_RESPONSE {
         return fail(t("Antwort zu groß", &[]));
@@ -582,9 +583,19 @@ impl<'a> Newznab<'a> {
 
     pub fn test(&self) -> Result<String> {
         let raw = self.call(&[("t", "caps".into())])?;
-        let text = xml_doc(&raw)?;
-        let doc = parse(&text)?;
+        // an HTML page (a router's login, the wrong port) is no indexer, however well formed it is
+        let not_an_indexer = || {
+            UsenetError::Failed(t(
+                "{name}: die Adresse antwortet nicht wie ein Newznab-Indexer",
+                &[("name", &self.name)],
+            ))
+        };
+        let text = xml_doc(&raw).map_err(|_| not_an_indexer())?;
+        let doc = parse(&text).map_err(|_| not_an_indexer())?;
         check_error(doc.root_element())?;
+        if doc.root_element().tag_name().name() != "caps" {
+            return Err(not_an_indexer());
+        }
         let title = doc
             .descendants()
             .find(|n| n.is_element() && n.tag_name().name() == "server")
@@ -682,6 +693,14 @@ impl<'a> Newznab<'a> {
     }
 }
 
+/// SABnzbd's own answers to a wrong key, in words of the page.
+fn sab_error(text: &str) -> String {
+    match text.trim().to_lowercase().as_str() {
+        "api key incorrect" | "api key required" => t("API-Key falsch", &[]),
+        _ => text.to_string(),
+    }
+}
+
 pub struct Sabnzbd<'a> {
     url: String,
     apikey: String,
@@ -716,16 +735,19 @@ impl<'a> Sabnzbd<'a> {
         p.push(("output", "json".into()));
         let raw = (self.get)(&format!("{}?{}", self.url, encode(&p)))
             .map_err(|e| UsenetError::Failed(format!("SABnzbd: {}", redact(&e.to_string()))))?;
-        let data: Value =
-            serde_json::from_slice(&raw).map_err(|_| UsenetError::Failed(t("SABnzbd: unerwartete Antwort", &[])))?;
+        let data: Value = serde_json::from_slice(&raw)
+            .map_err(|_| UsenetError::Failed(t("SABnzbd: die Adresse antwortet nicht wie SABnzbd", &[])))?;
         if data["status"] == false && data["error"].as_str().is_some_and(|e| !e.is_empty()) {
-            return fail(format!("SABnzbd: {}", data["error"].as_str().unwrap_or("")));
+            return fail(format!("SABnzbd: {}", sab_error(data["error"].as_str().unwrap_or(""))));
         }
         Ok(data)
     }
 
     pub fn test(&self) -> Result<String> {
         let version = self.call(&[("mode", "version".into())])?["version"].clone();
+        if !version.is_string() {
+            return fail(t("SABnzbd: die Adresse antwortet nicht wie SABnzbd", &[]));
+        }
         let cats: Vec<String> = self.call(&[("mode", "get_cats".into())])?["categories"]
             .as_array()
             .map(|a| a.iter().filter_map(|c| c.as_str().map(str::to_string)).collect())
@@ -787,7 +809,7 @@ impl<'a> Sabnzbd<'a> {
             .send()
             .map_err(|e| UsenetError::Failed(format!("SABnzbd: {}", redact(&e))))?;
         if !r.ok() {
-            return fail(format!("SABnzbd: HTTP {}", r.status));
+            return fail(format!("SABnzbd: {}", http::status_text(r.status)));
         }
         let data: Value =
             serde_json::from_slice(&r.body).map_err(|_| UsenetError::Failed(t("SABnzbd: unerwartete Antwort", &[])))?;
@@ -1126,6 +1148,30 @@ impl Usenet {
         out
     }
 
+    /// Would `update_config` take this as it is? A row with a name or a key but no address is no indexer: it is
+    /// refused (with the row it is about), never dropped without a word. A row that is empty altogether is nothing.
+    pub fn validate(new: &Value) -> std::result::Result<(), Refused> {
+        for (n, i) in new["indexers"].as_array().into_iter().flatten().enumerate() {
+            if !i.is_object() || !text_of(&i["url"]).trim().is_empty() {
+                continue;
+            }
+            let name = text_of(&i["name"]).trim().to_string();
+            if name.is_empty() && text_of(&i[SECRET]).trim().is_empty() && text_of(&i["id"]).is_empty() {
+                continue; // the empty row of a new form
+            }
+            let message = if name.is_empty() {
+                t("Indexer {n}: die Adresse fehlt", &[("n", &(n + 1).to_string())])
+            } else {
+                t("Indexer „{name}“: die Adresse fehlt", &[("name", &name)])
+            };
+            return Err(Refused {
+                field: format!("indexers.{n}.url"),
+                message,
+            });
+        }
+        Ok(())
+    }
+
     /// Empty or missing API keys keep the stored ones – but never for another server.
     pub fn update_config(&self, new: &Value) -> Value {
         {
@@ -1142,7 +1188,7 @@ impl Usenet {
                 if !i.is_object() || text_of(&i["url"]).trim().is_empty() {
                     continue;
                 }
-                let url = text_of(&i["url"]).trim().to_string();
+                let url = http::lower_scheme(text_of(&i["url"]).trim());
                 let mut prev = old_idx.get(&text_of(&i["id"])).cloned().unwrap_or(json!({}));
                 if host(&text_of(&prev["url"])) != host(&url) {
                     prev = json!({}); // new address: the stored key must not travel to another server
@@ -1180,7 +1226,7 @@ impl Usenet {
                                      SECRET: if key.is_empty() { text_of(&prev[SECRET]) } else { key }}));
             }
             let sab_new = &new["sab"];
-            let sab_url = text_of(&sab_new["url"]).trim().to_string();
+            let sab_url = http::lower_scheme(text_of(&sab_new["url"]).trim());
             let old_key = if host(&text_of(&old["sab"]["url"])) == host(&sab_url) {
                 text_of(&old["sab"][SECRET])
             } else {
@@ -1278,6 +1324,20 @@ impl Usenet {
             return Ok(());
         }
         self.sab()?.cancel(nzo_id)
+    }
+
+    /// Who a connection test is about, for the line it answers with: SABnzbd, or the name of the indexer.
+    pub fn test_label(&self, kind: &str, index_id: &str) -> String {
+        if kind == "sab" {
+            return "SABnzbd".into();
+        }
+        self.load()["indexers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|i| text_of(&i["id"]) == index_id)
+            .map(|i| text_of(&i["name"]))
+            .unwrap_or_default()
     }
 
     pub fn test(&self, kind: &str, index_id: &str) -> Result<String> {

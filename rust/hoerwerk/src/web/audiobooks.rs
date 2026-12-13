@@ -68,10 +68,11 @@ pub async fn status(app: Arc<App>, _: Req, _: Params) -> Reply {
 
 pub async fn paths(app: Arc<App>, req: Req, _: Params) -> Reply {
     let s = app.settings();
+    // what is typed in the form, also when it is empty (saving an empty template files by the default one – that
+    // is what the preview shows); without a value in the request, what is saved
     let pick = |q: &str, k: &str| {
         req.query
             .get(q)
-            .filter(|v| !v.is_empty())
             .cloned()
             .unwrap_or_else(|| s.get(k).and_then(Value::as_str).unwrap_or("").to_string())
     };

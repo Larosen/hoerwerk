@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use super::{Reply, Req, error, json_reply};
+use super::{Reply, Req, error, field_error, json_reply};
 use crate::app::App;
 use crate::requests::{Requests, may_search, sees_all, summary};
 use crate::text::t;
@@ -402,9 +402,12 @@ pub async fn notify_put(app: Arc<App>, req: Req, _: Params) -> Reply {
     if !req.body.is_object() {
         return error(400, t("Ungültige Daten", &[]));
     }
-    match app.notifier.update_config(&req.body) {
-        Ok(v) => json_reply(v),
-        Err(e) => error(400, e),
+    match app.notifier.prepare(&req.body) {
+        Ok(data) => match app.notifier.commit(&data) {
+            Ok(v) => json_reply(v),
+            Err(e) => error(500, e),
+        },
+        Err(r) => field_error(&r.field, r.message),
     }
 }
 
@@ -473,28 +476,48 @@ pub async fn sources_put(app: Arc<App>, req: Req, _: Params) -> Reply {
     if !req.body.is_object() {
         return error(400, t("Ungültige Daten", &[]));
     }
+    // everything is checked before anything is written: a refused save stores nothing
+    if req.body["plex"].is_object()
+        && let Err(e) = crate::mediaservers::Plex::validate(&req.body["plex"])
+    {
+        return field_error("plex_url", e.message);
+    }
+    if let Err(r) = crate::usenet::Usenet::validate(&req.body) {
+        return field_error(&r.field, r.message);
+    }
     if req.body["abs"].is_object() {
         app.abs.update_config(&req.body["abs"]);
     }
-    if req.body["plex"].is_object()
-        && let Err(e) = app.plex.update_config(&req.body["plex"])
-    {
-        return error(400, e.message);
+    if req.body["plex"].is_object() {
+        let _ = app.plex.update_config(&req.body["plex"]);
     }
     json_reply(with_servers(&app, app.usenet.update_config(&req.body)))
 }
 
 pub async fn sources_test(app: Arc<App>, req: Req, _: Params) -> Reply {
     let (a, kind, id) = (app.clone(), req.str("kind"), req.str("id"));
+    let who = match kind.as_str() {
+        "abs" => "Audiobookshelf".to_string(),
+        "plex" => "Plex".to_string(),
+        _ => app.usenet.test_label(&kind, &id),
+    };
     let res = blocking(move || match kind.as_str() {
         "abs" => a.abs.test().map_err(|e| e.message),
         "plex" => a.plex.test().map_err(|e| e.message),
         _ => a.usenet.test(&kind, &id).map_err(|e| e.to_string()),
     })
     .await;
+    // every answer says who it is about – once
+    let said = |m: String| {
+        if who.is_empty() || m.starts_with(&who) {
+            m
+        } else {
+            format!("{who}: {m}")
+        }
+    };
     match res {
-        Ok(m) => json_reply(json!({"ok": true, "message": m})),
-        Err(e) => json_reply(json!({"ok": false, "message": e})),
+        Ok(m) => json_reply(json!({"ok": true, "message": said(m)})),
+        Err(e) => json_reply(json!({"ok": false, "message": said(e)})),
     }
 }
 
