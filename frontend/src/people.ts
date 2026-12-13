@@ -111,24 +111,39 @@ async function openPerson(kind: PersonKind, name: string, language: string): Pro
     try { await api("PUT", `/api/follows/${res.follow.id}`, { auto: auto.checked }); res.follow.auto = auto.checked; showFollow(); }
     catch (e) { toast(errMsg(e), true); auto.checked = !auto.checked; }
   };
-  d.addEventListener("close", async () => {
-    if (d.returnValue !== "ok" || !res) return;
-    const books = rows.filter((r) => r.cb.checked).map((r) => r.v);
+  // asking happens while the window is open: when the server refuses (limit used up, …) the ticks stay and the reason shows here
+  const note = $("#personError");
+  note.hidden = true;
+  $<HTMLFormElement>("#personDialog form").onsubmit = async (e) => {
+    if ((e.submitter as HTMLButtonElement | null)?.value !== "ok") return;     // "Schließen" closes as usual
+    e.preventDefault();
+    if (!res) return;
+    const chosen = rows.filter((r) => r.cb.checked);
+    const books = chosen.map((r) => r.v);
     let made = 0, status: RequestStatus = "searching";
     const skipped: string[] = [];
+    note.hidden = true;
+    ok.disabled = true;
     try {
       for (let i = 0; i < books.length; i += PERSON_CHUNK) {
         const out = await api<{ status: RequestStatus; items: BookRequest[]; skipped: string[] }>("POST", "/api/requests/series",
           { series: { kind, title: name }, books: books.slice(i, i + PERSON_CHUNK) });
         for (const r of out.items) requests.keys[requestKey(r.book)] = r.status;
         made += out.items.length; status = out.status; skipped.push(...out.skipped);
+        for (const r of chosen.slice(i, i + PERSON_CHUNK)) { r.cb.checked = false; r.cb.disabled = true; }   // asked for: not again
       }
+      d.close("done");
       toast((status === "pending" ? plural(made, t("1 Hörbuch angefragt – wartet auf Freigabe"), t("{n} Hörbücher angefragt – warten auf Freigabe", { n: made }))
         : plural(made, t("1 Hörbuch angefragt – Hörwerk sucht jetzt"), t("{n} Hörbücher angefragt – Hörwerk sucht jetzt", { n: made })))
         + (skipped.length ? " · " + t("übersprungen: {list}", { list: skipped.join(", ") }) : ""));
       loadRequests();
-    } catch (e) { toast((made ? plural(made, t("1 Hörbuch angefragt"), t("{n} Hörbücher angefragt", { n: made })) + " · " : "") + errMsg(e), true); }
-  }, { once: true });
+    } catch (err) {
+      note.textContent = (made ? plural(made, t("1 Hörbuch angefragt"), t("{n} Hörbücher angefragt", { n: made })) + " · " : "") + errMsg(err);
+      note.hidden = false;
+      count();
+      if (made) loadRequests();
+    }
+  };
   await load();
 }
 
@@ -140,12 +155,22 @@ async function renderFollows(): Promise<void> {
     const name = el("input", { type: "search", placeholder: t("Name, z. B. Theodor Fontane"), "aria-label": t("Name") });
     const kind = el("select", { "aria-label": t("Autor oder Sprecher") },
       el("option", { value: "author" }, t("Autor")), el("option", { value: "narrator" }, t("Sprecher")));
-    const add = el("form", { class: "follow-add" }, name, kind, el("button", { type: "submit", class: "btn primary" }, t("Hörbücher ansehen")));
+    const hint = el("p", { class: "err small", role: "alert", hidden: true });
+    const add = el("form", { class: "follow-add" }, name, kind, el("button", { type: "submit", class: "btn primary" }, t("Hörbücher ansehen")), hint);
     add.addEventListener("submit", (e) => {
       e.preventDefault();
       // the language of the page – a German household follows the German editions
-      if (name.value.trim().length > 1) openPerson(kind.value as PersonKind, name.value.trim(), LANG.startsWith("en") ? "en" : "de");
+      if (name.value.trim().length < 2) {
+        // not silent: the field says what is missing
+        name.setAttribute("aria-invalid", "true");
+        hint.textContent = t("Bitte den Namen eintragen (mindestens 2 Zeichen).");
+        hint.hidden = false;
+        name.focus();
+        return;
+      }
+      openPerson(kind.value as PersonKind, name.value.trim(), LANG.startsWith("en") ? "en" : "de");
     });
+    name.addEventListener("input", () => { name.removeAttribute("aria-invalid"); hint.hidden = true; });
     const cards = res.follows.map((f) => el("li", { class: "follow-card" },
       el("div", { class: "s-body" },
         el("b", { class: "s-title" }, f.name),

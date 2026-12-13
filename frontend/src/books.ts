@@ -1090,6 +1090,7 @@ function manualBook(j: AudiobookJob, c: Book | null = null): void {
   d.dataset.jobId = j.id;
   d.dataset.baseId = "";
   $("#manualSource").hidden = true;
+  $("#manualError").hidden = true;
   $("#manualTitle").textContent = c ? t("Angaben bearbeiten") : t("Selbst eintragen");
   if (c) fillManual(c);
   else {
@@ -1128,19 +1129,29 @@ async function fetchLinkIntoManual(): Promise<void> {
   } catch (e) { toast(errMsg(e), true); } finally { btn.disabled = false; btn.textContent = t("Daten holen"); }
 }
 
+/** Save the own data. The dialog stays open with everything typed when the server refuses; its error is shown in it. */
 async function saveManual(): Promise<void> {
-  const d = $("#manualDialog");
+  const d = $<HTMLDialogElement>("#manualDialog");
+  const note = $("#manualError");
+  const btn = $<HTMLButtonElement>("#manualForm button[value=save]");
   const data: Record<string, FormDataEntryValue> = Object.fromEntries(new FormData($<HTMLFormElement>("#manualForm")).entries());
   delete data.link;
   data.base_id = d.dataset.baseId || "";
   const body: Record<string, unknown> = { ...data };
   if (d.dataset.keepShown) body.keep_cover = $<HTMLInputElement>("#manualKeepCover").checked;
+  note.hidden = true;
+  btn.disabled = true;
   try {
     await api("POST", `/api/audiobooks/${d.dataset.jobId}/manual`, body);
+    d.close();
     follow(d.dataset.jobId, String(data.title || ""));
     toast(t("Wird mit deinen Angaben abgelegt"), "info");
     pollBooks(true);
-  } catch (e) { toast(errMsg(e), true); }
+  } catch (e) {
+    note.textContent = errMsg(e);
+    note.hidden = false;
+    toast(errMsg(e), true);
+  } finally { btn.disabled = false; }
 }
 
 async function reopenBook(j: AudiobookJob): Promise<void> {
@@ -1356,6 +1367,18 @@ async function settleBooks(paths: string[], undo: boolean): Promise<void> {
 }
 
 /** Several books back for a correction in one go: each is recognised again and waits under "Zu prüfen". */
+interface BatchFail { path: string; error: string }
+
+/** Name the books a batch could not take (gone from the disk, no single book): they stay ticked. Returns their paths. */
+function reportBatchFailed(failed: BatchFail[] | undefined): Set<string> {
+  const list = failed ?? [];
+  if (list.length) {
+    const named = list.slice(0, 3).map((f) => `${f.path.split("/").pop() || f.path}: ${f.error}`).join(" · ");
+    toast(named + (list.length > 3 ? " …" : ""), true);
+  }
+  return new Set(list.map((f) => f.path));
+}
+
 async function correctSelected(): Promise<void> {
   const paths = [...books.libPicked];
   if (!paths.length) return;
@@ -1365,24 +1388,20 @@ async function correctSelected(): Promise<void> {
   if (!(await confirmBox(question, t("Korrigieren")))) return;
   // one call: the server queues them all, the page may close right after
   let done = 0;
-  const failed: string[] = [];
-  const failedPaths: string[] = [];
+  let bad = new Set<string>();
   try {
     if (paths.length === 1) {
       await api("POST", "/api/library/correct", { path: paths[0] });
       done = 1;
     } else {
-      const res = await api<{ count: number; failed: { path: string; error: string }[] }>("POST", "/api/library/correct", { paths });
-      failedPaths.push(...res.failed.map((f) => f.path));
+      const res = await api<{ count: number; failed: BatchFail[] }>("POST", "/api/library/correct", { paths });
       done = res.count;
-      failed.push(...res.failed.map((f) => `${f.path.split("/").pop() || f.path}: ${f.error}`));
+      bad = reportBatchFailed(res.failed);
     }
     // what could not be queued stays ticked
-    const bad = new Set(failedPaths);
     for (const p of paths) if (!bad.has(p)) books.libPicked.delete(p);
-  } catch (e) { failed.push(errMsg(e)); }
-  toast(plural(done, t("1 Hörbuch wird neu erkannt"), t("{n} Hörbücher werden neu erkannt", { n: done })), failed.length ? true : "info");
-  if (failed.length) toast(failed[0], true);
+  } catch (e) { toast(errMsg(e), true); }
+  if (done) toast(plural(done, t("1 Hörbuch wird neu erkannt"), t("{n} Hörbücher werden neu erkannt", { n: done })), bad.size ? true : "info");
   updateLibBar();
   if (done) {
     books.filter = "review"; store.set("bookFilter", "review");
@@ -1558,11 +1577,14 @@ async function previewEnrich(items: { path: string; title: string }[]): Promise<
     const chosen = [...picks.entries()].filter(([, p]) => p.box.checked);
     const items = [...todo.map((path) => ({ path })), ...chosen.map(([path, p]) => ({ path, pick: p.id }))];
     try {
-      const res = await api<{ added: number; enrich: BatchStatus }>("POST", "/api/library/enrich/batch", { items });
-      toast(plural(items.length, t("1 Hörbuch wird im Hintergrund ergänzt"), t("{n} Hörbücher werden im Hintergrund ergänzt", { n: items.length })), "info");
-      for (const it of items) books.libPicked.delete(it.path);
+      const res = await api<{ added: number; failed: BatchFail[]; enrich: BatchStatus }>("POST", "/api/library/enrich/batch", { items });
+      const bad = reportBatchFailed(res.failed);
+      const taken = items.length - bad.size;
+      if (taken) toast(plural(taken, t("1 Hörbuch wird im Hintergrund ergänzt"), t("{n} Hörbücher werden im Hintergrund ergänzt", { n: taken })), "info");
+      for (const it of items) if (!bad.has(it.path)) books.libPicked.delete(it.path);
       if (books.check) books.check.enrich = res.enrich;
-      d.close();
+      if (bad.size) apply.disabled = false;       // the dialog stays: the ones not taken are named, nothing is lost
+      else d.close();
       updateLibBar();
       renderTiles();
       loadCheck();                      // the tile counts follow, book by book
@@ -1634,9 +1656,11 @@ async function previewChapters(items: { path: string; title: string }[]): Promis
 async function renameChapters(paths: string[]): Promise<void> {
   if (!paths.length) return;
   try {
-    const res = await api<{ added: number; chapters: NonNullable<LibraryCheck["chapters"]> }>("POST", "/api/library/chapters/batch", { paths });
-    toast(plural(paths.length, t("Kapitel von 1 Hörbuch werden im Hintergrund umbenannt"), t("Kapitel von {n} Hörbüchern werden im Hintergrund umbenannt", { n: paths.length })), "info");
-    for (const p of paths) books.libPicked.delete(p);
+    const res = await api<{ added: number; failed: BatchFail[]; chapters: NonNullable<LibraryCheck["chapters"]> }>("POST", "/api/library/chapters/batch", { paths });
+    const bad = reportBatchFailed(res.failed);
+    const taken = paths.length - bad.size;
+    if (taken) toast(plural(taken, t("Kapitel von 1 Hörbuch werden im Hintergrund umbenannt"), t("Kapitel von {n} Hörbüchern werden im Hintergrund umbenannt", { n: taken })), "info");
+    for (const p of paths) if (!bad.has(p)) books.libPicked.delete(p);
     if (books.check) books.check.chapters = res.chapters;
     updateLibBar();
     renderTiles();
@@ -1780,8 +1804,14 @@ function initBooks(): void {
   });
   $("#manualLinkBtn").addEventListener("click", fetchLinkIntoManual);
   $("#manualLink").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); fetchLinkIntoManual(); } });
-  const manualDialog = $<HTMLDialogElement>("#manualDialog");
-  manualDialog.addEventListener("close", () => { if (manualDialog.returnValue === "save") saveManual(); });
+  const manualForm = $<HTMLFormElement>("#manualForm");
+  manualForm.addEventListener("submit", (e) => {
+    if ((e.submitter as HTMLButtonElement | null)?.value !== "save") return;     // "Abbrechen" closes as usual
+    e.preventDefault();
+    void saveManual();
+  });
+  // Enter in a field must not close the dialog (the first button is "Abbrechen") and throw the input away
+  manualForm.addEventListener("keydown", (e) => { if (e.key === "Enter" && (e.target as HTMLElement).tagName === "INPUT") e.preventDefault(); });
   const f = $<HTMLFormElement>("#settingsForm");
   field(f, "ab_folder_template").addEventListener("input", updatePathPreview);
   field(f, "ab_file_template").addEventListener("input", updatePathPreview);

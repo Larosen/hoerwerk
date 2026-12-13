@@ -944,6 +944,27 @@ class Requests(ContractTest):
         self.assertEqual(eva.get(f'/api/requests/{item["id"]}')["status"], "declined")
         self.assertIn("total", self.admin.get("/api/stats?period=all"))
 
+    def test_a_request_refuses_nonsense(self):
+        base = {"title": "Unsinn", "authors": ["Anna Autorin"]}
+        for i, extra in enumerate(({"asin": "<b>X</b>"}, {"runtime_min": -5}, {"runtime_min": "lang"})):
+            status, body = self.admin.call("POST", "/api/requests", {"book": {**base, **extra}}, expect=None)
+            self.assertEqual(status, 400, (extra, body))
+            self.assertTrue(body["error"], body)
+        item = self.admin.call("POST", "/api/requests", {"book": {**base, "asin": "B0UNSINN01", "authors": "Bob"}})
+        self.assertEqual(item["book"]["authors"], ["Bob"])                  # a name, not its letters
+
+    def test_a_request_waiting_for_approval_is_fulfilled_when_its_book_is_filed(self):
+        eva = self.family()
+        book = {"asin": "B0SCHONDA1", "title": "Schon Da", "authors": ["Anna Autorin"], "language": "german", "runtime_min": 1}
+        item = eva.call("POST", "/api/requests", {"book": book})
+        self.assertEqual(item["status"], "pending")
+        deliver(self.server.inbox, "Anna Autorin - Schon Da",
+                {"01.mp3": {"artist": "Anna Autorin", "album_artist": "Anna Autorin", "album": "Schon Da", "title": "Eins",
+                            "track": "1", "genre": "Hörbuch"}})
+        done = self.admin.wait(lambda: (lambda r: r if r["status"] == "available" else None)(eva.get(f'/api/requests/{item["id"]}')),
+                               60, what="the request fulfilled without an approval")
+        self.assertEqual(done["status"], "available")
+
     def test_deleting_an_account_takes_its_recent_requests_along(self):
         pw = "Spam Dose Keller Lampe 9"
         uid = self.admin.call("POST", "/api/users", {"name": "Spammer", "password": pw, "role": "user"})["id"]
@@ -1240,6 +1261,48 @@ class Processing(ContractTest):
                                     expect=None)
         self.assertEqual(status, 400)
 
+    def test_a_discarded_duplicate_does_not_block_the_same_folder_dropped_again(self):
+        self.book("Anna Autorin - Wiederholt", "Wiederholt")
+        self.assertEqual(self.job("Anna Autorin - Wiederholt")["status"], "done")
+        self.book("Anna Autorin - Wiederholt (Rip)", "Wiederholt")
+        second = self.job("Anna Autorin - Wiederholt (Rip)")
+        self.assertEqual(second["status"], "review")
+        # what the search box and the own data say about odd input (the job waits under "Zu prüfen")
+        status, body = self.admin.call("POST", f'/api/audiobooks/{second["id"]}/search',
+                                       {"query": "https://example.invalid/kein-hoerbuch"}, expect=None)
+        self.assertIn(status, (400, 502))
+        self.assertNotIn("Rust-Backend", json.dumps(body, ensure_ascii=False), body)
+        for field, value in (("release_date", "31.12.2020"), ("series_position", "-3")):
+            status, body = self.admin.call("POST", f'/api/audiobooks/{second["id"]}/manual',
+                                           {"title": "Wiederholt", field: value}, expect=None)
+            self.assertEqual(status, 400, (field, body))
+            self.assertTrue(body["error"], body)
+        self.assertEqual(self.job("Anna Autorin - Wiederholt (Rip)", until=("review",))["status"], "review")
+        self.admin.call("POST", f'/api/audiobooks/{second["id"]}/duplicate', {"action": "discard"})
+        self.assertEqual(self.job("Anna Autorin - Wiederholt (Rip)", until=("cancelled",))["status"], "cancelled")
+        self.assertTrue(os.path.isdir(os.path.join(self.server.inbox, "_fertig", "Anna Autorin - Wiederholt (Rip)")))
+        # the same folder arrives again: a new job, not silence
+        self.book("Anna Autorin - Wiederholt (Rip)", "Wiederholt")
+
+        def again():
+            return next((j for j in self.admin.get("/api/audiobooks")["jobs"]
+                         if j["name"] == "Anna Autorin - Wiederholt (Rip)" and j["id"] != second["id"]), None)
+        self.assertNotEqual(self.admin.wait(again, 60, what="the folder dropped again")["status"], "cancelled")
+
+    def test_a_failed_download_is_deleted_from_the_inbox_for_good(self):
+        folder = os.path.join(self.server.dir, ".incoming", "Kaputt - Loeschen")
+        os.makedirs(folder)
+        with open(os.path.join(folder, "01.mp3"), "wb") as fh:
+            fh.write(b"ID3" + b"\x00" * 4000)
+        os.rename(folder, os.path.join(self.server.inbox, "Kaputt - Loeschen"))
+        job = self.job("Kaputt - Loeschen")
+        self.assertEqual(job["status"], "failed")
+        failed = os.path.join(self.server.inbox, "_failed", "Kaputt - Loeschen")
+        self.assertTrue(os.path.isdir(failed))
+        self.admin.call("POST", f'/api/audiobooks/{job["id"]}/delete-source')
+        self.assertFalse(os.path.exists(failed), "the files in _failed are gone, not only the entry")
+        self.assertNotIn(job["id"], [j["id"] for j in self.admin.get("/api/audiobooks")["jobs"]])
+
     def test_broken_download_fails_and_comes_back_on_retry(self):
         folder = os.path.join(self.server.dir, ".incoming", "Kaputt - Buch")
         os.makedirs(folder)
@@ -1438,6 +1501,35 @@ class Processing(ContractTest):
             if j["status"] == "review":
                 self.admin.call("POST", f'/api/audiobooks/{j["id"]}/cancel', expect=None)
         shutil.rmtree(empty, ignore_errors=True)
+
+    def test_one_vanished_book_does_not_stop_a_batch(self):
+        """The books that are there are taken, the missing one is named in `failed`; an author folder is no book;
+        a path out of the library is refused as a whole."""
+        tags = {"artist": "Ella Echo", "album_artist": "Ella Echo", "genre": "Hörbuch"}
+        rels = []
+        for name in ("Stapel Eins", "Stapel Zwei"):
+            deliver(self.server.inbox, f"Ella Echo - {name}",
+                    {"01.mp3": {**tags, "album": name, "title": "Eins", "track": "1"}})
+            job = self.job(f"Ella Echo - {name}")
+            self.assertEqual(job["status"], "done", job)
+            rels.append(os.path.relpath(os.path.dirname(job["dest"]), self.server.library))
+        here, gone = rels
+        shutil.rmtree(os.path.join(self.server.library, gone))
+        author = os.path.dirname(here)
+        for path, body in (("/api/library/chapters/batch", {"paths": [here, gone, author]}),
+                           ("/api/library/enrich/batch", {"items": [{"path": here}, {"path": gone}]}),
+                           ("/api/library/correct", {"paths": [here, gone]})):
+            out = self.admin.call("POST", path, body)
+            named = [f["path"] for f in out["failed"]]
+            self.assertIn(gone, named, (path, out))
+            self.assertNotIn(here, named, (path, out))
+            self.assertTrue(all(f["error"] for f in out["failed"]), out)
+            self.assertEqual(out.get("added", out.get("count")), 1, (path, out))
+        out = self.admin.call("POST", "/api/library/chapters/batch", {"paths": [here, author]})
+        self.assertEqual([f["path"] for f in out["failed"]], [author], out)       # a folder with books in it is no book
+        status, _ = self.admin.call("POST", "/api/library/chapters/batch", {"paths": [here, "../etc"]}, expect=None)
+        self.assertIn(status, (400, 403, 404))
+        self.admin.wait(lambda: not self.admin.get("/api/library/check")["chapters"]["running"], 60, what="batch done")
 
     def test_library_check_finds_what_could_be_better(self):
         """The library check looks at every book once (nothing is changed); the tidy-up tasks (chapters, details, match,

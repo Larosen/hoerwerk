@@ -51,6 +51,7 @@ async function hideSuggestion(b: Suggestion): Promise<void> {
   try {
     const res = await api<{ hidden: string[] }>("PUT", "/api/auth/prefs", { hidden: list });
     ME.hidden = res.hidden;
+    if (detail.current?.asin && detail.current.asin.toUpperCase() === b.asin.toUpperCase()) closeDetail();   // the column does not keep it
     if (discover.last) renderDiscover(discover.last);
     toast(t("Wird dir nicht mehr vorgeschlagen"));
   } catch (e) { toast(errMsg(e), true); }
@@ -259,8 +260,15 @@ async function refreshDiscover(): Promise<void> {
 
 async function showDiscover(): Promise<void> {
   await loadRequestKeys();
-  if (discover.section !== "follows") await loadGenres();
-  await loadDiscover();
+  const list = $("#discoverList");
+  // the genre list may be slow (shop away): the page shows placeholders meanwhile instead of nothing
+  const genres = discover.section !== "follows" ? loadGenres() : Promise.resolve();
+  if (!list.children.length && discover.section !== "follows") skeleton(list, 8, "card");
+  if (discover.section === "genre") await genres;          // this list is asked for by genre
+  const shown = loadDiscover();
+  await genres;
+  if (discover.section !== "genre" && discover.genres.length) { renderGenreChips(); if (discover.last && discover.genre) renderDiscover(discover.last); }
+  await shown;
 }
 
 /** A short "how it works" for family accounts – until it was read once (per browser). */

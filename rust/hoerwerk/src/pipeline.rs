@@ -1792,6 +1792,30 @@ impl Pipeline {
                 );
             }
         }
+        // nothing nonsensical is filed: a date as JJJJ-MM-TT (or JJJJ-MM, JJJJ), a volume as a number
+        if let Some(Value::String(date)) = d.get("release_date") {
+            let date = date.trim();
+            let ok = date.is_empty()
+                || rx::search(rx!(r"^(\d{4})(?:-(\d{2})(?:-(\d{2}))?)?$"), date).is_some_and(|c| {
+                    let part = |i: usize| c.get(i).and_then(|m| m.as_str().parse::<u32>().ok());
+                    part(2).is_none_or(|m| (1..=12).contains(&m)) && part(3).is_none_or(|d| (1..=31).contains(&d))
+                });
+            if !ok {
+                return Err(PipeError::Refused(t(
+                    "Das Erscheinungsdatum muss als JJJJ-MM-TT eingetragen werden, zum Beispiel 2020-12-31",
+                    &[],
+                )));
+            }
+        }
+        if let Some(Value::String(pos)) = d.get("series_position") {
+            let pos = pos.trim();
+            if !pos.is_empty() && !rx::is_match(rx!(r"^\d+(?:[.,]\d+)?(?:\s*-\s*\d+(?:[.,]\d+)?)?$"), pos) {
+                return Err(PipeError::Refused(t(
+                    "Band / Folge muss eine Zahl sein, zum Beispiel 3 oder 2.5",
+                    &[],
+                )));
+            }
+        }
         let (base, m4b, hints, name) = {
             let j = slot.lock();
             let base = if base_id.is_empty() {
@@ -2007,6 +2031,9 @@ impl Pipeline {
                     "Verworfen – schon in der Bibliothek: {path}",
                     &[("path", s(&dup, "path"))],
                 ));
+                if j.origin == "inbox" && !Path::new(&j.source).exists() {
+                    j.hints["source_moved"] = json!(true); // the name is free again for a new drop
+                }
                 (j.origin.clone(), j.source.clone())
             };
             if origin == "library" {
@@ -2184,13 +2211,26 @@ impl Pipeline {
     /// Delete the download itself (folder or file) from the inbox – and its entry. Returns the name.
     pub fn delete_from_inbox(&self, app: &Arc<App>, id: &str) -> Res<String> {
         let slot = self.need(id)?;
-        let path = {
+        let (path, failed_copy) = {
             let j = slot.lock();
             if ACTIVE.contains(&j.status.as_str()) {
                 return Err(PipeError::Refused(t("Läuft noch – erst abbrechen", &[])));
             }
-            self.inbox_entry(&j)?
+            // a failed download has moved to _failed: that is where its files are
+            let moved = j
+                .dest
+                .as_deref()
+                .map(|d| real(Path::new(d)))
+                .filter(|d| j.status == "failed" && d.starts_with(self.inbox.join("_failed")) && d.exists());
+            (self.inbox_entry(&j)?, moved)
         };
+        if let Some(moved) = failed_copy {
+            if moved.is_dir() {
+                std::fs::remove_dir_all(&moved)?;
+            } else {
+                std::fs::remove_file(&moved)?;
+            }
+        }
         let gone: Vec<JobRef> = self
             .all()
             .into_iter()
@@ -2263,7 +2303,8 @@ impl Pipeline {
         self.save(app);
     }
 
-    /// Inbox entries that already have a job (cancelled ones stay known until removed) – or are ignored.
+    /// Inbox entries that already have a job (cancelled ones stay known until removed, unless their folder was put
+    /// away: a discarded duplicate) – or are ignored.
     fn known(&self, app: &App, path: &Path) -> bool {
         if path.parent() == Some(self.inbox.as_path())
             && self.ignored(app).contains_key(&base_name(&path.display().to_string()))
@@ -2273,7 +2314,11 @@ impl Pipeline {
         let p = path.display().to_string();
         self.all().iter().any(|x| {
             let j = x.lock();
-            j.status != "done" && j.origin == "inbox" && (j.source == p || j.source.starts_with(&format!("{p}/")))
+            let moved = j.status == "cancelled" && j.hints["source_moved"] == true;
+            j.status != "done"
+                && !moved
+                && j.origin == "inbox"
+                && (j.source == p || j.source.starts_with(&format!("{p}/")))
         })
     }
 
@@ -3363,6 +3408,7 @@ impl Pipeline {
             std::fs::remove_file(&path).is_ok()
         };
         if gone {
+            slot.lock().hints["source_moved"] = json!(true);
             let name = base_name(&path.display().to_string());
             self.watch.lock().unwrap_or_else(|p| p.into_inner()).seen.remove(&path);
             slot.say(&t("Download gelöscht: {name}", &[("name", &name)]));
@@ -4203,6 +4249,7 @@ impl Pipeline {
         );
         drop(j);
         crate::mediaservers::request_scans(app);
+        app.requests.settle_pending(app);
         Ok(())
     }
 

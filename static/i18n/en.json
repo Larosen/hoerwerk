@@ -2232,5 +2232,12 @@
  "Veröffentlichung für Anfrage geholt": "Release fetched for a request",
  "Zuerst für das eigene Konto einen Zweitfaktor einrichten (Konto → Zweitfaktor) – sonst sperrt sich der Admin selbst aus": "First set up a second factor for your own account (Account → Second factor) – otherwise the admin locks themselves out",
  "Änderung durchgeführt": "Change made",
- "Keine Aufträge. Lege einen Ordner in den Eingang, dann erscheint er hier.": "No jobs. Put a folder in the inbox and it shows up here."
+ "Keine Aufträge. Lege einen Ordner in den Eingang, dann erscheint er hier.": "No jobs. Put a folder in the inbox and it shows up here.",
+ "Band / Folge muss eine Zahl sein, zum Beispiel 3 oder 2.5": "Volume / episode must be a number, for example 3 or 2.5",
+ "Bitte den Namen eintragen (mindestens 2 Zeichen).": "Please enter a name (at least 2 characters).",
+ "Das Erscheinungsdatum muss als JJJJ-MM-TT eingetragen werden, zum Beispiel 2020-12-31": "The release date must be entered as YYYY-MM-DD, for example 2020-12-31",
+ "Das ist kein einzelnes Hörbuch": "This is not a single audiobook",
+ "Die Anfrage gibt es nicht mehr – die Liste ist neu geladen": "This request is gone – the list has been reloaded",
+ "Die Kritikseiten sind gerade nicht erreichbar": "The review sites cannot be reached right now",
+ "Ungültige Laufzeit": "Invalid running time"
 }
