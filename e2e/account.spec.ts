@@ -222,7 +222,7 @@ test("Abgelaufene Anmeldung: zurück zur Anmeldung mit ?next= und einem Hinweis,
   await page.goto("/settings/general");
   await expect(page.locator("#settingsForm button[type=submit]")).toBeEnabled();
   await page.context().clearCookies();
-  await page.locator("#settingsForm button[type=submit]").click();
+  await page.locator("#settingsForm button[type=submit]").click({ noWaitAfter: true });
   await expect(page).toHaveURL(/\/login\?expired=1&next=%2Fsettings%2Fgeneral$/);
   await expect(page.locator("#loginError")).toContainText("abgelaufen");
   await page.locator("#loginForm [name=name]").fill(ADMIN.name);
