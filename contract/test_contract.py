@@ -318,6 +318,65 @@ class Security(ContractTest):
 
 
 class Accounts(ContractTest):
+    def test_empty_password_change_is_no_attempt(self):
+        """An empty field says so (400) and does not count as a wrong password: the address is not blocked."""
+        user = self.admin.call("POST", "/api/users", {"name": "Leer", "password": "Kaffee Garten Hund Blume 8"})
+        c = Client(self.server, "Leer", "Kaffee Garten Hund Blume 8")
+        for body in ({}, {"old": "", "new": ""}, {"old": "Kaffee Garten Hund Blume 8", "new": ""}, {"old": "", "new": "Kaffee Garten Hund Blume 9"}):
+            for _ in range(3):
+                status, data = c.call("POST", "/api/auth/password", body, expect=None)
+                self.assertEqual(status, 400)
+                self.assertIn("Passwort", data["error"])
+        Client(self.server, "Leer", "Kaffee Garten Hund Blume 8")           # 12 empty attempts: still not blocked
+        self.admin.call("DELETE", f'/api/users/{user["id"]}')
+
+    def test_password_change_keeps_the_length_of_the_session(self):
+        """A session without "stay signed in" stays a session cookie; one with it stays a long one."""
+        user = self.admin.call("POST", "/api/users", {"name": "Sitzung", "password": "Kaffee Garten Hund Blume 8"})
+        for remember in (False, True):
+            old = "Kaffee Garten Hund Blume 8" if not remember else "Kaffee Garten Hund Blume 9"
+            new = "Kaffee Garten Hund Blume 9" if not remember else "Kaffee Garten Hund Blume 8"
+            status, h, _ = self.server.request("POST", "/api/auth/login", {"name": "Sitzung", "password": old, "remember": remember},
+                                               headers=OWN)
+            self.assertEqual(status, 200)
+            self.assertEqual("max-age" in h["set-cookie"].lower(), remember)
+            status, h, _ = self.server.request("POST", "/api/auth/password", {"old": old, "new": new}, headers=OWN,
+                                               cookie=h["set-cookie"].split(";")[0])
+            self.assertEqual(status, 200)
+            self.assertEqual("max-age" in h["set-cookie"].lower(), remember, h["set-cookie"])
+        self.admin.call("DELETE", f'/api/users/{user["id"]}')
+
+    def test_quota_must_be_a_whole_number(self):
+        for bad in (1.7, "1.7", -5, 99999):
+            status, data = self.admin.call("POST", "/api/users", {"name": "Quote", "password": "Kaffee Garten Hund Blume 8", "quota": bad}, expect=None)
+            self.assertEqual(status, 400, bad)
+            self.assertIn("Monatslimit", data["error"])
+        self.assertNotIn("Quote", [u["name"] for u in self.admin.get("/api/users")["users"]])
+
+    def test_invite_numbers_name_their_field(self):
+        self.admin.call("PUT", "/api/settings", {"public_url": "https://hoerbuecher.example.de"})
+        for body, word in (({"quota": 2.5}, "Monatslimit"), ({"quota": -5}, "Monatslimit"), ({"quota": 99999}, "Monatslimit"),
+                           ({"days": 9999}, "Gültigkeit"), ({"days": 1.5}, "Gültigkeit"), ({"uses": 500}, "Personen")):
+            status, data = self.admin.call("POST", "/api/invites", body, expect=None)
+            self.assertEqual(status, 400, body)
+            self.assertIn(word, data["error"], body)
+
+    def test_empty_second_factor_code_is_asked_for(self):
+        user = self.admin.call("POST", "/api/users", {"name": "Zweit", "password": "Kaffee Garten Hund Blume 8"})
+        c = Client(self.server, "Zweit", "Kaffee Garten Hund Blume 8")
+        c.call("POST", "/api/auth/totp/setup")
+        status, data = c.call("POST", "/api/auth/totp/confirm", {"code": "  "}, expect=None)
+        self.assertEqual(status, 400)
+        self.assertNotIn("Uhrzeit", data["error"])
+        self.admin.call("DELETE", f'/api/users/{user["id"]}')
+
+    def test_admin_second_factor_rule_needs_an_own_factor_first(self):
+        status, data = self.admin.call("PUT", "/api/settings", {"admin_totp_required": True}, expect=None)
+        self.assertEqual(status, 400)
+        self.assertEqual(data["field"], "admin_totp_required")
+        self.assertIn("Zweitfaktor", data["error"])
+        self.assertFalse(self.admin.get("/api/settings")["admin_totp_required"])
+
     def test_me_and_logout(self):
         c = Client(self.server, **ADMIN)
         me = c.get("/api/auth/me")
@@ -2381,21 +2440,24 @@ class Lifecycle(unittest.TestCase):
 
     @unittest.skipUnless(os.path.exists(FIXTURE_DB), "fixture missing")
     def test_guessing_invite_links_is_braked(self):
-        """A wrong invite link counts like a wrong password: after 5 the address is blocked (429)."""
+        """Dead invite links count on their own brake (10): they stop the invite links, never the sign-in."""
         s = Server()
         try:
             s.start()
             codes = []
-            for i in range(7):
+            for i in range(12):
                 status, _, _ = s.request("GET", f"/api/invite/{'x' * 30}{i:02d}", headers=OWN)
                 codes.append(status)
-            self.assertEqual(codes[:5], [404] * 5)
-            self.assertEqual(codes[5:], [429, 429])
+            self.assertEqual(codes[:10], [404] * 10)
+            self.assertEqual(codes[10:], [429, 429])
             status, _, _ = s.request("POST", f"/api/invite/{'y' * 32}", {"name": "a", "password": "b"}, headers=OWN)
             self.assertEqual(status, 429)
+            # the household can still sign in from the same address
+            status, _, _ = s.request("POST", "/api/auth/login", ADMIN, headers=OWN)
+            self.assertEqual(status, 200)
             with open(os.path.join(s.config, "logs", "auth.log"), encoding="utf-8") as fh:
                 text = fh.read()
-            self.assertEqual(text.count("reason=bad_invite"), 5)
+            self.assertEqual(text.count("reason=bad_invite"), 10)
             self.assertIn("event=login_blocked ip=127.0.0.1 reason=ip_blocked", text)
         finally:
             s.cleanup()

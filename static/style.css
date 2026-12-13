@@ -976,6 +976,11 @@ legend .help-q { margin-left: 6px; vertical-align: 1px; }
 .grid2 label > input[type=number] { width: 100%; }
 .btn.danger { color: var(--err); }
 .btn.danger:hover { border-color: var(--err); }
+/* a filled red button (delete dialog): light text on the red, not the red text of .danger on the green of .primary */
+.btn.primary.danger, .btn.primary.danger:hover:not(:disabled) { background: var(--err); border-color: var(--err); color: var(--on-err, #fff); }
+.btn.primary.danger:hover:not(:disabled) { filter: brightness(.92); }
+label.check.wrap { white-space: normal; align-items: flex-start; }
+label.check.wrap > input { margin-top: 3px; flex: none; }
 .dup-compare { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 8px 0; }
 .dup-version { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 8px; min-width: 0; }
 .dup-version.best { border-color: color-mix(in srgb, var(--ok) 55%, transparent); }

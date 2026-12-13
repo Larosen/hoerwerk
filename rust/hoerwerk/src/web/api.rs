@@ -302,6 +302,16 @@ async fn settings_put(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Re
         Ok(c) => c,
         Err(r) => return field_error(&r.field, r.message),
     };
+    // the rule would lock out the admin who sets it, as long as this account has no second factor of its own
+    if clean.get("admin_totp_required") == Some(&json!(true)) && req.user.as_ref().is_none_or(|u| u["totp"] != true) {
+        return field_error(
+            "admin_totp_required",
+            t(
+                "Zuerst für das eigene Konto einen Zweitfaktor einrichten (Konto → Zweitfaktor) – sonst sperrt sich der Admin selbst aus",
+                &[],
+            ),
+        );
+    }
     if let Some(Value::String(raw)) = clean.get("public_url").cloned() {
         let url = crate::settings::public_url(&raw);
         if !raw.trim().is_empty() && url.is_empty() {
@@ -586,6 +596,9 @@ pub(super) fn new_ticket(app: &App, uid: i64, persistent: bool) -> String {
 
 /// Second step of a login: the code for the ticket from step one (5 tries, 5 minutes).
 async fn login_totp(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
+    if req.str("code").trim().is_empty() {
+        return error(400, t("Bitte den Code aus der App eingeben", &[]));
+    }
     if app.accounts.blocked(&req.ip) {
         authlog::event("login_blocked", &[("ip", &req.ip), ("reason", "ip_blocked")]);
         return error(
@@ -696,6 +709,9 @@ async fn totp_setup(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Repl
 }
 
 async fn totp_confirm(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
+    if req.str("code").trim().is_empty() {
+        return error(400, t("Bitte den Code aus der App eingeben", &[]));
+    }
     let uid = req.user_id();
     let (pending, proven) = {
         let st = app.totp.lock().unwrap_or_else(|p| p.into_inner());
@@ -819,6 +835,20 @@ async fn auth_me(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
 }
 
 async fn password(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
+    // an empty field is no attempt: it neither checks the old password nor counts as a failed sign-in
+    if req.str("old").is_empty() || req.str("new").is_empty() {
+        return error(400, t("Bitte das bisherige und das neue Passwort eintragen", &[]));
+    }
+    // the new session keeps the length of the one in use (12 hours, or 30 days with "Angemeldet bleiben")
+    let persistent = {
+        let sid = req
+            .user
+            .as_ref()
+            .and_then(|u| u["session"].as_str())
+            .unwrap_or("")
+            .to_string();
+        app.accounts.session_persistent(&app.db, req.user_id(), &sid)
+    };
     let proof = {
         let (a, name, old, ip) = (app.clone(), req.user_name(), req.str("old"), req.ip.clone());
         tokio::task::spawn_blocking(move || a.accounts.authenticate(&a.db, &name, &old, &ip))
@@ -857,11 +887,11 @@ async fn password(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply 
     authlog::event("password_changed", &[("user", &req.user_name()), ("ip", &req.ip)]);
     let Some(token) = app
         .accounts
-        .start_session(&app.db, req.user_id(), true, &req.ip, &req.agent)
+        .start_session(&app.db, req.user_id(), persistent, &req.ip, &req.agent)
     else {
         return session_failed();
     };
-    with_cookie(json!({"ok": true}), cookie(&req, &token, true))
+    with_cookie(json!({"ok": true}), cookie(&req, &token, persistent))
 }
 
 async fn sessions_end(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
@@ -1333,7 +1363,7 @@ async fn invites_delete(app: Arc<App>, _: Req, params: HashMap<String, String>) 
 }
 
 fn invite_blocked(app: &App, ip: &str) -> Option<Reply> {
-    if !app.accounts.blocked(ip) {
+    if !app.accounts.invite_blocked(ip) {
         return None;
     }
     authlog::event("login_blocked", &[("ip", ip), ("reason", "ip_blocked")]);
@@ -1343,9 +1373,10 @@ fn invite_blocked(app: &App, ip: &str) -> Option<Reply> {
     ))
 }
 
-/// A wrong link counts like a wrong password: IP brake and auth.log (so links can't be guessed).
+/// A wrong link counts on its own brake (so links can't be guessed) and in auth.log – not as a failed sign-in:
+/// a dead link in an old message must not lock the whole household out.
 async fn refuse_invite(app: &App, ip: &str, message: String, name: &str) -> Reply {
-    app.accounts.fail(ip, name);
+    app.accounts.invite_fail(ip);
     let short: String = name.chars().take(40).collect();
     authlog::event(
         "login_failed",

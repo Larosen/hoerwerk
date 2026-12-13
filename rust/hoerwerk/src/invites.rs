@@ -67,7 +67,7 @@ fn int(v: &Value, default: i64) -> Option<i64> {
     match v {
         Value::Null => Some(default),
         Value::String(s) if s.is_empty() => Some(default),
-        Value::Number(n) => n.as_f64().map(|f| f as i64),
+        Value::Number(n) => n.as_f64().filter(|f| f.fract() == 0.0).map(|f| f as i64),
         Value::String(s) => s.trim().parse().ok(),
         _ => None,
     }
@@ -84,18 +84,34 @@ pub fn create(db: &Db, by: &str, body: &Value) -> Result<Value, String> {
         .chars()
         .take(NOTE_MAX)
         .collect();
-    let days = int(body.get("days").unwrap_or(&json!(7)), 7).ok_or_else(bad)?;
-    let uses = int(body.get("uses").unwrap_or(&json!(1)), 1).ok_or_else(bad)?;
-    if !(0..=MAX_DAYS).contains(&days) || !(0..=MAX_USES).contains(&uses) {
-        return Err(bad());
+    let bad_days = || {
+        t(
+            "Gültigkeit: bitte eine ganze Zahl von 0 bis {max} Tagen angeben",
+            &[("max", &MAX_DAYS.to_string())],
+        )
+    };
+    let bad_uses = || {
+        t(
+            "Personen: bitte eine ganze Zahl von 0 bis {max} angeben",
+            &[("max", &MAX_USES.to_string())],
+        )
+    };
+    let days = int(body.get("days").unwrap_or(&json!(7)), 7).ok_or_else(bad_days)?;
+    let uses = int(body.get("uses").unwrap_or(&json!(1)), 1).ok_or_else(bad_uses)?;
+    if !(0..=MAX_DAYS).contains(&days) {
+        return Err(bad_days());
+    }
+    if !(0..=MAX_USES).contains(&uses) {
+        return Err(bad_uses());
     }
     let quota = match &body["quota"] {
         Value::Null => Value::Null,
         Value::String(s) if s.is_empty() => Value::Null,
         v => {
-            let q = int(v, 0).ok_or_else(bad)?;
+            let bad_quota = || t("Monatslimit: bitte eine ganze Zahl von 0 bis 1000 angeben", &[]);
+            let q = int(v, 0).ok_or_else(bad_quota)?;
             if !(0..=1000).contains(&q) {
-                return Err(bad());
+                return Err(bad_quota());
             }
             json!(q)
         }
