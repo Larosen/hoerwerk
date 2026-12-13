@@ -9,6 +9,7 @@ use serde_json::{Map, Value, json};
 
 use crate::db::Db;
 use crate::http;
+use crate::settings::Refused;
 use crate::text::{self, t};
 
 /// event -> (switched on by default, ntfy tags shown as emoji)
@@ -49,7 +50,7 @@ fn base(url: &str) -> String {
     if !url.is_empty() && !url.to_lowercase().starts_with("http://") && !url.to_lowercase().starts_with("https://") {
         format!("https://{url}")
     } else {
-        url.to_string()
+        http::lower_scheme(url)
     }
 }
 
@@ -66,7 +67,7 @@ fn post(url: &str, body: &Value, headers: &[(String, String)]) -> Result<(), Str
             Err(t("ntfy: Zugang abgelehnt – Token oder Passwort prüfen", &[]))
         }
         Ok(r) if r.status == 429 => Err(t("ntfy: zu viele Nachrichten (Limit des Servers)", &[])),
-        Ok(r) => Err(format!("ntfy: HTTP {}", r.status)),
+        Ok(r) => Err(format!("ntfy: {}", http::status_text(r.status))),
         Err(e) => Err(t("ntfy nicht erreichbar: {reason}", &[("reason", &e)])),
     }
 }
@@ -133,18 +134,33 @@ impl Notifier {
                "available": EVENTS.iter().map(|e| e.0).collect::<Vec<_>>()})
     }
 
-    pub fn update_config(&self, new: &Value) -> Result<Value, String> {
+    /// Check a change and work out what would be stored, without storing anything. Only the fields that are
+    /// sent change (what is missing stays as it is, so a second tab cannot undo what the first saved).
+    pub fn prepare(&self, new: &Value) -> Result<Value, Refused> {
         let old = self.load();
+        let sent = |k: &str| new.get(k).is_some();
         let s = |k: &str| match &new[k] {
             Value::Null => String::new(),
             Value::String(x) => x.clone(),
             other => other.to_string(),
         };
-        let mut url = base(&s("url"));
+        let refuse = |field: &str, message: String| Refused {
+            field: field.to_string(),
+            message,
+        };
+        let mut url = if sent("url") {
+            base(&s("url"))
+        } else {
+            str_of(&old, "url")
+        };
         if !url.is_empty() && !http::valid_url(&url) {
-            return Err(t("Ungültige ntfy-Adresse", &[]));
+            return Err(refuse("ntfy_url", t("Ungültige ntfy-Adresse", &[])));
         }
-        let mut topic = s("topic").trim().to_string();
+        let mut topic = if sent("topic") {
+            s("topic").trim().to_string()
+        } else {
+            str_of(&old, "topic")
+        };
         let (scheme_host, path) = split_path(&url);
         let trimmed = path.trim_matches('/');
         if !url.is_empty() && !trimmed.is_empty() && topic.is_empty() {
@@ -158,19 +174,32 @@ impl Notifier {
             url = base(&format!("{scheme_host}{prefix}"));
         }
         if !topic.is_empty() && !valid_topic(&topic) {
-            return Err(t("Topic: nur Buchstaben, Ziffern, - und _ (max. 64 Zeichen)", &[]));
+            return Err(refuse(
+                "ntfy_topic",
+                t("Topic: nur Buchstaben, Ziffern, - und _ (max. 64 Zeichen)", &[]),
+            ));
         }
-        let app_url = s("app_url").trim().to_string();
-        if !app_url.is_empty() && !http::valid_url(&app_url) {
-            return Err(t("Adresse der Oberfläche muss mit http:// oder https:// beginnen", &[]));
+        let app_url = if sent("app_url") {
+            s("app_url").trim().to_string()
+        } else {
+            str_of(&old, "app_url")
+        };
+        if !app_url.is_empty() && !http::valid_url(&http::lower_scheme(&app_url)) {
+            return Err(refuse(
+                "ntfy_app_url",
+                t("Adresse der Oberfläche muss mit http:// oder https:// beginnen", &[]),
+            ));
         }
+        let app_url = http::lower_scheme(&app_url);
+        let bad_priority = || refuse("ntfy_priority", t("Ungültige Daten", &[]));
         let prio = match &new["priority"] {
-            Value::Null => 3,
+            Value::Null if sent("priority") => 3,
+            Value::Null => priority(old.get("priority")),
             Value::Number(n) => n.as_f64().map(|f| f as i64).unwrap_or(3),
             Value::String(x) if x.trim().is_empty() => 3,
-            Value::String(x) => x.trim().parse::<i64>().map_err(|_| t("Ungültige Daten", &[]))?,
+            Value::String(x) => x.trim().parse::<i64>().map_err(|_| bad_priority())?,
             Value::Bool(b) => i64::from(*b),
-            _ => return Err(t("Ungültige Daten", &[])),
+            _ => return Err(bad_priority()),
         };
         let prio = if prio == 0 { 3 } else { prio };
         let same_server = http::origin(&str_of(&old, "url")) == http::origin(&url);
@@ -182,7 +211,12 @@ impl Notifier {
                 (k, json!(chosen))
             })
             .collect();
-        let mut data = json!({"url": url, "topic": topic, "user": s("user").trim(), "app_url": app_url,
+        let user = if sent("user") {
+            s("user").trim().to_string()
+        } else {
+            str_of(&old, "user")
+        };
+        let mut data = json!({"url": url, "topic": topic, "user": user, "app_url": app_url,
                               "priority": if (1..=5).contains(&prio) { prio } else { 3 }, "events": events});
         for key in SECRETS {
             // empty field = keep the stored one, but never for another server
@@ -195,8 +229,19 @@ impl Notifier {
                 String::new()
             });
         }
-        self.db.put("ntfy", &data).map_err(|e| e.to_string())?;
+        Ok(data)
+    }
+
+    /// Store what `prepare` worked out.
+    pub fn commit(&self, data: &Value) -> Result<Value, String> {
+        self.db.put("ntfy", data).map_err(|e| e.to_string())?;
         Ok(self.public_config())
+    }
+
+    #[cfg(test)]
+    pub fn update_config(&self, new: &Value) -> Result<Value, String> {
+        let data = self.prepare(new).map_err(|r| r.message)?;
+        self.commit(&data)
     }
 
     fn headers(c: &Map<String, Value>) -> Vec<(String, String)> {

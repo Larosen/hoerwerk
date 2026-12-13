@@ -22,7 +22,7 @@ import unittest
 import urllib.parse
 from typing import Optional
 
-from harness import ADMIN, OWN, ROOT, Client, FakeIdP, FakeMediaServers, FakeUsenet, Server, deliver, quote, tone
+from harness import ADMIN, OWN, ROOT, Client, FakeAnswer, FakeIdP, FakeMediaServers, FakeUsenet, Server, deliver, quote, tone
 
 ROUTES = json.load(open(os.path.join(os.path.dirname(__file__), "routes.json"), encoding="utf-8"))["routes"]
 FIXTURE_DB = os.path.join(os.path.dirname(__file__), "fixtures", "hoerwerk-7.13.db")
@@ -559,6 +559,190 @@ class Settings(ContractTest):
         src = self.admin.get("/api/sources")
         self.assertTrue(src["indexers"][0]["apikey_set"])
         self.assertNotIn("geheim-123", json.dumps(src))
+
+
+class SettingsSaves(ContractTest):
+    """What a save of the settings pages does and refuses: the numbers of the form, the words of the refusals, a
+    refused save stores nothing, the connection tests only believe what the service really answers."""
+
+    NUMBERS = {  # key: (label in the form, values that are refused, a value that is fine)
+        "ab_settle": ("Wartezeit, bis ein Ordner als fertig kopiert gilt", [-50, "-1"], 30),
+        "ab_threshold": ("Mindest-Trefferquote", [80, 0.2, "x"], 0.9),
+        "bin_days": ("Tage, bis Einträge im Papierkorb gelöscht werden", [-7, 4000], 14),
+        "library_rescan_hours": ("Stunden zwischen zwei Durchläufen", [0, 169], 12),
+        "library_autofix_min": ("Trefferquote in Prozent", [-1, 101], 90),
+        "discover_min_rating": ("Mindestbewertung", [-0.5, 6], 4.0),
+        "discover_min_count": ("Mindestanzahl Bewertungen", [-1], 10),
+        "request_quota": ("Monatslimit", [-3, 1001], 8),
+        "wanted_interval_hours": ("Anfragen ohne Fund erneut suchen (Stunden)", [0, 500], 24),
+    }
+
+    def put(self, body, expect=400):
+        return self.admin.call("PUT", "/api/settings", body, expect=expect)
+
+    def test_absurd_numbers_are_refused_by_the_label_and_the_same_in_the_import(self):
+        before = self.admin.get("/api/settings")
+        for key, (label, bad, good) in self.NUMBERS.items():
+            for value in bad:
+                status, body = self.put({key: value}, expect=None)
+                self.assertEqual(status, 400, (key, value))
+                self.assertEqual(body["field"], key)
+                self.assertIn(label, body["error"], (key, value))
+                self.assertNotIn(key, body["error"])                       # the label, never the internal key
+                status, imported = self.admin.call("POST", "/api/settings/import",
+                                                   {"hoerwerk_export": 1, "settings": {key: value}}, expect=None)
+                self.assertEqual(status, 400, (key, value))
+                self.assertEqual(imported["error"], body["error"], "the import says the same as the form")
+            self.assertEqual(self.put({key: good}, expect=200)[key], good)
+        self.assertEqual(self.put({"ab_threshold": 80}, expect=400)["error"],
+                         "Mindest-Trefferquote: bitte einen Wert von 0,5 bis 1 angeben")
+        self.assertEqual(self.put({"ab_settle": -1}, expect=400)["error"],
+                         "Wartezeit, bis ein Ordner als fertig kopiert gilt: bitte mindestens 0 angeben")
+        self.put({k: before[k] for k in self.NUMBERS}, expect=200)
+
+    def test_import_with_a_wrong_value_names_the_field_in_words(self):
+        status, body = self.admin.call("POST", "/api/settings/import",
+                                       {"hoerwerk_export": 1, "settings": {"audio_quality": "nonsense"}}, expect=None)
+        self.assertEqual(status, 400)
+        self.assertEqual(body["error"], "Qualität: ungültiger Wert")
+
+    def test_a_refused_import_stores_nothing(self):
+        before = self.admin.get("/api/settings")
+        status, _ = self.admin.call("POST", "/api/settings/import", {
+            "hoerwerk_export": 1, "settings": {"bitrate": "64k", "bin_days": -7},
+            "sources": {"indexers": [{"name": "Ohne Adresse", "url": "", "apikey": "k"}]}}, expect=None)
+        self.assertEqual(status, 400)
+        self.assertEqual(self.admin.get("/api/settings"), before)
+        self.assertEqual(self.admin.get("/api/sources")["indexers"], [])
+
+    def test_a_refused_save_stores_nothing_not_even_the_notifications(self):
+        before = (self.admin.get("/api/settings"), self.admin.get("/api/notify"))
+        status, body = self.admin.call("PUT", "/api/settings", {
+            "bitrate": "64k", "ab_settle": "", "ntfy": {"url": "http://127.0.0.1:9", "topic": "halb-gespeichert"}}, expect=None)
+        self.assertEqual(status, 400)
+        self.assertEqual(body["field"], "ab_settle")
+        self.assertEqual((self.admin.get("/api/settings"), self.admin.get("/api/notify")), before)
+        # the other way round: a faulty ntfy part keeps the settings of the same save out too
+        status, body = self.admin.call("PUT", "/api/settings", {
+            "bitrate": "64k", "ntfy": {"url": "http://127.0.0.1:9", "topic": "mein topic!"}}, expect=None)
+        self.assertEqual((status, body["field"]), (400, "ntfy_topic"))
+        self.assertEqual((self.admin.get("/api/settings"), self.admin.get("/api/notify")), before)
+        # and a good one stores both
+        self.admin.call("PUT", "/api/settings", {"bitrate": "64k", "ntfy": {"url": "http://127.0.0.1:9", "topic": "gut"}})
+        self.assertEqual(self.admin.get("/api/settings")["bitrate"], "64k")
+        self.assertEqual(self.admin.get("/api/notify")["topic"], "gut")
+        self.admin.call("PUT", "/api/settings", {"bitrate": "auto", "ntfy": {"url": "", "topic": ""}})
+
+    def test_the_path_preview_of_an_empty_template_is_what_saving_does(self):
+        try:
+            self.admin.call("PUT", "/api/settings", {"ab_folder_template": "{author} - {title}", "ab_file_template": "{title}"})
+            typed_empty = self.admin.get("/api/audiobooks/paths?folder=&file=")["examples"]
+            saved_template = self.admin.get("/api/audiobooks/paths")["examples"]
+            self.assertNotEqual(typed_empty, saved_template)
+            self.admin.call("PUT", "/api/settings", {"ab_folder_template": "", "ab_file_template": ""})
+            self.assertEqual(self.admin.get("/api/audiobooks/paths")["examples"], typed_empty)
+        finally:
+            self.admin.call("PUT", "/api/settings", {"ab_folder_template": "{author}/[{series}/][{series_position:2} - ]{title}", "ab_file_template": "{title}"})
+
+    def test_only_the_sent_fields_change(self):
+        """Two browser tabs: a save sends what was changed, the rest stays as the other tab saved it."""
+        self.admin.call("PUT", "/api/settings", {"ab_settle": 300, "bitrate": "auto"})
+        self.admin.call("PUT", "/api/settings", {"bitrate": "96k"})
+        s = self.admin.get("/api/settings")
+        self.assertEqual((s["ab_settle"], s["bitrate"]), (300, "96k"))
+        self.admin.call("PUT", "/api/notify", {"url": "http://127.0.0.1:9", "topic": "tab-a", "token": "geheim-token"})
+        self.admin.call("PUT", "/api/notify", {"events": {"filed": False}})
+        n = self.admin.get("/api/notify")
+        self.assertEqual((n["topic"], n["token_set"], n["events"]["filed"]), ("tab-a", True, False))
+        self.admin.call("PUT", "/api/notify", {"url": "", "topic": "", "events": {"filed": True}})
+        self.admin.call("PUT", "/api/settings", {"ab_settle": 120, "bitrate": "auto"})
+
+    def test_sources_refused_stores_nothing_and_an_indexer_row_needs_an_address(self):
+        fake = FakeMediaServers()
+        try:
+            status, body = self.admin.call("PUT", "/api/sources", {
+                "abs": {"url": fake.url, "token": "abs-token"}, "plex": {"url": "http://exa mple:32400", "token": "p"}}, expect=None)
+            self.assertEqual((status, body["field"]), (400, "plex_url"))
+            self.assertEqual(self.admin.get("/api/sources")["abs"]["url"], "")
+            status, body = self.admin.call("PUT", "/api/sources", {"indexers": [
+                {"name": "Gut", "url": "https://gut.example", "apikey": "k1"},
+                {"name": "Mein Indexer", "url": "", "apikey": "geheim-123"}]}, expect=None)
+            self.assertEqual(status, 400)
+            self.assertEqual(body["field"], "indexers.1.url")
+            self.assertIn("Mein Indexer", body["error"])
+            self.assertEqual(self.admin.get("/api/sources")["indexers"], [])
+            # the empty row of a new form is nothing, not a mistake
+            done = self.admin.call("PUT", "/api/sources", {"indexers": [{"name": "", "url": "", "apikey": "", "categories": "3030"}]})
+            self.assertEqual(done["indexers"], [])
+        finally:
+            self.admin.call("PUT", "/api/sources", {"indexers": [], "sab": {}, "abs": {"url": ""}, "plex": {"url": ""}})
+            fake.close()
+
+    def test_a_capital_scheme_is_accepted_everywhere_and_stored_in_lower_case(self):
+        fake = FakeMediaServers()
+        port = fake.url.rsplit(":", 1)[1]
+        try:
+            saved = self.admin.call("PUT", "/api/sources", {
+                "abs": {"url": f"Http://127.0.0.1:{port}", "token": "t"},
+                "plex": {"url": f"HTTP://127.0.0.1:{port}", "token": "t"},
+                "sab": {"url": f"Http://127.0.0.1:{port}", "apikey": "k"},
+                "indexers": [{"name": "I", "url": f"Https://127.0.0.1:{port}/api", "apikey": "k"}]})
+            self.assertEqual(saved["abs"]["url"], f"http://127.0.0.1:{port}")
+            self.assertEqual(saved["plex"]["url"], f"http://127.0.0.1:{port}")
+            self.assertEqual(saved["sab"]["url"], f"http://127.0.0.1:{port}")
+            self.assertEqual(saved["indexers"][0]["url"], f"https://127.0.0.1:{port}/api")
+            self.assertTrue(self.admin.call("POST", "/api/sources/test", {"kind": "plex"})["ok"])
+            n = self.admin.call("PUT", "/api/notify", {"url": "Https://ntfy.example.org", "topic": "qa", "app_url": "Http://hoerwerk.example"})
+            self.assertEqual((n["url"], n["app_url"]), ("https://ntfy.example.org", "http://hoerwerk.example"))
+            self.assertEqual(self.admin.call("PUT", "/api/settings", {"public_url": "Https://HB.example.de/"})["public_url"],
+                             "https://hb.example.de")
+        finally:
+            self.admin.call("PUT", "/api/sources", {"indexers": [], "sab": {}, "abs": {"url": ""}, "plex": {"url": ""}})
+            self.admin.call("PUT", "/api/notify", {"url": "", "topic": "", "app_url": ""})
+            self.admin.call("PUT", "/api/settings", {"public_url": ""})
+            fake.close()
+
+    def test_a_test_only_succeeds_when_the_service_answers_like_that_service(self):
+        html = FakeAnswer()
+        try:
+            self.admin.call("PUT", "/api/sources", {
+                "indexers": [{"name": "HTML", "url": html.url + "/api", "apikey": "k"}],
+                "sab": {"url": html.url, "apikey": "k"}, "abs": {"url": html.url, "token": "t"},
+                "plex": {"url": html.url, "token": "t"}})
+            idx = self.admin.get("/api/sources")["indexers"][0]["id"]
+            for kind, who in (("indexer", "HTML"), ("sab", "SABnzbd"), ("abs", "Audiobookshelf"), ("plex", "Plex")):
+                r = self.admin.call("POST", "/api/sources/test", {"kind": kind, "id": idx})
+                self.assertFalse(r["ok"], (kind, r))
+                self.assertIn("antwortet nicht wie", r["message"], kind)
+                self.assertTrue(r["message"].startswith(who + ": ") and not r["message"].startswith(f"{who}: {who}: "), r["message"])
+            # plain JSON that is not what the service sends is no success either
+            html.ctype, html.body = "application/json", b"{}"
+            for kind in ("sab", "abs", "plex"):
+                self.assertFalse(self.admin.call("POST", "/api/sources/test", {"kind": kind})["ok"], kind)
+        finally:
+            self.admin.call("PUT", "/api/sources", {"indexers": [], "sab": {}, "abs": {"url": ""}, "plex": {"url": ""}})
+            html.close()
+
+    def test_test_results_say_in_words_what_went_wrong(self):
+        refused, broken = FakeAnswer(401, "text/plain", b""), FakeAnswer(500, "text/plain", b"")
+        try:
+            self.admin.call("PUT", "/api/sources", {
+                "indexers": [{"name": "Indexer", "url": refused.url + "/api", "apikey": "k"}],
+                "sab": {"url": refused.url, "apikey": "k"}, "abs": {"url": broken.url, "token": "t"},
+                "plex": {"url": broken.url, "token": "t"}})
+            idx = self.admin.get("/api/sources")["indexers"][0]["id"]
+            said = {k: self.admin.call("POST", "/api/sources/test", {"kind": k, "id": idx})["message"]
+                    for k in ("indexer", "sab", "abs", "plex")}
+            self.assertEqual(said["sab"], "SABnzbd: Zugangsdaten falsch")
+            self.assertEqual(said["indexer"], "Indexer: Zugangsdaten falsch")
+            self.assertEqual(said["abs"], "Audiobookshelf: Serverfehler (500)")
+            self.assertEqual(said["plex"], "Plex: Serverfehler (500)")
+            for text in said.values():
+                self.assertNotIn("HTTP", text)
+        finally:
+            self.admin.call("PUT", "/api/sources", {"indexers": [], "sab": {}, "abs": {"url": ""}, "plex": {"url": ""}})
+            refused.close()
+            broken.close()
 
 
 class System(ContractTest):

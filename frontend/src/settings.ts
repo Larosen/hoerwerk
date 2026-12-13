@@ -192,7 +192,7 @@ async function runHealth(): Promise<void> {
     ...(svc.plex ? [["Plex", api<TestResult>("POST", "/api/sources/test", { kind: "plex" })] as [string, Promise<TestResult>]] : []),
   ];
   for (const [name, p] of tests) {
-    p.then((r) => ({ id: "svc-" + name, group: "services", status: r.ok ? "ok" : "error", title: `${name}: ${r.message}` }) as HealthCheck)
+    p.then((r) => ({ id: "svc-" + name, group: "services", status: r.ok ? "ok" : "error", title: r.message }) as HealthCheck)   // the answer says who it is about
       .catch((e) => ({ id: "svc-" + name, group: "services", status: "error", title: `${name}: ${errMsg(e)}` }) as HealthCheck)
       .then((c) => { checks.push(c); renderHealth(checks); });
   }

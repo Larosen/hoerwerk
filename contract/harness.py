@@ -352,6 +352,39 @@ class FakeMediaServers:
         self.server.shutdown()
 
 
+class FakeAnswer:
+    """A local server that answers every request the same way: a status, a content type and a body (an HTML page, an error)."""
+
+    def __init__(self, status: int = 200, ctype: str = "text/html", body: bytes = b"<html><body>Router-Anmeldung</body></html>") -> None:
+        import http.server
+        import threading
+        self.calls = []
+        fake = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def answer(self):
+                fake.calls.append(self.path)
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                self.send_response(fake.status)
+                self.send_header("Content-Type", fake.ctype)
+                self.send_header("Content-Length", str(len(fake.body)))
+                self.end_headers()
+                self.wfile.write(fake.body)
+
+            do_GET = do_POST = do_PUT = do_DELETE = answer
+
+        self.status, self.ctype, self.body = status, ctype, body
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self) -> None:
+        self.server.shutdown()
+
+
 def quote(path: str) -> str:
     return urllib.parse.quote(path, safe="")
 

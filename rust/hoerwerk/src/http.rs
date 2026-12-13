@@ -236,12 +236,37 @@ pub fn origin(url: &str) -> String {
     format!("{}://{}:{}", scheme.to_lowercase(), host.to_lowercase(), port)
 }
 
+/// What an unexpected HTTP status means, in words – for messages a person reads (connection tests, errors of
+/// a service): no bare "HTTP 500".
+pub fn status_text(status: u16) -> String {
+    match status {
+        401 | 403 => crate::text::t("Zugangsdaten falsch", &[]),
+        404 => crate::text::t("Adresse nicht gefunden (404)", &[]),
+        500..=599 => crate::text::t("Serverfehler ({status})", &[("status", &status.to_string())]),
+        _ => crate::text::t(
+            "Unerwartete Antwort (HTTP {status})",
+            &[("status", &status.to_string())],
+        ),
+    }
+}
+
+/// "Https://host" (a phone keyboard capitalises the first letter) -> "https://host": the scheme is lower case,
+/// the rest stays as typed.
+pub fn lower_scheme(url: &str) -> String {
+    match url.split_once("://") {
+        Some((scheme, rest)) if matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https") => {
+            format!("{}://{rest}", scheme.to_ascii_lowercase())
+        }
+        _ => url.to_string(),
+    }
+}
+
 /// http(s) with a host name and – if given – a numeric port; no user:password@, no whitespace (notify._valid_url).
 pub fn valid_url(url: &str) -> bool {
     let Some((scheme, rest)) = url.split_once("://") else {
         return false;
     };
-    if !matches!(scheme, "http" | "https") || url.chars().any(char::is_whitespace) {
+    if !matches!(scheme.to_ascii_lowercase().as_str(), "http" | "https") || url.chars().any(char::is_whitespace) {
         return false;
     }
     let netloc = rest.split(['/', '?', '#']).next().unwrap_or("");

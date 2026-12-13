@@ -26,6 +26,35 @@ const NOTIFY_EVENTS: Record<string, string> = {
 
 let notifyLoaded = false;       // saved only after the form showed the stored values (else empty fields would overwrite them)
 
+/** The form's own control names of the notifications, and what the server calls them. */
+const NOTIFY_FIELDS: [string, string][] = [["ntfy_url", "url"], ["ntfy_topic", "topic"], ["ntfy_user", "user"],
+  ["ntfy_token", "token"], ["ntfy_password", "password"], ["ntfy_priority", "priority"], ["ntfy_app_url", "app_url"]];
+/** What the notification part showed when it was filled: only the differences are sent (and secrets only when typed). */
+let notifyBaseline: Record<string, string | boolean> = {};
+
+function readNotifyForm(): Record<string, string | boolean> {
+  const f = $<HTMLFormElement>("#settingsForm");
+  const now: Record<string, string | boolean> = {};
+  for (const [name] of NOTIFY_FIELDS) now[name] = field(f, name).value;
+  for (const box of document.querySelectorAll<HTMLInputElement>("#notifyEvents input[data-event]")) now["event:" + box.dataset.event] = box.checked;
+  return now;
+}
+
+/** What changed in the notifications since they were shown – null when nothing did. */
+function notifyChanges(): Record<string, unknown> | null {
+  if (!notifyLoaded) return null;
+  const now = readNotifyForm();
+  const out: Record<string, unknown> = {};
+  const events: Record<string, boolean> = {};
+  for (const [name, v] of Object.entries(now)) {
+    if (v === notifyBaseline[name]) continue;
+    if (name.startsWith("event:")) events[name.slice(6)] = v as boolean;
+    else out[NOTIFY_FIELDS.find(([n]) => n === name)?.[1] || name] = name === "ntfy_priority" ? Number(v) : v;
+  }
+  if (Object.keys(events).length) out.events = events;
+  return Object.keys(out).length ? out : null;
+}
+
 function renderNotify(c: NotifyConfig): void {
   notifyLoaded = true;
   const f = $<HTMLFormElement>("#settingsForm");
@@ -44,25 +73,33 @@ function renderNotify(c: NotifyConfig): void {
     NOTIFY_EVENTS[name] || name)));
   $("#notifyState").textContent = c.last_error ? "✗ " + recorded(c.last_error)
     : c.configured ? t("Eingerichtet") : t("Nicht eingerichtet");
+  notifyBaseline = readNotifyForm();
 }
 
-async function loadNotify(): Promise<void> {
-  try { renderNotify(await api<NotifyConfig>("GET", "/api/notify")); } catch (e) { $("#notifyState").textContent = errMsg(e); }
+let notifyRun = 0;
+let notifyLatest: Promise<boolean> = Promise.resolve(true);
+
+/** false = the stored settings could not be read: the form stays locked (typed fields would not be sent, empty ones overwrite).
+ *  Only the newest answer is shown – a late older one must not overwrite what was typed since. */
+function loadNotify(): Promise<boolean> {
+  const mine = ++notifyRun;
+  notifyLatest = (async () => {
+    let cfg: NotifyConfig;
+    try { cfg = await api<NotifyConfig>("GET", "/api/notify"); } catch (e) {
+      if (mine !== notifyRun) return notifyLatest;
+      $("#notifyState").textContent = errMsg(e);
+      return false;
+    }
+    if (mine !== notifyRun) return notifyLatest;
+    renderNotify(cfg);
+    return true;
+  })();
+  return notifyLatest;
 }
 
 async function saveNotify(): Promise<void> {
-  if (!notifyLoaded) return;
-  const f = $<HTMLFormElement>("#settingsForm");
-  const events: Record<string, boolean> = {};
-  for (const box of document.querySelectorAll<HTMLInputElement>("#notifyEvents input[data-event]")) {
-    events[box.dataset.event || ""] = box.checked;
-  }
-  await api<NotifyConfig>("PUT", "/api/notify", {
-    url: field(f, "ntfy_url").value, topic: field(f, "ntfy_topic").value, user: field(f, "ntfy_user").value,
-    token: field(f, "ntfy_token").value, password: field(f, "ntfy_password").value,
-    priority: Number(field<HTMLSelectElement>(f, "ntfy_priority").value), app_url: field(f, "ntfy_app_url").value,
-    events,
-  });
+  const changes = notifyChanges();
+  if (changes) await api<NotifyConfig>("PUT", "/api/notify", changes);
 }
 
 function initNotify(): void {
@@ -72,7 +109,7 @@ function initNotify(): void {
       const r = await api<{ ok: boolean; message: string }>("POST", "/api/notify/test");
       toast((r.ok ? "✓ " : "✗ ") + r.message, !r.ok);
       await loadNotify();
-    } catch (e) { toast(errMsg(e), true); }
+    } catch (e) { toast(errMsg(e), true); problemInSettings(e); }
   });
 }
 

@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value, json};
 
 use crate::db::Db;
+use crate::text::t;
 
 const CONTRACT: &str = include_str!("../../../contract/settings.json");
 pub const OLD_DEFAULT_FOLDER: &str = "{author}/[{series}/][{series_position} - ]{title}"; // v3.0
@@ -108,11 +109,13 @@ impl Settings {
     }
 
     /// Clean a change from the browser like the Python version: unknown keys dropped, types as the default's,
-    /// allowed values checked. Err(key) for a value that does not fit.
-    pub fn clean(&self, data: &Map<String, Value>) -> Result<Map<String, Value>, String> {
+    /// allowed values and ranges checked. Err: the field and a refusal in words (named by its label in the form).
+    /// The settings PUT and the import both go through here, so both refuse the same things.
+    pub fn clean(&self, data: &Map<String, Value>) -> Result<Map<String, Value>, Refused> {
         let mut out = Map::new();
         for (k, v) in data {
             let Some(default) = self.defaults.get(k) else { continue };
+            let bad = || Refused::invalid(k);
             let value = match default {
                 Value::String(_) => match v {
                     Value::String(s) => json!(s),
@@ -123,21 +126,26 @@ impl Settings {
                     Value::Bool(b) => json!(b),
                     Value::Number(n) => json!(n.as_f64() != Some(0.0)),
                     Value::String(s) => json!(!s.is_empty()),
-                    _ => return Err(k.clone()),
+                    _ => return Err(bad()),
                 },
                 Value::Number(n) if n.is_i64() || n.is_u64() => match v {
-                    Value::Number(x) => json!(x.as_f64().map(|f| f.trunc() as i64).ok_or(k.clone())?),
-                    Value::String(s) => json!(s.trim().parse::<i64>().map_err(|_| k.clone())?),
+                    Value::Number(x) => json!(x.as_f64().map(|f| f.trunc() as i64).ok_or_else(bad)?),
+                    Value::String(s) => json!(s.trim().parse::<i64>().map_err(|_| bad())?),
                     Value::Bool(b) => json!(i64::from(*b)),
-                    _ => return Err(k.clone()),
+                    _ => return Err(bad()),
                 },
                 Value::Number(_) => match v {
-                    Value::Number(x) => json!(x.as_f64().ok_or(k.clone())?),
-                    Value::String(s) => json!(s.trim().parse::<f64>().map_err(|_| k.clone())?),
-                    _ => return Err(k.clone()),
+                    Value::Number(x) => json!(x.as_f64().ok_or_else(bad)?),
+                    Value::String(s) => json!(s.trim().parse::<f64>().map_err(|_| bad())?),
+                    _ => return Err(bad()),
                 },
                 _ => v.clone(),
             };
+            if let (Some((min, max)), Some(n)) = (range(k), value.as_f64())
+                && !(min..=max).contains(&n)
+            {
+                return Err(Refused::out_of_range(k, min, max));
+            }
             out.insert(k.clone(), value);
         }
         if let Some(Value::String(s)) = out.get_mut("discover_trusted_authors") {
@@ -147,10 +155,123 @@ impl Settings {
             if let Some(v) = out.get(k)
                 && !allowed.iter().any(|a| Some(a.as_str()) == v.as_str())
             {
-                return Err(k.clone());
+                return Err(Refused::invalid(k));
             }
         }
         Ok(out)
+    }
+}
+
+/// A change the server refuses: which field (the name of the form control) and why, in words.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Refused {
+    pub field: String,
+    pub message: String,
+}
+
+impl Refused {
+    fn invalid(key: &str) -> Self {
+        Refused {
+            field: key.to_string(),
+            message: t("{label}: ungültiger Wert", &[("label", &label(key))]),
+        }
+    }
+
+    fn out_of_range(key: &str, min: f64, max: f64) -> Self {
+        let message = if max.is_infinite() {
+            t(
+                "{label}: bitte mindestens {min} angeben",
+                &[("label", &label(key)), ("min", &number(min))],
+            )
+        } else {
+            t(
+                "{label}: bitte einen Wert von {min} bis {max} angeben",
+                &[("label", &label(key)), ("min", &number(min)), ("max", &number(max))],
+            )
+        };
+        Refused {
+            field: key.to_string(),
+            message,
+        }
+    }
+}
+
+/// 0.5 -> "0,5" (German) / "0.5" (English); whole numbers without decimals.
+fn number(n: f64) -> String {
+    let text = if n.fract() == 0.0 {
+        format!("{}", n as i64)
+    } else {
+        format!("{n}")
+    };
+    if crate::text::language() == "en" {
+        text
+    } else {
+        text.replace('.', ",")
+    }
+}
+
+/// The allowed numbers of a setting – what the form says (min/max of the field, the help text beside it).
+fn range(key: &str) -> Option<(f64, f64)> {
+    Some(match key {
+        "ab_threshold" => (0.5, 1.0),
+        "library_autofix_min" => (0.0, 100.0),
+        "bin_days" => (0.0, 3650.0),
+        "library_rescan_hours" | "wanted_interval_hours" => (1.0, 168.0),
+        "ab_settle" | "ab_scan_interval" | "discover_min_count" => (0.0, f64::INFINITY),
+        "discover_min_rating" => (0.0, 5.0),
+        "request_quota" => (0.0, 1000.0),
+        _ => return None,
+    })
+}
+
+/// What the form calls a setting (the text of its label) – never the internal key.
+pub fn label(key: &str) -> String {
+    match key {
+        "language" => t("Sprache", &[]),
+        "public_url" => t("Öffentliche Adresse", &[]),
+        "bitrate" => t("AAC-Bitrate", &[]),
+        "force_mono" => t("In Mono umwandeln", &[]),
+        "log_debug" => t("Debug-Protokoll", &[]),
+        "audio_quality" => t("Qualität", &[]),
+        "chapter_titles" => t("Kapitelnamen", &[]),
+        "ab_watch" => t("Eingangsordner automatisch überwachen", &[]),
+        "ab_region" => t("Audible-Shop", &[]),
+        "ab_match" => t("Erkennung", &[]),
+        "ab_threshold" => t("Mindest-Trefferquote", &[]),
+        "ab_folder_template" => t("Ordner in der Bibliothek", &[]),
+        "ab_file_template" => t("Dateiname", &[]),
+        "ab_chapters" => t("Kapitel", &[]),
+        "ab_cover_source" => t("Cover", &[]),
+        "ab_originals" => t("Originale im Eingang danach", &[]),
+        "ab_scan_interval" => t("Sekunden zwischen zwei Prüfungen des Eingangs", &[]),
+        "ab_fallback" => t("Weitere Quellen fragen", &[]),
+        "library_autofix" => t("Bücher der Bibliothek selbst zuordnen", &[]),
+        "library_autofix_min" => t("Trefferquote in Prozent", &[]),
+        "ab_duplicates" => t("Schon in der Bibliothek", &[]),
+        "ab_library_originals" => t("Alte Fassung beim Umwandeln der Bibliothek", &[]),
+        "bin_days" => t("Tage, bis Einträge im Papierkorb gelöscht werden", &[]),
+        "bin_nas" => t("Papierkorb des NAS benutzen", &[]),
+        "library_rescan_hours" => t("Stunden zwischen zwei Durchläufen", &[]),
+        "ab_settle" => t("Wartezeit, bis ein Ordner als fertig kopiert gilt", &[]),
+        "narrator_in_artist" => t("Sprecher im Interpreten-Tag", &[]),
+        "keep_series_in_title" => t("„, Band 3“ im Titel lassen", &[]),
+        "keep_series_in_subtitle" => t("Serien-Untertitel behalten", &[]),
+        "write_desc" => t("desc.txt (Beschreibung)", &[]),
+        "write_reader" => t("reader.txt (Sprecher)", &[]),
+        "write_cover" => t("cover.jpg", &[]),
+        "write_abs" => t("metadata.json (Audiobookshelf)", &[]),
+        "discover_min_rating" => t("Mindestbewertung", &[]),
+        "discover_min_count" => t("Mindestanzahl Bewertungen", &[]),
+        "discover_unabridged" => t("Nur ungekürzte Hörbücher", &[]),
+        "discover_german" => t("Nur deutschsprachige", &[]),
+        "discover_nonfiction_store" => t("Alle Sachbücher in „Für dich“ zeigen", &[]),
+        "discover_trusted_authors" => t("Weitere anerkannte Sachbuch-Autoren", &[]),
+        "discover_genre" => t("Genre bei Entdecken", &[]),
+        "request_quota" => t("Monatslimit", &[]),
+        "admin_totp_required" => t("Zweitfaktor für Administratoren", &[]),
+        "show_help" => t("Erklärboxen „So funktioniert's“ zeigen", &[]),
+        "wanted_interval_hours" => t("Anfragen ohne Fund erneut suchen (Stunden)", &[]),
+        other => other.to_string(),
     }
 }
 

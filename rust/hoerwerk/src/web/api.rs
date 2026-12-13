@@ -11,7 +11,7 @@ use axum::body::Bytes;
 use axum::http::{Method, StatusCode};
 use serde_json::{Map, Value, json};
 
-use super::{Reply, Req, error, json_reply};
+use super::{Reply, Req, error, field_error, json_reply};
 use crate::accounts::{SESSION_LONG, me};
 use crate::app::App;
 use crate::authlog;
@@ -293,8 +293,33 @@ async fn settings_get(app: Arc<App>, _: Req, _: HashMap<String, String>) -> Repl
     json_reply(Value::Object(app.settings()))
 }
 
+/// Everything is checked first, then written: a save that is refused stores nothing – not the ntfy part
+/// (`"ntfy": {…}` in the body, the notifications of the same form) and not the settings before the faulty one.
 async fn settings_put(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
-    let data = req.body.as_object().cloned().unwrap_or_default();
+    let mut data = req.body.as_object().cloned().unwrap_or_default();
+    let ntfy = data.remove("ntfy").filter(Value::is_object);
+    let mut clean = match app.settings.clean(&data) {
+        Ok(c) => c,
+        Err(r) => return field_error(&r.field, r.message),
+    };
+    if let Some(Value::String(raw)) = clean.get("public_url").cloned() {
+        let url = crate::settings::public_url(&raw);
+        if !raw.trim().is_empty() && url.is_empty() {
+            return field_error(
+                "public_url",
+                t(
+                    "Öffentliche Adresse: bitte so angeben: https://hoerwerk.example.de",
+                    &[],
+                ),
+            );
+        }
+        clean.insert("public_url".into(), json!(url));
+    }
+    let ntfy = match ntfy.map(|n| app.notifier.prepare(&n)).transpose() {
+        Ok(n) => n,
+        Err(r) => return field_error(&r.field, r.message),
+    };
+    // checked: from here on it is written
     if let Some(on) = data.get("log_debug").and_then(Value::as_bool) {
         text::set_debug(on);
         let msg = if on {
@@ -304,22 +329,10 @@ async fn settings_put(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Re
         };
         text::info("Protokoll", &msg);
     }
-    let mut clean = match app.settings.clean(&data) {
-        Ok(c) => c,
-        Err(key) => return error(400, t("Ungültiger Wert für {key}", &[("key", &key)])),
-    };
-    if let Some(Value::String(raw)) = clean.get("public_url").cloned() {
-        let url = crate::settings::public_url(&raw);
-        if !raw.trim().is_empty() && url.is_empty() {
-            return error(
-                400,
-                t(
-                    "Öffentliche Adresse: bitte so angeben: https://hoerwerk.example.de",
-                    &[],
-                ),
-            );
-        }
-        clean.insert("public_url".into(), json!(url));
+    if let Some(n) = ntfy
+        && let Err(e) = app.notifier.commit(&n)
+    {
+        return error(500, e);
     }
     match app.settings.update(&app.db, clean) {
         Ok(s) => {
