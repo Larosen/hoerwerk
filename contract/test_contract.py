@@ -885,6 +885,27 @@ class Requests(ContractTest):
         self.assertEqual(eva.get(f'/api/requests/{item["id"]}')["status"], "declined")
         self.assertIn("total", self.admin.get("/api/stats?period=all"))
 
+    def test_a_request_refuses_nonsense(self):
+        base = {"title": "Unsinn", "authors": ["Anna Autorin"]}
+        for i, extra in enumerate(({"asin": "<b>X</b>"}, {"runtime_min": -5}, {"runtime_min": "lang"})):
+            status, body = self.admin.call("POST", "/api/requests", {"book": {**base, **extra}}, expect=None)
+            self.assertEqual(status, 400, (extra, body))
+            self.assertTrue(body["error"], body)
+        item = self.admin.call("POST", "/api/requests", {"book": {**base, "asin": "B0UNSINN01", "authors": "Bob"}})
+        self.assertEqual(item["book"]["authors"], ["Bob"])                  # a name, not its letters
+
+    def test_a_request_waiting_for_approval_is_fulfilled_when_its_book_is_filed(self):
+        eva = self.family()
+        book = {"asin": "B0SCHONDA1", "title": "Schon Da", "authors": ["Anna Autorin"], "language": "german", "runtime_min": 1}
+        item = eva.call("POST", "/api/requests", {"book": book})
+        self.assertEqual(item["status"], "pending")
+        deliver(self.server.inbox, "Anna Autorin - Schon Da",
+                {"01.mp3": {"artist": "Anna Autorin", "album_artist": "Anna Autorin", "album": "Schon Da", "title": "Eins",
+                            "track": "1", "genre": "Hörbuch"}})
+        done = self.admin.wait(lambda: (lambda r: r if r["status"] == "available" else None)(eva.get(f'/api/requests/{item["id"]}')),
+                               60, what="the request fulfilled without an approval")
+        self.assertEqual(done["status"], "available")
+
     def test_deleting_an_account_takes_its_recent_requests_along(self):
         pw = "Spam Dose Keller Lampe 9"
         uid = self.admin.call("POST", "/api/users", {"name": "Spammer", "password": pw, "role": "user"})["id"]

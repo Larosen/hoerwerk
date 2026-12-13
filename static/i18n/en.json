@@ -2180,6 +2180,10 @@
  "{names}: Die Adresse hat sich geändert, deshalb wurde der gespeicherte Schlüssel aus Sicherheitsgründen gelöscht – bitte neu eintragen.": "{names}: The address changed, so the saved key was deleted for security – please enter it again.",
  "{names}: Die Adressen haben sich geändert, deshalb wurden die gespeicherten Schlüssel aus Sicherheitsgründen gelöscht – bitte neu eintragen.": "{names}: The addresses changed, so the saved keys were deleted for security – please enter them again.",
  "Band / Folge muss eine Zahl sein, zum Beispiel 3 oder 2.5": "Volume / episode must be a number, for example 3 or 2.5",
+ "Bitte den Namen eintragen (mindestens 2 Zeichen).": "Please enter a name (at least 2 characters).",
  "Das Erscheinungsdatum muss als JJJJ-MM-TT eingetragen werden, zum Beispiel 2020-12-31": "The release date must be entered as YYYY-MM-DD, for example 2020-12-31",
- "Das ist kein einzelnes Hörbuch": "This is not a single audiobook"
+ "Das ist kein einzelnes Hörbuch": "This is not a single audiobook",
+ "Die Anfrage gibt es nicht mehr – die Liste ist neu geladen": "This request is gone – the list has been reloaded",
+ "Die Kritikseiten sind gerade nicht erreichbar": "The review sites cannot be reached right now",
+ "Ungültige Laufzeit": "Invalid running time"
 }

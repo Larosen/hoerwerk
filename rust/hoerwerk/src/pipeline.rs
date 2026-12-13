@@ -4249,6 +4249,7 @@ impl Pipeline {
         );
         drop(j);
         crate::mediaservers::request_scans(app);
+        app.requests.settle_pending(app);
         Ok(())
     }
 

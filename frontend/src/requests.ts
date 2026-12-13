@@ -84,6 +84,12 @@ function fmtMB(mb: number): string {
   return mb >= 1024 * 1024 ? `${num(mb / 1024 / 1024)} TB` : mb >= 1024 ? `${num(mb / 1024)} GB` : `${Math.round(mb)} MB`;
 }
 
+/** A failed action on a request: say why and look at the list again – the card may be gone or changed by now. */
+function requestFailed(e: unknown): void {
+  toast(e instanceof ApiError && e.status === 404 ? t("Die Anfrage gibt es nicht mehr – die Liste ist neu geladen") : errMsg(e), true);
+  loadRequests();
+}
+
 /** Delete a request – a running download is stopped, a running import cancelled; a book that is there can go too. */
 async function deleteRequest(r: BookRequest): Promise<void> {
   const title = r.book.title;
@@ -100,7 +106,7 @@ async function deleteRequest(r: BookRequest): Promise<void> {
     await api("DELETE", `/api/requests/${r.id}${files ? "?files=1" : ""}`);
     toast(files ? t("Anfrage und Hörbuch gelöscht") : t("Anfrage gelöscht"));
     loadRequests();
-  } catch (e) { toast(errMsg(e), true); }
+  } catch (e) { requestFailed(e); }
 }
 
 /** Progress, size, time left and speed while it loads; the step while it becomes an M4B. */
@@ -172,13 +178,16 @@ function requestButton(b: Book & { requested?: string | null }): HTMLElement {
   if (state && state !== "declined") {
     return el("span", { class: `rtag req-${state}`, title: t("Schon angefragt") }, REQ_STATUS[state]?.() || state);
   }
-  const btn = el("button", { type: "button", class: "btn small primary" }, t("Anfragen|Verb"));
+  const btn = el("button", { type: "button", class: "btn small primary", "data-reqkey": requestKey(b) }, t("Anfragen|Verb"));
   btn.addEventListener("click", async () => {
     btn.disabled = true;
     try {
       const r = await api<BookRequest>("POST", "/api/requests", { book: b });
       requests.keys[requestKey(b)] = r.status;
-      btn.replaceWith(el("span", { class: `rtag req-${r.status}` }, REQ_STATUS[r.status]()));
+      // the same book may offer the button in more places (list card and detail column): all show the state now
+      for (const other of document.querySelectorAll<HTMLElement>("button[data-reqkey]")) {
+        if (other.dataset.reqkey === requestKey(b)) other.replaceWith(el("span", { class: `rtag req-${r.status}`, title: t("Schon angefragt") }, REQ_STATUS[r.status]()));
+      }
       toast(r.status === "pending" ? t("Angefragt – wartet auf Freigabe") : t("Angefragt – Hörwerk sucht es jetzt"));
       loadRequests();
     } catch (e) { toast(errMsg(e), true); btn.disabled = false; }
@@ -248,20 +257,31 @@ async function openSeries(b: Book): Promise<void> {
   $("#seriesMissing").onclick = () => { rows.forEach((r) => { if (!r.taken) r.cb.checked = true; }); count(); };
   $("#seriesNone").onclick = () => { rows.forEach((r) => { r.cb.checked = false; }); count(); };
   count();
-  d.addEventListener("close", async () => {
-    if (d.returnValue !== "ok") return;
+  // asking happens while the window is open: when the server refuses (limit used up, …) the ticks stay and the reason shows here
+  const note = $("#seriesError");
+  note.hidden = true;
+  $<HTMLFormElement>("#seriesDialog form").onsubmit = async (e) => {
+    if ((e.submitter as HTMLButtonElement | null)?.value !== "ok") return;     // "Abbrechen" closes as usual
+    e.preventDefault();
     const books = rows.filter((r) => r.cb.checked).map((r) => r.v);
+    note.hidden = true;
+    ok.disabled = true;
     try {
       const out = await api<{ status: RequestStatus; items: BookRequest[]; skipped: string[] }>("POST", "/api/requests/series",
         { series: res.series, books });
       for (const r of out.items) requests.keys[requestKey(r.book)] = r.status;
       const n = out.items.length;
+      d.close("done");
       toast((out.status === "pending" ? plural(n, t("Reihe angefragt (1 Band) – wartet auf Freigabe"), t("Reihe angefragt ({n} Bände) – wartet auf Freigabe", { n }))
         : plural(n, t("Reihe angefragt (1 Band) – Hörwerk sucht jetzt"), t("Reihe angefragt ({n} Bände) – Hörwerk sucht jetzt", { n }))) +
         (out.skipped.length ? " · " + t("übersprungen: {list}", { list: out.skipped.join(", ") }) : ""));
       loadRequests();
-    } catch (e) { toast(errMsg(e), true); }
-  }, { once: true });
+    } catch (err) {
+      note.textContent = errMsg(err);
+      note.hidden = false;
+      count();
+    }
+  };
 }
 
 /** Arrived after the last visit. */
@@ -289,7 +309,9 @@ function requestCard(r: BookRequest): HTMLLIElement {
   if (r.status === "available" && !r.upgrade) return compactCard(r);
   const b = r.book;
   const author = (b.authors || [])[0] || "";
-  const last = (r.history || [])[(r.history || []).length - 1];
+  const history = r.history || [];
+  // the first entry only says who asked – the line above already does
+  const last = history.length === 1 && /^Angefragt von [^(]*$/.test(history[0].text) ? undefined : history[history.length - 1];
   const actions: (HTMLElement | null)[] = [];
   if (IS_ADMIN && r.status === "pending") {
     actions.push(el("button", { type: "button", class: "btn small primary", onclick: () => decide(r, "approve") }, icon("check"), t("Freigeben")));
@@ -370,7 +392,7 @@ async function decide(r: BookRequest, what: "approve" | "decline" | "retry"): Pr
     if (reason === null) return;
     body = { reason };
   }
-  try { await api("POST", `/api/requests/${r.id}/${what}`, body); loadRequests(); } catch (e) { toast(errMsg(e), true); }
+  try { await api("POST", `/api/requests/${r.id}/${what}`, body); loadRequests(); } catch (e) { requestFailed(e); }
 }
 
 /** A series asked for at once: one card with the state of all volumes, the volumes unfold below. */
@@ -394,7 +416,7 @@ function groupCard(members: BookRequest[]): HTMLLIElement {
       const q = t("Reihe „{title}“ löschen – alle {n} Bände? Laufende Downloads werden abgebrochen, fertige Hörbücher bleiben in der Bibliothek.",
         { title: g.title, n: members.length });
       if (!(await confirmBox(q, t("Löschen")))) return;
-      try { await api("DELETE", `/api/requests/${first.id}?group=1`); loadRequests(); } catch (e) { toast(errMsg(e), true); }
+      try { await api("DELETE", `/api/requests/${first.id}?group=1`); loadRequests(); } catch (e) { requestFailed(e); }
     } }, icon("x"), t("Reihe löschen")));
   }
   const vols = el("details", { class: "group-vols" },

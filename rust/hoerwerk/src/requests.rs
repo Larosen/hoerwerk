@@ -143,7 +143,7 @@ pub fn clean(book: &Value) -> Res<Value> {
     );
     let authors: Vec<Value> = match c.get("authors") {
         Some(Value::Array(a)) => a.iter().take(5).map(|x| json!(cut(&text_of(x), 120))).collect(),
-        Some(Value::String(s)) => s.chars().take(5).map(|x| json!(x.to_string())).collect(),
+        Some(Value::String(s)) => vec![json!(cut(s.trim(), 120))], // one name, not its letters
         _ => Vec::new(),
     };
     c.insert("authors".into(), json!(authors));
@@ -152,7 +152,15 @@ pub fn clean(book: &Value) -> Res<Value> {
     }
     if let Some(a) = c.get("asin").filter(|v| !empty(v)) {
         let a = cut(&text_of(a).to_uppercase(), 20);
+        if !a.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_') {
+            return err(t("Ungültige ASIN", &[]), 400);
+        }
         c.insert("asin".into(), json!(a));
+    }
+    if let Some(m) = c.get("runtime_min")
+        && !m.as_f64().is_some_and(|m| (0.0..=525_600.0).contains(&m))
+    {
+        return err(t("Ungültige Laufzeit", &[]), 400);
     }
     for k in ["series", "series_position", "series_asin", "language", "region"] {
         if let Some(v) = c.get(k).filter(|v| !v.is_null()) {
@@ -1525,6 +1533,27 @@ impl Requests {
     }
 
     // -- following the download -------------------------------------------------------------------
+    /// A book was filed: requests still waiting for approval for it are fulfilled right away – nobody needs to
+    /// approve a book that is there (the round below would only notice after a few minutes).
+    pub fn settle_pending(&self, app: &Arc<App>) {
+        let ids: Vec<i64> = {
+            let c = app.db.lock();
+            let Ok(mut st) = c.prepare("SELECT id FROM requests WHERE status='pending'") else {
+                return;
+            };
+            st.query_map([], |r| r.get(0)).into_iter().flatten().flatten().collect()
+        };
+        for rid in ids {
+            if let Some(req) = self.get(app, rid)
+                && req["status"] == "pending"
+                && req["upgrade"].is_null()
+                && Self::owned(app, &req["book"])
+            {
+                self.arrived(app, req, "");
+            }
+        }
+    }
+
     /// Every few minutes: search again when due, follow downloads and imports, notice arrivals. Blocking.
     pub fn tick(&self, app: &Arc<App>) {
         let ids: Vec<i64> = {
@@ -1551,7 +1580,8 @@ impl Requests {
         let mut rested_searches = 0;
         for rid in ids {
             let Some(req) = self.get(app, rid) else { continue };
-            if req["status"] != "pending" && req["upgrade"].is_null() && Self::owned(app, &req["book"]) {
+            // also a request still waiting for approval: a book that has reached the library needs no approval any more
+            if req["upgrade"].is_null() && Self::owned(app, &req["book"]) {
                 self.arrived(app, req, "");
                 continue;
             }

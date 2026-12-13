@@ -696,6 +696,7 @@ table.users select { height: 28px; }
 .follow-intro p { margin: 0; }
 .follow-add { display: flex; flex-wrap: wrap; gap: 8px; }
 .follow-add input { flex: 1 1 220px; }
+.follow-add .err { flex: 1 0 100%; margin: 0; }
 .follow-card { list-style: none; display: flex; flex-direction: column; gap: 8px; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--panel); }
 .follow-card .s-body { display: flex; flex-direction: column; gap: 4px; }
 .requests-panel { min-height: 300px; overflow: auto; }
@@ -710,6 +711,7 @@ table.users select { height: 28px; }
 .request.req-compact .s-title, .request.req-compact .s-author { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rtag.req-new { margin-right: 6px; background: var(--accent); color: var(--bg); border-color: var(--accent); }
 .req-detail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 720px), (pointer: coarse) { .req-detail { white-space: normal; overflow-wrap: anywhere; } }   /* no tooltip on touch: the whole reason is shown */
 .req-live { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; min-width: 0; }
 .req-live > .small { white-space: normal; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .req-live > .bar { height: 6px; max-width: 360px; border-radius: 99px; }

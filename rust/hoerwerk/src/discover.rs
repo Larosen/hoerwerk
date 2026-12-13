@@ -1165,7 +1165,8 @@ fn critics(env: &dyn Env) -> Result<Vec<Value>, String> {
         }
     }
     if fetched == 0 && !errors.is_empty() {
-        return Err(errors.join("; "));
+        // one short line for the page; which source said what is in the log
+        return Err(t("Die Kritikseiten sind gerade nicht erreichbar", &[]));
     }
     recheck_waiting(env, &mut memory, &region, now);
     let keep = |v: &Value| {
