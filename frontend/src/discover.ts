@@ -267,6 +267,10 @@ async function showDiscover(): Promise<void> {
 function initWelcome(): void {
   if (IS_ADMIN || store.get("welcomeRead", false)) return;
   $("#welcome").hidden = false;
+  // Search is in the bar at the bottom on a phone and at the top of the side list on a wide screen
+  const hint = matchMedia("(min-width: 780px)").matches
+    ? t("Ein bestimmtes Hörbuch? Oben links auf **Suchen** tippen.") : t("Ein bestimmtes Hörbuch? Unten auf **Suchen** tippen.");
+  $("#welcomeSearch").replaceChildren(...hint.split("**").map((part, i) => (i % 2 ? el("b", {}, part) : part)));
   $("#welcomeOk").addEventListener("click", () => { store.set("welcomeRead", true); $("#welcome").hidden = true; });
 }
 
