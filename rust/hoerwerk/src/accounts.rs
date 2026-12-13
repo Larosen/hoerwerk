@@ -27,6 +27,8 @@ const TOUCH_EVERY: f64 = 300.0;
 const IP_FAILS: usize = 5;
 const WINDOW: f64 = 15.0 * 60.0;
 const MAX_TRACKED: usize = 10_000;
+/// Dead invitation links per address and window before invitation links answer 429 (sign-in is not affected).
+const INVITE_FAILS: usize = 10;
 const OBVIOUS: [&str; 13] = [
     "hörwerk",
     "hoerwerk",
@@ -216,7 +218,7 @@ fn quota(value: &Value) -> Result<Option<i64>, String> {
         Value::String(s) if s.is_empty() => Ok(None),
         other => {
             let n = match other {
-                Value::Number(n) => n.as_f64().map(|f| f as i64),
+                Value::Number(n) => n.as_f64().filter(|f| f.fract() == 0.0).map(|f| f as i64),
                 Value::String(s) => s.trim().parse().ok(),
                 _ => None,
             }
@@ -256,6 +258,8 @@ pub fn me(user: &Value) -> Value {
 #[derive(Default)]
 struct Brake {
     ip_fails: HashMap<String, VecDeque<f64>>,
+    /// Lookups of dead invitation links, apart from failed sign-ins: a mistyped link must not lock the household out.
+    invite_fails: HashMap<String, VecDeque<f64>>,
     user_fails: HashMap<String, u32>,
 }
 
@@ -486,6 +490,31 @@ impl Accounts {
         }
     }
 
+    /// Too many lookups of invitation links that do not exist (guessing) – blocks invitation links only.
+    pub fn invite_blocked(&self, ip: &str) -> bool {
+        let ts = now();
+        let mut b = self.brake.lock().unwrap_or_else(|p| p.into_inner());
+        match b.invite_fails.get_mut(&ip_bucket(ip)) {
+            Some(q) => {
+                while q.front().is_some_and(|x| *x < ts - WINDOW) {
+                    q.pop_front();
+                }
+                q.len() >= INVITE_FAILS
+            }
+            None => false,
+        }
+    }
+
+    pub fn invite_fail(&self, ip: &str) {
+        let ts = now();
+        let mut b = self.brake.lock().unwrap_or_else(|p| p.into_inner());
+        b.invite_fails.entry(ip_bucket(ip)).or_default().push_back(ts);
+        if b.invite_fails.len() > MAX_TRACKED {
+            b.invite_fails
+                .retain(|_, q| q.back().is_some_and(|x| *x >= ts - WINDOW));
+        }
+    }
+
     /// Addresses (IPv6: /64 networks) blocked right now – for the health check.
     pub fn blocked_count(&self) -> usize {
         let ts = now();
@@ -707,6 +736,17 @@ impl Accounts {
                 params![uid, keep],
             )
             .unwrap_or(0)
+    }
+
+    /// Whether the session with this id (first 16 characters of its hash) is a "stay signed in" one.
+    pub fn session_persistent(&self, db: &Db, uid: i64, sid: &str) -> bool {
+        db.lock()
+            .query_row(
+                "SELECT persistent FROM sessions WHERE user_id=? AND substr(token_hash, 1, 16)=?",
+                params![uid, sid],
+                |r| r.get::<_, i64>(0),
+            )
+            .is_ok_and(|p| p != 0)
     }
 
     pub fn end_session_id(&self, db: &Db, uid: i64, sid: &str) -> bool {

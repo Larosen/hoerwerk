@@ -35,15 +35,17 @@ function startLive(): void {
   es.addEventListener("open", () => {
     liveRetry = 0;
     clearTimeout(liveLostTimer);
+    liveLostTimer = undefined;
     if (liveWarned) toast(t("Live-Verbindung wieder da"), "info");
     liveWarned = false;
     changed(true);
   });
   es.addEventListener("error", () => {
     changed(false);                       // until it is back the pages poll
-    clearTimeout(liveLostTimer);
-    // only a longer gap is worth a word (a restart of Hörwerk takes a few seconds)
-    liveLostTimer = setTimeout(() => {
+    // only a longer gap is worth a word (a restart of Hörwerk takes a few seconds). The timer starts with the first
+    // error and is not restarted by the retries – the browser retries every few seconds, a restarted timer never ran out
+    if (liveLostTimer === undefined) liveLostTimer = setTimeout(() => {
+      liveLostTimer = undefined;
       if (!live.ok && !liveWarned) {
         liveWarned = true;
         toast(t("Live-Verbindung unterbrochen – die Seite aktualisiert sich langsamer, Hörwerk verbindet sich neu"), "warning");

@@ -204,7 +204,7 @@ function renderBooks(): void {
     const hidden = books.filter === "all" && books.hideDone && d.jobs.some((j) => j.status === "done");
     list.append(el("li", { class: "empty" }, hidden ? t("Die fertigen Aufträge sind ausgeblendet – unter „Fertig“ stehen sie alle.")
       : d.jobs.length ? t("Nichts in dieser Ansicht.")
-      : d.inbox_ok ? t("Noch keine Hörbücher. Lege einen Ordner in den Eingang.")
+      : d.inbox_ok ? t("Keine Aufträge. Lege einen Ordner in den Eingang, dann erscheint er hier.")
         : t("Der Eingangsordner ist nicht eingebunden. In Docker/Unraid einen Pfad auf /inbox mappen.")));
   }
   // errors that are dealt with: all of them off the list at once (the books and files stay as they are)

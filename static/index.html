@@ -187,7 +187,7 @@
       <li><b>Wünschen:</b> Auf <b>Anfragen</b> tippen, mehr nicht.</li>
       <li><b>Hören:</b> Sobald das Hörbuch da ist, steht es in der Hörbuch-App. Den Stand siehst du unter <b>Anfragen</b>.</li>
     </ol>
-    <p>Ein bestimmtes Hörbuch? Unten auf <b>Suchen</b> tippen.</p>
+    <p id="welcomeSearch"></p>
     <button type="button" class="btn small primary" id="welcomeOk">Verstanden</button>
   </div>
   <p id="discoverPersonal" class="discover-note personal" hidden></p>
@@ -699,6 +699,8 @@
       <legend>Benachrichtigungen an mich</legend>
       <label>Eigenes ntfy-Topic <small>Dorthin meldet Hörwerk erfüllte und abgelehnte Anfragen (leer = keine)</small>
         <input id="myTopic" type="text" maxlength="64" spellcheck="false" autocomplete="off" placeholder="z. B. eva-hoerbuecher"></label>
+      <div class="row gap" id="myTopicLoadErr" hidden><span class="err small" id="myTopicLoadMsg"></span>
+        <button type="button" class="btn small" id="myTopicRetry">Erneut versuchen</button></div>
       <div class="row gap"><button type="button" class="btn small" id="myTopicSave">Speichern</button>
         <button type="button" class="btn small ghost" id="myTopicTest">Testnachricht senden</button></div>
     </fieldset>
@@ -708,7 +710,7 @@
         Audiobookshelf oder Plex gehört hast. Nur du und die Admins sehen deine Hörzeit.</p>
       <div id="listenBox"></div>
     </fieldset>
-    <fieldset class="admin-only">
+    <fieldset>
       <legend>So sieht dich Hörwerk</legend>
       <dl id="whoami" class="facts"></dl>
     </fieldset>
