@@ -129,7 +129,6 @@ test("Gerät abmelden: ein Serverfehler wird gemeldet, keine unbehandelte Ausnah
 
 test("Admin-Protokoll: Wörter statt API-Aufrufen und interner Namen", async ({ page }) => {
   await signIn(page);
-  await page.request.post("/api/users", { headers: OWN, data: { name: "Protokoll Test", password: "Gruene Wiese hinter dem Haus 9" } });
   await page.route("**/api/audit", (r) => r.fulfill({ json: { entries: [
     { time: 1, user: "admin", ip: "1.2.3.4", action: "invite_accepted", detail: "Eva" },
     { time: 2, user: "admin", ip: "1.2.3.4", action: "PUT /api/settings", detail: "" },
