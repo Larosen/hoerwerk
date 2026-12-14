@@ -178,6 +178,42 @@ test("Bibliothek: Kapitel neu benennen – Vorschau mit Grund, Abbrechen schreib
   expect(errors).toEqual([]);
 });
 
+test("Kapitel neu benennen: ein Buch abwählen und alle Kapitel ansehen", async ({ page }) => {
+  const errors = await open(page);
+  const mk = (n: string) => ({ path: `A/${n}`, title: n, authors: ["A"], series: null, series_position: null, asin: null, format: "m4b", files: 1 });
+  const list = [mk("Eins"), mk("Zwei")];
+  await page.route("**/api/library/books?*", (r) => r.fulfill({ json: { total: 2, books: list } }));
+  const rows = [1, 2, 3, 4, 5].map((n) => ({ from: `Eins 00${n}`, to: `Kapitel ${n}`, why: "" }))
+    .concat([{ from: "Epilog", to: "Epilog", why: "" }]);
+  await page.route("**/api/library/chapters", (r) => r.fulfill({ json: { changed: 5, total: 6, rows } }));
+  const idle = { running: false, done: 0, total: 0, changed: 0, failed: 0 };
+  const check = { running: false, done: 1, total: 2, checked: 2, books: 2, tiles: [{ key: "chapters", count: 2 }],
+    autofix: { running: false, done: 0, total: 0, settled: 0 }, chapters: idle };
+  await page.route("**/api/library/check", (r) => r.fulfill({ json: check }));
+  const sent: unknown[] = [];
+  await page.route("**/api/library/chapters/batch", async (r) => {
+    sent.push(r.request().postDataJSON());
+    await r.fulfill({ json: { added: 1, failed: [], chapters: idle } });
+  });
+  await page.locator("nav.tabs").getByRole("link", { name: /Hörbücher/ }).click();
+  await page.locator("#bookFilter").getByRole("button", { name: /Bibliothek/ }).click();
+  await page.locator(".lib-row .lib-check input").first().check();
+  await page.locator(".lib-row .lib-check input").nth(1).check();
+  await page.locator("#libBar").getByRole("button", { name: "Kapitel", exact: true }).click();
+  const dialog = page.locator("#chaptersDialog");
+  await expect(dialog.locator(".chap-book")).toHaveCount(2);
+  await expect(dialog.locator(".chap-change")).toHaveCount(8);                      // four of five per book
+  // all chapters of the first book, the unchanged one as it is
+  await dialog.locator(".chap-all").first().click();
+  await expect(dialog.locator(".chap-book").first().locator("li")).toHaveCount(6);
+  await expect(dialog.locator(".chap-book").first().locator(".chap-kept")).toHaveText("Epilog");
+  // the second book is ticked off: only the first goes along
+  await dialog.getByRole("checkbox", { name: "„Zwei“ umbenennen" }).uncheck();
+  await dialog.getByRole("button", { name: "Umbenennung anwenden" }).click();
+  await expect.poll(() => sent.at(-1)).toEqual({ paths: ["A/Eins"] });
+  expect(errors).toEqual([]);
+});
+
 test("Kapitel für viele Bücher: anwenden während der Vorschau nimmt auch die noch nicht gezeigten, nicht die sauberen", async ({ page }) => {
   const errors = await open(page);
   const mk = (n: string) => ({ path: `A/${n}`, title: n, authors: ["A"], series: null, series_position: null, asin: null, format: "m4b", files: 1 });

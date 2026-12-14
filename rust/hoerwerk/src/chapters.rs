@@ -258,7 +258,19 @@ pub fn clean_titles<S: AsRef<str>>(names: &[S], known: &[String], lang: &str) ->
     let start = out.clone();
     strip_own_index(&mut out);
     split_glued_numbers(&mut out);
+    // the leading counter of every name as it was written ("01", "01-02"): it stays in front of what is left
+    let leads: Vec<Option<String>> = out
+        .iter()
+        .map(|name| {
+            COUNTER.captures(name).map(|c| match c.get(2) {
+                Some(b) => format!("{}-{}", &c[1], b.as_str()),
+                None => c[1].to_string(),
+            })
+        })
+        .collect();
+    let numbered_names = out.clone();
     let counters = strip_counters(&mut out);
+    let stripped: Vec<bool> = out.iter().zip(&numbered_names).map(|(a, b)| a != b).collect();
     note(&mut reasons, &start, &out, "counter");
     let stage = out.clone();
     strip_ids(&mut out);
@@ -290,7 +302,19 @@ pub fn clean_titles<S: AsRef<str>>(names: &[S], known: &[String], lang: &str) ->
         *n = chapter_form(n);
     }
     note(&mut reasons, &stage, &out, "form");
-    let (names, last) = settle(out, &counters, &lang);
+    let (mut names, last) = settle(out, &counters, &lang);
+    // a name that says something keeps its number in front: "01. Der Sammler" (what says nothing is numbered anyway)
+    // – unless a name already carries its chapter ("Chapter 1: …"): then the track number is only ballast
+    let own_chapters = names
+        .iter()
+        .any(|n| n.split(' ').next().is_some_and(|w| CHAPTER_WORD.is_match(w)));
+    for (i, name) in names.iter_mut().enumerate() {
+        if let (false, true, Some(Some(lead)), None | Some("shortened")) =
+            (own_chapters, stripped[i], leads.get(i), last[i])
+        {
+            *name = format!("{lead}. {name}");
+        }
+    }
     for (r, l) in reasons.iter_mut().zip(last) {
         if let Some(code) = l {
             r.push(code);
@@ -1151,11 +1175,11 @@ mod tests {
         crate::text::set_language("de");
         assert_eq!(
             clean(&["CD1-01 Anfang", "CD1-02 Mitte", "CD2-01 Ende"], &[], ""),
-            ["Anfang", "Mitte", "Ende"]
+            ["1-01. Anfang", "1-02. Mitte", "2-01. Ende"]
         );
         assert_eq!(
             clean(&["Track 1 - Prolog", "Track 2 - Der Sturm"], &[], ""),
-            ["Prolog", "Der Sturm"]
+            ["1. Prolog", "2. Der Sturm"]
         );
         // a number that does not count up belongs to the name
         // (the shared "1984" goes; "Teil 1" alone says nothing and is named like every plain chapter)
@@ -1385,6 +1409,6 @@ mod rule_fixes {
             &[],
             "de",
         );
-        assert_eq!(out, ["Der Sammler", "Die Experten", "Der Journalist"]);
+        assert_eq!(out, ["01. Der Sammler", "02. Die Experten", "03. Der Journalist"]);
     }
 }
