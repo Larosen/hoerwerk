@@ -151,7 +151,7 @@ test("Zweitfaktor für Admins: ohne eigenen Zweitfaktor abgelehnt, mit Hinweis, 
   await page.goto("/settings/security");
   const box = page.locator("#adminTotpRequired");
   await expect(box).not.toBeChecked();
-  await box.check();
+  await box.click();                         // not check(): the refusal unticks it at once, which check() would take for a failed click
   await expect(toasts(page).last()).toContainText("Zuerst für das eigene Konto einen Zweitfaktor einrichten");
   await expect(box).not.toBeChecked();
   expect((await (await page.request.get("/api/settings")).json()).admin_totp_required).toBeFalsy();
