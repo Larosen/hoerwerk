@@ -29,7 +29,7 @@ const ENTRY_VERSION: i64 = 6;
 const ADDED_KEY: &str = "library_added";
 /// the dates of reworked books that go back on disk once the media server has read the new files
 const HELD_KEY: &str = "library_times_held";
-const PUBLIC_KEYS: [&str; 12] = [
+const PUBLIC_KEYS: [&str; 13] = [
     "path",
     "title",
     "authors",
@@ -42,6 +42,7 @@ const PUBLIC_KEYS: [&str; 12] = [
     "files",
     "mtime",
     "cover",
+    "cover_v",
 ];
 
 /// "CD1", "CD 2", "Disc 3", "Teil 1" … are parts of one book, not books of their own
@@ -144,6 +145,15 @@ fn strs(v: &Value) -> Vec<String> {
     v.as_array()
         .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
         .unwrap_or_default()
+}
+
+/// When the picture file of the book was last changed (whole seconds): part of the cover's address, so a new cover is
+/// fetched instead of the one the browser kept.
+fn cover_version(folder: &Path) -> u64 {
+    COVER_FILES
+        .iter()
+        .find_map(|n| media::mtime(&folder.join(n)))
+        .map_or(0, |m| m as u64)
 }
 
 fn has_cover_file(folder: &Path) -> bool {
@@ -1313,6 +1323,7 @@ fn entry(folder: &Path, rel: &str, audio: &[String], mtime: f64) -> Value {
     json!({
         "v": ENTRY_VERSION, "path": rel, "files": audio.len(), "mtime": mtime, "names": names,
         "cover": cover || book["_cover"].as_bool().unwrap_or(false),
+        "cover_v": cover_version(folder),
         "title": title, "authors": authors, "narrators": narrators,
         "asin": if asin.is_empty() { Value::Null } else { json!(asin) },
         "series": series, "series_position": position, "format": format,

@@ -758,6 +758,10 @@ impl Times {
         });
         let mut set = 0;
         for (p, _) in todo {
+            // a picture keeps the date of its change: it is what tells the page (and its cache) that the cover is new
+            if crate::library::COVER_FILES.contains(&p) {
+                continue;
+            }
             let (m, a) = known.get(p).copied().unwrap_or((book, book));
             let path = if p.is_empty() {
                 folder.to_path_buf()
@@ -903,10 +907,13 @@ pub(crate) mod tests {
         fs::write(dir.join("CD1/01.mp3"), b"xy").unwrap();
         fs::write(dir.join("cover.jpg"), b"neu").unwrap();
         fs::write(dir.join("metadata.json"), b"{}").unwrap();
-        assert_eq!(before.put_back(&dir), 5);
+        assert_eq!(before.put_back(&dir), 4);
         let m = |p: &str| super::mtime(&dir.join(p)).unwrap();
         assert_eq!(m("CD1/01.mp3"), 1_600_000_000.0);
-        assert_eq!(m("cover.jpg"), 1_500_000_000.0);
+        assert!(
+            m("cover.jpg") > 1_600_000_000.0,
+            "a replaced picture keeps its new date: it tells the cache"
+        );
         assert_eq!(m("metadata.json"), 1_600_000_000.0, "a new file gets the book's date");
         assert_eq!(m("CD1"), 1_600_000_100.0);
         assert_eq!(

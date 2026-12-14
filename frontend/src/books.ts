@@ -262,7 +262,7 @@ async function clearTrouble(jobs: AudiobookJob[]): Promise<void> {
 interface Trickle { on: boolean; left: number }
 interface LibraryBook {
   path: string; title: string; authors: string[]; names?: string[]; series: string | null;
-  series_position: string | null; asin: string | null; format: string; files: number; mtime?: number; cover?: boolean;
+  series_position: string | null; asin: string | null; format: string; files: number; mtime?: number; cover?: boolean; cover_v?: number;
   rating?: number; ratings?: number;
   settled?: boolean;     // an admin said "fine as it is" (or gave it an own cover): Hörwerk leaves it alone
   copies?: { path: string; why: "asin" | "title" | "series" }[];
@@ -496,7 +496,7 @@ function libraryRow(b: LibraryBook): HTMLLIElement {
 function libraryAsBook(b: LibraryBook): Book {
   return {
     asin: b.asin, title: b.title || b.path, authors: b.authors || [], series: b.series, series_position: b.series_position,
-    cover_url: b.cover ? `/api/library/cover?path=${encodeURIComponent(b.path)}${b.mtime ? "&v=" + b.mtime : ""}` : null,
+    cover_url: b.cover ? `/api/library/cover?path=${encodeURIComponent(b.path)}${b.mtime ? "&v=" + b.mtime : ""}${b.cover_v ? "&c=" + b.cover_v : ""}` : null,
     source: b.asin ? "audible" : "library", owned: { path: b.path, title: b.title, authors: b.authors || [], why: "", count: 1 },
   };
 }
