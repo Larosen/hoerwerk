@@ -302,7 +302,21 @@ pub fn clean_titles<S: AsRef<str>>(names: &[S], known: &[String], lang: &str) ->
 
 fn raw(name: &str) -> String {
     let mut n = YEAR.replace_all(name, "").replace('_', " ");
-    if !n.trim().contains(' ') && n.contains('.') {
+    // only a scene-style name ("Harry.Potter.Kapitel.1", two or more dots between words): "MeinSchatz.ql" keeps its dot
+    let inner_dots = n
+        .trim()
+        .char_indices()
+        .filter(|(i, c)| {
+            let chars: Vec<char> = n.trim().chars().collect();
+            let k = n.trim()[..*i].chars().count();
+            *c == '.'
+                && *i > 0
+                && k > 0
+                && chars.get(k - 1).is_some_and(|x| x.is_alphanumeric())
+                && chars.get(k + 1).is_some_and(|x| x.is_alphanumeric())
+        })
+        .count();
+    if !n.trim().contains(' ') && inner_dots >= 2 {
         // "Harry.Potter.Kapitel.1": a scene-style name – dots between words are spaces
         let chars: Vec<char> = n.chars().collect();
         n = chars
@@ -813,8 +827,11 @@ fn junk(name: &str) -> bool {
 
 /// Says nothing beyond its number: junk, or a plain "Kapitel 3" / "Chapter 3" / "Teil 3" – these are named
 /// "Kapitel N" in the book's language, but they are not junk.
+static COUNTERS_ONLY: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s*\d{1,4}(?:\s*[-_.]\s*\d{1,4})+\s*$").expect("valid regex"));
+
 fn says_nothing(name: &str) -> bool {
-    junk(name) || is_generic(name.trim())
+    junk(name) || is_generic(name.trim()) || COUNTERS_ONLY.is_match(name)
 }
 
 const MAX_LEN: usize = 80;
@@ -1202,5 +1219,53 @@ mod tests {
                 .collect();
             assert_eq!(chapter_titles(&names, case[1].as_str().unwrap()), want, "{case}");
         }
+    }
+}
+
+#[cfg(test)]
+mod rule_fixes {
+    use super::*;
+    fn clean(names: &[&str], known: &[&str], lang: &str) -> Vec<String> {
+        let known: Vec<String> = known.iter().map(|k| k.to_string()).collect();
+        clean_titles(names, &known, lang).names
+    }
+
+    #[test]
+    fn a_short_extension_keeps_its_dot() {
+        // "MeinSchatz.ql" was "MeinSchatz ql": the dot became a space although the name is no scene name
+        let out = clean(&["MeinSchatz.ql", "Zweites Kapitel", "Drittes Kapitel"], &[], "de");
+        assert_eq!(out[0], "MeinSchatz.ql");
+    }
+
+    #[test]
+    fn a_scene_name_still_loses_its_dots() {
+        let out = clean(
+            &[
+                "Harry.Potter.Kapitel.1",
+                "Harry.Potter.Kapitel.2",
+                "Harry.Potter.Kapitel.3",
+            ],
+            &[],
+            "de",
+        );
+        assert!(
+            !out.iter().any(|n| n.contains('.') && n.contains("Harry.Potter")),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn counters_only_are_numbered_not_shown_as_numbers() {
+        // "Das Dorf der Mörder 01-01" after the book's title is cut: "01-01" says nothing, it is numbered
+        let out = clean(
+            &[
+                "Das Dorf der Mörder 01-01",
+                "Das Dorf der Mörder 01-02",
+                "Das Dorf der Mörder 01-03",
+            ],
+            &["Das Dorf der Mörder"],
+            "de",
+        );
+        assert_eq!(out, vec!["Kapitel 1", "Kapitel 2", "Kapitel 3"]);
     }
 }
