@@ -282,8 +282,12 @@ test("Bibliothek: eigenes Cover hochladen, Daten für die Auswahl ergänzen", as
   const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/q842iQAAAABJRU5ErkJggg==", "base64");
   await page.locator(".lib-row .lib-actions").getByRole("button", { name: "Weitere Aktionen" }).click();
   const [chooser] = await Promise.all([page.waitForEvent("filechooser"), page.getByRole("menuitem", { name: "Eigenes Cover …" }).click()]);
+  // the file input stays in the page while the picker is open (a detached one can lose its choice on iOS)
+  const picker = page.locator('input[type=file][accept="image/jpeg,image/png"]');
+  await expect(picker).toHaveCount(1);
   await chooser.setFiles({ name: "cover.png", mimeType: "image/png", buffer: png });
   await expect.poll(() => sent.length).toBe(1);
+  await expect(picker).toHaveCount(0);
   expect(sent[0].url).toContain("path=Fitzek%2FDer%20Federmann");
   expect(sent[0].size).toBe(png.length);
   // details for the ticked books: the list first, then one click for all

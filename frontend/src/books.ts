@@ -1452,8 +1452,13 @@ async function tidyFolders(paths: string[], title = ""): Promise<void> {
 
 /** Choose a picture for a book that has none (or a wrong one): it becomes the cover in its folder and inside the M4B. */
 function pickCover(b: LibraryBook): void {
-  const input = el("input", { type: "file", accept: "image/jpeg,image/png" });
+  const input = el("input", { type: "file", accept: "image/jpeg,image/png", hidden: "" });
+  // kept in the page while the picker is open: a detached input can lose its "change" (iOS, the album picker)
+  document.body.append(input);
+  const detach = () => input.remove();
+  input.addEventListener("cancel", detach);
   input.addEventListener("change", async () => {
+    detach();
     const file = input.files?.[0];
     if (!file) return;
     if (!/^image\/(jpeg|png)$/.test(file.type)) { toast(t("Das ist kein JPEG- oder PNG-Bild"), true); return; }
