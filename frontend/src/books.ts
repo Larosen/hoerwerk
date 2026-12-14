@@ -1613,45 +1613,66 @@ async function previewChapters(items: { path: string; title: string }[]): Promis
   if (!d.open) d.showModal();
   let stop = false;
   d.addEventListener("close", () => { stop = true; }, { once: true });
-  // books the preview found clean (or could not read) are left out; the ones not previewed yet go along
+  // books the preview found clean (or could not read) are left out, and so are the ones ticked off; the ones not
+  // previewed yet go along
   const skip = new Set<string>();
+  const off = new Set<string>();
   let some = false;
-  const SHOWN = 4;          // a few "now → new" per book are enough to judge
+  const SHOWN = 4;          // a few "now → new" per book are enough for a first look; the rest on request
+  const refresh = (): void => { apply.disabled = !items.some((x) => !skip.has(x.path) && !off.has(x.path)) || !some; };
   apply.onclick = () => {
     // the server renames them one after the other – the window may close, and so may the page
     stop = true;
     d.close();
-    void renameChapters(items.map((x) => x.path).filter((p) => !skip.has(p)));
+    void renameChapters(items.map((x) => x.path).filter((p) => !skip.has(p) && !off.has(p)));
   };
   for (const [i, it] of items.entries()) {
     if (stop) return;
     if (items.length > 1) progress.textContent = t("Vorschau {n} von {total} … – anwenden geht schon, für alle gewählten", { n: i + 1, total: items.length });
     const head = el("h3", {}, it.title);
     let rows: HTMLElement | null = null;
+    let tools: HTMLElement | null = null;
     try {
       const plan = await api<ChapterPlan>("POST", "/api/library/chapters", { path: it.path, apply: false });
       if (stop) return;
+      const changedRows = plan.rows.filter((r) => r.from !== r.to);
+      if (changedRows.length) {
+        // a book can be ticked off when its new names do not fit
+        const box = el("input", { type: "checkbox", class: "chap-pick", title: t("Dieses Buch umbenennen"),
+          "aria-label": t("„{title}“ umbenennen", { title: it.title }) }) as HTMLInputElement;
+        box.checked = true;
+        box.onchange = () => { if (box.checked) off.delete(it.path); else off.add(it.path); refresh(); };
+        head.prepend(box, " ");
+      }
       head.append(" ", el("span", { class: "muted small" }, plan.changed
         ? t("{changed} von {total} Kapiteln werden geändert", { changed: plan.changed, total: plan.total })
         : t("schon sauber")));
-      const changedRows = plan.rows.filter((r) => r.from !== r.to);
       if (changedRows.length) {
-        const row = (r: { from: string; to: string }): HTMLElement => el("li", { class: "chap-change" },
+        const changeRow = (r: { from: string; to: string }): HTMLElement => el("li", { class: "chap-change" },
           el("div", { class: "was" }, r.from), el("div", { class: "will" }, r.to));
-        // the rest on request: a click on "… und 105 weitere" shows all of them
-        const more = changedRows.length > SHOWN
-          ? el("li", {}, el("button", { type: "button", class: "linkish small chap-more",
-            onclick: (ev: Event) => {
-              const li = (ev.currentTarget as HTMLElement).parentElement;
-              li?.replaceWith(...changedRows.slice(SHOWN).map(row));
-            } }, t("… und {n} weitere", { n: changedRows.length - SHOWN })))
-          : null;
-        rows = el("ul", { class: "chap-rows" }, changedRows.slice(0, SHOWN).map(row), more);
+        const keptRow = (r: { from: string }): HTMLElement => el("li", { class: "chap-kept" }, r.from);
+        let all = false;            // every chapter, the unchanged ones as they are
+        let allChanged = false;     // every change
+        const ul = el("ul", { class: "chap-rows" });
+        const toggle = el("button", { type: "button", class: "linkish small chap-all" }) as HTMLButtonElement;
+        const render = (): void => {
+          const shown = all ? plan.rows : (allChanged ? changedRows : changedRows.slice(0, SHOWN));
+          const more = !all && !allChanged && changedRows.length > SHOWN
+            ? el("li", {}, el("button", { type: "button", class: "linkish small chap-more",
+              onclick: () => { allChanged = true; render(); } }, t("… und {n} weitere", { n: changedRows.length - SHOWN })))
+            : null;
+          ul.replaceChildren(...shown.map((r) => (r.from !== r.to ? changeRow(r) : keptRow(r))), ...(more ? [more] : []));
+          toggle.textContent = all ? t("Nur Änderungen zeigen") : t("Alle {n} Kapitel zeigen", { n: plan.total });
+        };
+        toggle.onclick = () => { all = !all; render(); };
+        render();
+        rows = ul;
+        tools = el("p", { class: "chap-tools" }, toggle);
         some = true;
       } else skip.add(it.path);
     } catch (e) { skip.add(it.path); head.append(" ", el("span", { class: "muted small" }, errMsg(e))); }
-    list.append(el("section", { class: "chap-book" }, head, rows));
-    apply.disabled = !some;
+    list.append(el("section", { class: "chap-book" }, head, rows, tools));
+    refresh();
   }
   progress.textContent = items.length > 1 ? plural(items.length, t("1 Hörbuch geprüft."), t("{n} Hörbücher geprüft.", { n: items.length })) : "";
 }
