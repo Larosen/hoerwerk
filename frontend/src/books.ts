@@ -16,7 +16,7 @@ const COPY_WHY: Record<"asin" | "title" | "series", () => string> = {
 };
 /** The findings of each tidy-up tile, and how each is said to a person. */
 const TILE_FINDINGS: Record<string, string[]> = {
-  chapters: ["chapters", "chapters_part", "no_chapters"], details: ["no_cover", "no_year", "no_narrator"], match: ["no_asin", "runtime_off"],
+  chapters: ["chapters", "chapters_part"], details: ["no_cover", "no_year", "no_narrator"], match: ["no_asin", "runtime_off"],
 };
 function findingText(code: string, runtime?: { file: number; audible: number } | null): string {
   switch (code) {

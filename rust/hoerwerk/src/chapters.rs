@@ -104,7 +104,8 @@ pub fn reason_text(code: &str) -> String {
         "form" => t("Kapitelwort vereinheitlicht", &[]),
         "numbered" => t("nichts Aussagekräftiges – nummeriert", &[]),
         "all_numbered" => t("mehr als die Hälfte ohne Aussage – alle nummeriert", &[]),
-        "double" => t("doppelter Name – Nummer vorangestellt", &[]),
+        "double" => t("doppelter Name – Teil angehängt", &[]),
+        "id" => t("Kennnummer entfernt", &[]),
         "shortened" => t("zu lang – gekürzt", &[]),
         "audible" => t("Name von Audible (Laufzeit und Kapitelzahl passen)", &[]),
         "applemusic" => t("Titelname der CD (Apple Music; Anzahl und Anfänge stimmen)", &[]),
@@ -255,9 +256,13 @@ pub fn clean_titles<S: AsRef<str>>(names: &[S], known: &[String], lang: &str) ->
         }
     };
     let start = out.clone();
+    strip_own_index(&mut out);
     split_glued_numbers(&mut out);
     let counters = strip_counters(&mut out);
     note(&mut reasons, &start, &out, "counter");
+    let stage = out.clone();
+    strip_ids(&mut out);
+    note(&mut reasons, &stage, &out, "id");
     let length = |v: &[String]| v.iter().map(|n| n.chars().count()).sum::<usize>();
     let before = length(&out);
     let mut known: Vec<Vec<String>> = known
@@ -302,7 +307,21 @@ pub fn clean_titles<S: AsRef<str>>(names: &[S], known: &[String], lang: &str) ->
 
 fn raw(name: &str) -> String {
     let mut n = YEAR.replace_all(name, "").replace('_', " ");
-    if !n.trim().contains(' ') && n.contains('.') {
+    // only a scene-style name ("Harry.Potter.Kapitel.1", two or more dots between words): "MeinSchatz.ql" keeps its dot
+    let inner_dots = n
+        .trim()
+        .char_indices()
+        .filter(|(i, c)| {
+            let chars: Vec<char> = n.trim().chars().collect();
+            let k = n.trim()[..*i].chars().count();
+            *c == '.'
+                && *i > 0
+                && k > 0
+                && chars.get(k - 1).is_some_and(|x| x.is_alphanumeric())
+                && chars.get(k + 1).is_some_and(|x| x.is_alphanumeric())
+        })
+        .count();
+    if !n.trim().contains(' ') && inner_dots >= 2 {
         // "Harry.Potter.Kapitel.1": a scene-style name – dots between words are spaces
         let chars: Vec<char> = n.chars().collect();
         n = chars
@@ -397,6 +416,33 @@ fn split_glued_numbers(names: &mut [String]) {
             } else {
                 format!("{head} {digits}")
             };
+        }
+    }
+}
+
+/// "9: Doppel-D" at position 9: the position put in front of a name by an earlier tidy-up is not part of the name.
+fn strip_own_index(names: &mut [String]) {
+    for (i, name) in names.iter_mut().enumerate() {
+        if let Some(rest) = name.strip_prefix(&format!("{}: ", i + 1))
+            && !rest.trim().is_empty()
+        {
+            *name = rest.trim().to_string();
+        }
+    }
+}
+
+/// "Der Sammler 103545913": a long number after the title (a track or catalogue id) goes when nearly every name
+/// has one.
+fn strip_ids(names: &mut [String]) {
+    static ID: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^(.*\S)\s+\d{7,}$").expect("valid regex"));
+    let n = names.len();
+    let have = names.iter().filter(|x| ID.is_match(x)).count();
+    if n < 2 || have * 10 < n * 9 {
+        return;
+    }
+    for name in names.iter_mut() {
+        if let Some(c) = ID.captures(name) {
+            *name = c[1].trim().to_string();
         }
     }
 }
@@ -813,8 +859,11 @@ fn junk(name: &str) -> bool {
 
 /// Says nothing beyond its number: junk, or a plain "Kapitel 3" / "Chapter 3" / "Teil 3" – these are named
 /// "Kapitel N" in the book's language, but they are not junk.
+static COUNTERS_ONLY: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^\s*\d{1,4}(?:[\s\-_.:]+\d{1,4})+\s*$").expect("valid regex"));
+
 fn says_nothing(name: &str) -> bool {
-    junk(name) || is_generic(name.trim())
+    junk(name) || is_generic(name.trim()) || COUNTERS_ONLY.is_match(name)
 }
 
 const MAX_LEN: usize = 80;
@@ -853,6 +902,7 @@ fn settle(names: Vec<String>, counters: &[Option<u64>], lang: &str) -> (Vec<Stri
         return (all, vec![Some("all_numbered"); n]);
     }
     let mut why = vec![None; n];
+    let mut ordinal: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let out = names
         .into_iter()
         .enumerate()
@@ -871,7 +921,9 @@ fn settle(names: Vec<String>, counters: &[Option<u64>], lang: &str) -> (Vec<Stri
                 }
             } else if double[i] {
                 why[i] = Some("double");
-                shorten(&format!("{}: {name}", number(i)))
+                let k = ordinal.entry(name.to_lowercase()).or_default();
+                *k += 1;
+                format!("{} ({} {k})", shorten(&name), part_word(lang))
             } else {
                 let short = shorten(&name);
                 if short != name {
@@ -882,6 +934,17 @@ fn settle(names: Vec<String>, counters: &[Option<u64>], lang: &str) -> (Vec<Stri
         })
         .collect();
     (out, why)
+}
+
+/// "Part" in the book's language, for names that occur more than once.
+fn part_word(lang: &str) -> String {
+    match lang.to_lowercase().chars().take(2).collect::<String>().as_str() {
+        "en" => "Part".to_string(),
+        "fr" => "Partie".to_string(),
+        "es" | "it" => "Parte".to_string(),
+        "nl" => "Deel".to_string(),
+        _ => t("Teil", &[]),
+    }
 }
 
 /// Longer than 80 characters: cut at the end of a word, with "…".
@@ -1143,7 +1206,7 @@ mod tests {
         // doubles get their number, nonsense falls back to numbers in the book's language
         assert_eq!(
             clean(&["Prolog", "Zwischenspiel", "Zwischenspiel", "Epilog"], &[], ""),
-            ["Prolog", "2: Zwischenspiel", "3: Zwischenspiel", "Epilog"]
+            ["Prolog", "Zwischenspiel (Teil 1)", "Zwischenspiel (Teil 2)", "Epilog"]
         );
         assert_eq!(
             clean(&["x", "x", "x"], &[], "en"),
@@ -1202,5 +1265,126 @@ mod tests {
                 .collect();
             assert_eq!(chapter_titles(&names, case[1].as_str().unwrap()), want, "{case}");
         }
+    }
+}
+
+#[cfg(test)]
+mod rule_fixes {
+    use super::*;
+    fn clean(names: &[&str], known: &[&str], lang: &str) -> Vec<String> {
+        let known: Vec<String> = known.iter().map(|k| k.to_string()).collect();
+        clean_titles(names, &known, lang).names
+    }
+
+    #[test]
+    fn a_short_extension_keeps_its_dot() {
+        // "MeinSchatz.ql" was "MeinSchatz ql": the dot became a space although the name is no scene name
+        let out = clean(&["MeinSchatz.ql", "Zweites Kapitel", "Drittes Kapitel"], &[], "de");
+        assert_eq!(out[0], "MeinSchatz.ql");
+    }
+
+    #[test]
+    fn a_scene_name_still_loses_its_dots() {
+        let out = clean(
+            &[
+                "Harry.Potter.Kapitel.1",
+                "Harry.Potter.Kapitel.2",
+                "Harry.Potter.Kapitel.3",
+            ],
+            &[],
+            "de",
+        );
+        assert!(
+            !out.iter().any(|n| n.contains('.') && n.contains("Harry.Potter")),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn counters_only_are_numbered_not_shown_as_numbers() {
+        // "Das Dorf der Mörder 01-01" after the book's title is cut: "01-01" says nothing, it is numbered
+        let out = clean(
+            &[
+                "Das Dorf der Mörder 01-01",
+                "Das Dorf der Mörder 01-02",
+                "Das Dorf der Mörder 01-03",
+            ],
+            &["Das Dorf der Mörder"],
+            "de",
+        );
+        assert_eq!(out, vec!["Kapitel 1", "Kapitel 2", "Kapitel 3"]);
+    }
+
+    #[test]
+    fn a_series_name_and_dashes_before_the_counter_leave_numbers() {
+        // "Sneijder & Nemez 6--0001": the series is cut, "6--0001" says nothing
+        let names: Vec<String> = (1..=6).map(|i| format!("Sneijder & Nemez 6--{i:04}")).collect();
+        let out = clean(
+            &names.iter().map(String::as_str).collect::<Vec<_>>(),
+            &["Todesschmerz", "Sneijder & Nemez"],
+            "de",
+        );
+        assert_eq!(
+            out,
+            [
+                "Kapitel 1",
+                "Kapitel 2",
+                "Kapitel 3",
+                "Kapitel 4",
+                "Kapitel 5",
+                "Kapitel 6"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_domain_and_a_trailing_part_number_keep_their_dot() {
+        let out = clean(&["Intro", "This-is-my-space-so-fuck-off.com", "Outro.2"], &[], "de");
+        assert_eq!(out[1], "This-is-my-space-so-fuck-off.com");
+        assert_eq!(out[2], "Outro.2");
+    }
+
+    #[test]
+    fn doubles_get_a_part_number_not_their_position() {
+        let mut names = vec!["Eins", "Zwei", "Drei", "Vier", "Fünf", "Sechs"];
+        names.extend(["Woche 4 Raus aus dem Angstkreislauf…"; 3]);
+        let out = clean(&names, &[], "de");
+        assert_eq!(out[6], "Woche 4 Raus aus dem Angstkreislauf… (Teil 1)");
+        assert_eq!(out[8], "Woche 4 Raus aus dem Angstkreislauf… (Teil 3)");
+        assert_eq!(out[0], "Eins");
+    }
+
+    #[test]
+    fn a_position_put_in_front_by_an_earlier_tidy_up_is_removed() {
+        let out = clean(
+            &[
+                "Alpha",
+                "Beta",
+                "Gamma",
+                "Delta",
+                "Epsilon",
+                "Zeta",
+                "Eta",
+                "Theta",
+                "9: Doppel-D",
+            ],
+            &[],
+            "de",
+        );
+        assert_eq!(out[8], "Doppel-D");
+    }
+
+    #[test]
+    fn a_long_id_after_the_title_is_cut() {
+        let out = clean(
+            &[
+                "01. Der Sammler 103545913",
+                "02. Die Experten 103545924",
+                "03. Der Journalist 103546031",
+            ],
+            &[],
+            "de",
+        );
+        assert_eq!(out, ["Der Sammler", "Die Experten", "Der Journalist"]);
     }
 }

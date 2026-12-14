@@ -44,7 +44,8 @@ const WEIGHTS: [(&str, i64); 11] = [
 /// from Audible's ratings.)
 pub fn group_of(code: &str) -> Option<&'static str> {
     match code {
-        "chapters" | "chapters_part" | "no_chapters" => Some("chapters"),
+        // "no_chapters" has no tile: renaming cannot add chapters to a book that has none
+        "chapters" | "chapters_part" => Some("chapters"),
         "no_cover" | "no_year" | "no_narrator" => Some("details"),
         "no_asin" | "runtime_off" => Some("match"),
         "copies" | "leftovers" => Some("duplicates"),
@@ -820,5 +821,13 @@ mod tests {
             !judge(&entry(), &json!({"release_date": "2020"}), &[], 600.0, "Kurz").contains(&"no_chapters".to_string())
         );
         assert!(score_of(&["no_cover".into(), "no_year".into(), "chapters".into()]) < 50);
+    }
+
+    #[test]
+    fn a_book_without_chapters_is_not_offered_for_renaming() {
+        // renaming needs two chapters to work on: "no_chapters" stays a finding but has no tidy-up tile
+        assert_eq!(group_of("no_chapters"), None);
+        assert!(!in_group(&["no_chapters".to_string()], "chapters"));
+        assert_eq!(group_of("chapters"), Some("chapters"));
     }
 }
