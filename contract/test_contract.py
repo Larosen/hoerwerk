@@ -45,9 +45,12 @@ def age(folder, days=40):
 
 
 def kept_dates(test, folder, old):
-    """Every file and the folder carry the date they had (a file that is new gets the book's date)."""
+    """Every file and the folder carry the date they had (a file that is new gets the book's date). A picture is the
+    exception: it keeps the date of its change, which is what tells the page that the cover is new."""
     for root, dirs, files in os.walk(folder):
         for name in files + dirs:
+            if name.startswith("cover."):
+                continue
             test.assertAlmostEqual(os.stat(os.path.join(root, name)).st_mtime, old, delta=1, msg=name)
     test.assertAlmostEqual(os.stat(folder).st_mtime, old, delta=1, msg="the folder")
 
@@ -1684,6 +1687,9 @@ class Processing(ContractTest):
         book = next(b for b in self.admin.get("/api/library/books?limit=500")["books"] if b["path"] == rel)
         self.assertTrue(book["cover"])
         self.assertAlmostEqual(book["mtime"], old, delta=1)
+        # the cover's address changes with the picture although the book keeps its date: the browser keeps covers
+        # for a day, so a new picture under the old address would not show
+        self.assertGreater(book["cover_v"], old + 86400, book)
 
     def test_select_all_and_delete_several_books(self):
         """"Select all" gets the paths of every match (not only the shown ones); several books go in one call."""
