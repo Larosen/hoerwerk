@@ -281,6 +281,7 @@ class FakeMediaServers:
         import http.server
         import threading
         self.calls = []
+        self.bodies = []                       # (method, path, JSON body) of every call that sent one
         self.extra_items = []                  # further library items a test puts in (id, relPath, path)
         self.plex_albums = []                  # Plex albums: {ratingKey, addedAt, tracks: [{ratingKey, addedAt, file}]}
         self.on_refresh = None                 # called when Hörwerk asks Plex to read the files
@@ -296,8 +297,22 @@ class FakeMediaServers:
                 path = urllib.parse.urlparse(self.path).path
                 out, status = {}, 200
                 now_ms = int(time.time() * 1000)
-                if path == "/login":
-                    sent = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+                sent = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+                if sent:
+                    fake.bodies.append((self.command, path, sent))
+                item = next((i for i in fake.extra_items if path.startswith(f"/api/items/{i['id']}")), None)
+                if item and path == f"/api/items/{item['id']}/cover":
+                    # as Audiobookshelf: a cover must be a file it has read in; the same path again changes nothing
+                    media = item.setdefault("media", {})
+                    if self.command == "DELETE":
+                        media["coverPath"] = None
+                    elif sent.get("cover") not in [f["metadata"]["path"] for f in item.get("libraryFiles", [])]:
+                        status, out = 500, "Invalid cover path"
+                    else:
+                        media["coverPath"] = sent["cover"]
+                elif item and path == f"/api/items/{item['id']}" and self.command == "GET":
+                    out = item
+                elif path == "/login":
                     if sent == {"username": "eva", "password": "richtig"}:
                         out = {"user": {"id": "abs-eva", "username": "eva"}}
                     else:
@@ -335,14 +350,14 @@ class FakeMediaServers:
                     out = {"MediaContainer": {"Directory": [
                         {"key": "1", "title": "Filme", "type": "movie"},
                         {"key": "7", "title": "Hörbücher", "type": "artist", "Location": [{"path": "/audiobooks"}]}]}}
-                body = json.dumps(out).encode()
+                body = json.dumps(out).encode() if not isinstance(out, str) else out.encode()
                 self.send_response(status)
-                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Type", "application/json" if not isinstance(out, str) else "text/plain")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
 
-            do_GET = do_POST = do_PUT = do_DELETE = answer
+            do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = answer
 
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
@@ -488,9 +503,9 @@ class FakeIdP:
                 pass
 
             def send(self, status: int, out: dict):
-                body = json.dumps(out).encode()
+                body = json.dumps(out).encode() if not isinstance(out, str) else out.encode()
                 self.send_response(status)
-                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Type", "application/json" if not isinstance(out, str) else "text/plain")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)

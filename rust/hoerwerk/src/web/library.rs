@@ -507,6 +507,8 @@ fn set_cover(app: &Arc<App>, rel: &str, folder: &Path, data: Vec<u8>, ctype: &st
     // an own picture: this is the admin's own work (a recording or a conference nobody sells, a cover made by hand).
     // The picture stays, and the book is not matched, completed or flagged by itself – nothing replaces it later
     app.health.settle(&app.db, rel, &crate::health::SETTLEABLE, "cover");
+    // Audiobookshelf would keep showing its copies of the old picture
+    app.abs.cover_changed(rel, name);
     crate::mediaservers::request_scans(app);
     Ok(())
 }

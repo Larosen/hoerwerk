@@ -1999,6 +1999,46 @@ class Processing(ContractTest):
             self.admin.call("PUT", "/api/sources", {"plex": {"url": ""}})
             fake.close()
 
+    def test_an_own_cover_reaches_audiobookshelf(self):
+        """Audiobookshelf keeps its resized copies of a cover until the cover is set anew through its API – a
+        cover.jpg rewritten in place goes unnoticed and the old picture stays in the library. After its scan the
+        cover is set again (taken off first when it is the same path, so the copies go), so the new one shows."""
+        jpeg = b"\xff\xd8\xff\xe0" + b"\x00" * 64 + b"\xff\xd9"
+        fake = FakeMediaServers()
+        try:
+            self.admin.call("PUT", "/api/sources", {"abs": {"url": fake.url, "token": "abs-geheim-123", "library": "lib-books"}})
+            self.book("Anna Autorin - Neu bebildert", "Neu bebildert")
+            job = self.job("Anna Autorin - Neu bebildert")
+            self.assertEqual(job["status"], "done", job)
+            rel = os.path.relpath(os.path.dirname(job["dest"]), self.server.library)
+            path = "/audiobooks/" + rel
+            entry = {"id": "li-bild", "relPath": rel, "path": path, "isMissing": False,
+                     "media": {"coverPath": path + "/cover.jpg", "metadata": {"title": "Neu bebildert", "authorName": "Anna Autorin"}},
+                     "libraryFiles": [{"metadata": {"path": path + "/" + os.path.basename(job["dest"])}}]}
+            fake.extra_items.append(entry)
+            status, _, body = self.server.request("PUT", f"/api/library/cover?path={quote(rel)}", raw=jpeg,
+                                                  headers={**OWN, "Content-Type": "application/octet-stream"},
+                                                  cookie=self.admin.cookie)
+            self.assertEqual(status, 200, body)
+
+            def cover_calls():
+                return [(c[0], c[1]) for c in fake.calls if c[1].startswith("/api/items/li-bild/cover")]
+            # Audiobookshelf's scan has not read the file yet: the cover is left alone (no book without a picture)
+            self.admin.wait(lambda: any(c[1] == "/api/items/li-bild" for c in fake.calls) or None, 75,
+                            what="item looked at after the scan")
+            self.assertEqual(cover_calls(), [])
+            # once it has: taken off (the resized copies go) and set again
+            entry["libraryFiles"].append({"metadata": {"path": path + "/cover.jpg"}})
+            self.admin.wait(lambda: ("PATCH", "/api/items/li-bild/cover") in cover_calls() or None, 75,
+                            what="cover set again in Audiobookshelf")
+            self.assertEqual(cover_calls(), [("DELETE", "/api/items/li-bild/cover"), ("PATCH", "/api/items/li-bild/cover")])
+            self.assertIn(("PATCH", "/api/items/li-bild/cover", {"cover": path + "/cover.jpg"}), fake.bodies)
+            self.assertEqual(entry["media"]["coverPath"], path + "/cover.jpg")
+            self.assertTrue(all(c[2] == "Bearer abs-geheim-123" for c in fake.calls if c[1].startswith("/api/items/")))
+        finally:
+            self.admin.call("PUT", "/api/sources", {"abs": {"url": ""}})
+            fake.close()
+
     def test_reconciliation_shows_books_audiobookshelf_does_not_know(self):
         """Both ways: a filed book Audiobookshelf has no item for is listed, and goes from the list once it has."""
         fake = FakeMediaServers()

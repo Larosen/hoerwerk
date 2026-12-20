@@ -2245,5 +2245,6 @@
  "Das ist kein einzelnes Hörbuch": "This is not a single audiobook",
  "Die Anfrage gibt es nicht mehr – die Liste ist neu geladen": "This request is gone – the list has been reloaded",
  "Die Kritikseiten sind gerade nicht erreichbar": "The review sites cannot be reached right now",
- "Ungültige Laufzeit": "Invalid running time"
+ "Ungültige Laufzeit": "Invalid running time",
+ "Cover übernommen: {path}": "Cover taken over: {path}"
 }
