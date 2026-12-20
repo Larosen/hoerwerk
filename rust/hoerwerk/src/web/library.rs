@@ -509,6 +509,7 @@ fn set_cover(app: &Arc<App>, rel: &str, folder: &Path, data: Vec<u8>, ctype: &st
     app.health.settle(&app.db, rel, &crate::health::SETTLEABLE, "cover");
     // Audiobookshelf would keep showing its copies of the old picture
     app.abs.cover_changed(rel, name);
+    app.plex.cover_changed(rel, name);
     crate::mediaservers::request_scans(app);
     Ok(())
 }

@@ -471,6 +471,7 @@ fn fill_from(
             && let Some(name) = written.iter().find(|w| w.starts_with("cover."))
         {
             app.abs.cover_changed(rel, name);
+            app.plex.cover_changed(rel, name);
         }
     }
     if folder.join(tagger::METADATA_FILE).is_file() {

@@ -281,7 +281,7 @@ class FakeMediaServers:
         import http.server
         import threading
         self.calls = []
-        self.bodies = []                       # (method, path, JSON body) of every call that sent one
+        self.bodies = []                       # (method, path, JSON body – or the bytes) of every call that sent one
         self.extra_items = []                  # further library items a test puts in (id, relPath, path)
         self.plex_albums = []                  # Plex albums: {ratingKey, addedAt, tracks: [{ratingKey, addedAt, file}]}
         self.on_refresh = None                 # called when Hörwerk asks Plex to read the files
@@ -297,9 +297,14 @@ class FakeMediaServers:
                 path = urllib.parse.urlparse(self.path).path
                 out, status = {}, 200
                 now_ms = int(time.time() * 1000)
-                sent = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+                raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                try:
+                    sent = json.loads(raw or b"{}")
+                except ValueError:
+                    sent = raw
                 if sent:
                     fake.bodies.append((self.command, path, sent))
+                query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
                 item = next((i for i in fake.extra_items if path.startswith(f"/api/items/{i['id']}")), None)
                 if item and path == f"/api/items/{item['id']}/cover":
                     # as Audiobookshelf: a cover must be a file it has read in; the same path again changes nothing
@@ -338,8 +343,17 @@ class FakeMediaServers:
                         fake.on_refresh()
                 elif path == "/library/sections/7/all" and self.command == "GET":
                     albums = sorted(fake.plex_albums, key=lambda a: -a["addedAt"])
+                    if "title" in query:            # as Plex: a part of the title, any case
+                        albums = [a for a in albums if query["title"][0].lower() in a.get("title", "").lower()]
                     out = {"MediaContainer": {"Metadata": [{"ratingKey": a["ratingKey"], "addedAt": a["addedAt"]}
                                                            for a in albums]}}
+                elif path.startswith("/library/metadata/") and path.endswith("/posters") and self.command == "POST":
+                    key = urllib.parse.unquote(path.split("/")[3])
+                    album = next((a for a in fake.plex_albums if a["ratingKey"] == key), None)
+                    if album is None:
+                        status = 404
+                    else:                           # as Plex: an uploaded picture is the one shown
+                        album["thumb"] = raw
                 elif path.startswith("/library/metadata/") and path.endswith("/children"):
                     key = urllib.parse.unquote(path.split("/")[3])
                     tracks = next((a["tracks"] for a in fake.plex_albums if a["ratingKey"] == key), [])
