@@ -720,6 +720,19 @@ fn account_for(
     Ok(Some(uid))
 }
 
+/// A random password the rules accept for this name: drawn again while it holds the name (a short name such as
+/// "max" is in a few of every thousand) or anything else the rules refuse.
+fn usable_password(name: &str, mut draw: impl FnMut() -> String) -> String {
+    let mut pw = draw();
+    for _ in 0..100 {
+        if crate::accounts::password_problems(&pw, name).is_empty() {
+            break;
+        }
+        pw = draw();
+    }
+    pw
+}
+
 /// A new account for someone the provider knows: a free name, a random password nobody knows, family rights.
 fn create_account(app: &App, cfg: &Config, wanted: &str, email: &str, groups: &[String]) -> Result<i64, Fail> {
     let base: String = {
@@ -745,7 +758,7 @@ fn create_account(app: &App, cfg: &Config, wanted: &str, email: &str, groups: &[
     } else {
         "user"
     };
-    let password = format!("{}{}", oidc::random_token(), oidc::random_token());
+    let password = usable_password(&name, || format!("{}{}", oidc::random_token(), oidc::random_token()));
     let user = app
         .accounts
         .create(&app.db, &name, &password, role, &json!({}), &Value::Null)
@@ -865,6 +878,18 @@ mod tests {
             "/x\ny",
         ] {
             assert_eq!(safe_next(bad), "/", "{bad:?}");
+        }
+    }
+    #[test]
+    fn the_random_password_of_a_new_account_passes_the_rules_for_its_name() {
+        // a random password that holds the name ("…xMaX…" for "max") is refused by the rules – the sign-in failed
+        let mut drawn = vec!["Ab1-xMaXq7Zk0pLw9sTn".to_string(), "Ab1-q7Zk0pLw9sTnVr8y".to_string()].into_iter();
+        let pw = usable_password("max", || drawn.next().unwrap_or_default());
+        assert_eq!(pw, "Ab1-q7Zk0pLw9sTnVr8y");
+        assert!(crate::accounts::password_problems(&pw, "max").is_empty());
+        for name in ["max", "Eva", "ann", "x"] {
+            let pw = usable_password(name, || format!("{}{}", oidc::random_token(), oidc::random_token()));
+            assert!(crate::accounts::password_problems(&pw, name).is_empty(), "{name}: {pw}");
         }
     }
 }
