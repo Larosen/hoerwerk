@@ -1508,6 +1508,42 @@ class Processing(ContractTest):
         self.assertEqual([c["tags"]["title"] for c in probe["chapters"]], [f"Kapitel {i}" for i in range(1, 4)])
         self.assertNotIn(rel, [b["path"] for b in self.admin.get("/api/library/books?issue=chapters&limit=500")["books"]])
 
+    def test_chapters_of_a_book_in_two_m4bs_with_a_bonus_track(self):
+        """What the check reports the button can also tidy up: a book in two M4Bs, with an MP3 beside them. (It said
+        "only for a single M4B", and the book stayed under "Kapitel" for good.)"""
+        tags = {"artist": "Zoe Zwei", "album_artist": "Zoe Zwei", "album": "Zwei Teile", "genre": "Hörbuch"}
+        deliver(self.server.inbox, "Zoe Zwei - Zwei Teile",
+                {f"{i + 1:02d}.mp3": {**tags, "title": f"Teil {i + 1}", "track": str(i + 1)} for i in range(3)})
+        job = self.job("Zoe Zwei - Zwei Teile")
+        self.assertEqual(job["status"], "done", job)
+        folder = os.path.dirname(job["dest"])
+        rel = os.path.relpath(folder, self.server.library)
+        files = [os.path.join(folder, f"Zwei Teile {n}.m4b") for n in (1, 2)]
+        for n, file in enumerate(files):
+            meta = os.path.join(self.server.dir, f"zwei{n}.ffmeta")
+            with open(meta, "w", encoding="utf-8") as fh:
+                fh.write(";FFMETADATA1\n")
+                for i in range(3):
+                    fh.write(f"[CHAPTER]\nTIMEBASE=1/1000\nSTART={i * 1000}\nEND={(i + 1) * 1000}\ntitle=Zwei Teile{n * 3 + i + 1:03d}\n")
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", job["dest"], "-i", meta, "-map", "0:a", "-map_metadata", "0",
+                            "-map_chapters", "1", "-c:a", "aac", "-b:a", f"{64 + 32 * n}k", "-f", "mp4", file], check=True)
+        os.remove(job["dest"])
+        tone(os.path.join(folder, "00 Bonus.mp3"), seconds=2, tags={**tags, "title": "Bonus"})
+        self.admin.call("POST", "/api/library/scan")
+        self.admin.wait(lambda: not self.admin.get("/api/library/books?limit=1").get("scanning"), what="library scan")
+        self.admin.call("POST", "/api/library/check", {"on": True})
+        listed = lambda: [b["path"] for b in self.admin.get("/api/library/books?issue=chapters&limit=500")["books"]]   # noqa: E731
+        self.admin.wait(lambda: rel in listed(), seconds=90, what="the book on the chapters tile")
+        pre = self.admin.call("POST", "/api/library/chapters", {"path": rel, "apply": False})
+        self.assertEqual([c["to"] for c in pre["rows"]], [f"Kapitel {i}" for i in range(1, 7)], pre)
+        out = self.admin.call("POST", "/api/library/chapters", {"path": rel})
+        self.assertEqual(out["changed"], 6, out)
+        for n, file in enumerate(files):
+            probe = json.loads(subprocess.run(["ffprobe", "-v", "error", "-print_format", "json", "-show_chapters", file],
+                                              capture_output=True, text=True, check=True).stdout)
+            self.assertEqual([c["tags"]["title"] for c in probe["chapters"]], [f"Kapitel {n * 3 + i}" for i in (1, 2, 3)])
+        self.assertNotIn(rel, listed())
+
     def test_library_enrich_and_correct_take_many_books_in_one_call(self):
         """Adding details to many books is one call, worked through by the server (status in the check); several books
         go back for a correction in one call too, and what cannot be queued is named."""

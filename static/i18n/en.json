@@ -1386,7 +1386,6 @@
  "besser als vorhanden": "better than the one there",
  "nicht besser als vorhanden": "not better than the one there",
  "{n} passende Releases, keins besser als das vorhandene ({have}) – neuer Versuch in {h} h": "{n} fitting releases, none better than the one there ({have}) – next try in {h} h",
- "Kapitel aufräumen geht nur bei einer einzelnen M4B": "Tidying chapters only works for a single M4B",
  "Reihenfolge unsicher: {why}": "Order uncertain: {why}",
  "Track-Nummer in „{file}“ passt nicht zur Reihenfolge der Dateinamen": "The track number in “{file}” doesn't match the order of the file names",
  "{n} Kapitelnamen aufgeräumt: {first} … {last}": "{n} chapter names tidied: {first} … {last}",
@@ -2260,5 +2259,6 @@
  "{n} mögliche Releases, keines eindeutig ({why}) – bitte unter „Releases“ wählen": "{n} possible releases, none certain ({why}) – please choose under “Releases”",
  "„{word}“ im Namen": "“{word}” in the name",
  "„{word}“ fehlt im Namen": "“{word}” is missing in the name",
- "Hörspiel oder Lesung? Der Name sagt es nicht": "Radio play or reading? The name does not say"
+ "Hörspiel oder Lesung? Der Name sagt es nicht": "Radio play or reading? The name does not say",
+ "Kapitel aufräumen geht nur bei einer M4B": "Tidying chapters only works for an M4B"
 }
