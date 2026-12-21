@@ -719,7 +719,15 @@ impl Abs {
 // -- Plex ---------------------------------------------------------------------------------------------
 
 fn plex_call(method: &str, url: &str, token: &str) -> Res<Value> {
-    let r = http::Call::new(method, url)
+    plex_send(method, url, token, None)
+}
+
+fn plex_send(method: &str, url: &str, token: &str, body: Option<(&str, Vec<u8>)>) -> Res<Value> {
+    let mut call = http::Call::new(method, url);
+    if let Some((ctype, data)) = body {
+        call = call.body(ctype, data);
+    }
+    let r = call
         .header("X-Plex-Token", token)
         .header("Accept", "application/json")
         .header("X-Plex-Product", "Hoerwerk")
@@ -750,6 +758,9 @@ pub struct Plex {
     /// books Hörwerk rewrote (folder relative to the library -> when first seen, when rewritten): Plex may take a
     /// changed file for a new one and put the book under "recently added" – it gets its date back after the scan
     kept: Mutex<BTreeMap<String, (f64, f64)>>,
+    /// book folders Hörwerk gave a new picture (with its file name and since when): Plex keeps showing the picture
+    /// it chose before, so after the scan the new one is uploaded to the book's album and locked there
+    covers: Mutex<BTreeMap<String, (String, f64)>>,
 }
 
 /// Plex's date of a rewritten book is put back when it is this much later than the time Hörwerk first saw it.
@@ -762,7 +773,134 @@ impl Plex {
             debounce: Debounce::new(),
             last: Arc::new(Mutex::new(None)),
             kept: Mutex::new(BTreeMap::new()),
+            covers: Mutex::new(BTreeMap::new()),
         }
+    }
+
+    /// Hörwerk put a new picture (`name`: cover.jpg or cover.png) into this book folder.
+    pub fn cover_changed(&self, rel: &str, name: &str) {
+        let rel = rel.trim_matches('/');
+        if self.configured() && !rel.is_empty() && rel != "." {
+            self.covers
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(rel.to_string(), (name.to_string(), now()));
+        }
+    }
+
+    /// After a scan: the new pictures are uploaded to their books' albums – Plex shows an uploaded picture – and the
+    /// picture is locked, so a refresh does not put an older one back. An album is looked for by its title
+    /// (`title_of` the folder) and among the newest, and taken only when its tracks lie in that folder; one Plex
+    /// has not read in yet is tried at a later scan. Returns how many were set. Blocking.
+    pub fn refresh_covers(&self, root: &std::path::Path, title_of: &dyn Fn(&str) -> String) -> Res<usize> {
+        let pending: BTreeMap<String, (String, f64)> =
+            std::mem::take(&mut *self.covers.lock().unwrap_or_else(|p| p.into_inner()));
+        if pending.is_empty() || !self.configured() || root.as_os_str().is_empty() {
+            return Ok(0);
+        }
+        self.wait_scanned();
+        let c = self.load();
+        let (b, key, token) = (
+            base(&text_of(&c["url"])),
+            quote(&text_of(&c["section"])),
+            text_of(&c["token"]),
+        );
+        let mut later = BTreeMap::new();
+        let mut n = 0;
+        let mut failed = None;
+        for (rel, (name, since)) in pending {
+            let Ok(data) = std::fs::read(root.join(&rel).join(&name)) else {
+                continue; // the picture is gone again
+            };
+            match self.album_of(&key, &rel, &title_of(&rel)) {
+                Ok(Some(id)) => {
+                    let ctype = if name.ends_with(".png") {
+                        "image/png"
+                    } else {
+                        "image/jpeg"
+                    };
+                    let set = plex_send(
+                        "POST",
+                        &format!("{b}/library/metadata/{}/posters", quote(&id)),
+                        &token,
+                        Some((ctype, data)),
+                    )
+                    .and_then(|_| {
+                        plex_call(
+                            "PUT",
+                            &format!("{b}/library/sections/{key}/all?type=9&id={}&thumb.locked=1", quote(&id)),
+                            &token,
+                        )
+                    });
+                    match set {
+                        Ok(_) => {
+                            n += 1;
+                            text::info("Plex", &t("Cover übernommen: {path}", &[("path", &rel)]));
+                        }
+                        Err(e) => {
+                            failed = Some(e);
+                            later.insert(rel, (name, since));
+                        }
+                    }
+                }
+                Ok(None) => {
+                    later.insert(rel, (name, since));
+                }
+                Err(e) => {
+                    failed = Some(e);
+                    later.insert(rel, (name, since));
+                }
+            }
+        }
+        let t0 = now();
+        let mut covers = self.covers.lock().unwrap_or_else(|p| p.into_inner());
+        for (rel, (name, since)) in later {
+            if t0 - since < 86_400.0 {
+                covers.entry(rel).or_insert((name, since)); // a newer picture noted meanwhile wins
+            }
+        }
+        drop(covers);
+        match failed {
+            Some(e) => Err(e),
+            None => Ok(n),
+        }
+    }
+
+    /// The rating key of the album whose tracks lie in the book folder `rel`: among those of its title, else among
+    /// the newest of the section.
+    fn album_of(&self, key: &str, rel: &str, title: &str) -> Res<Option<String>> {
+        let one = BTreeMap::from([(rel.to_string(), ())]);
+        let mut looks = Vec::new();
+        if !title.trim().is_empty() {
+            looks.push(format!(
+                "/library/sections/{key}/all?type=9&{}",
+                crate::audible::form(&[("title", title.trim().to_string())])
+            ));
+        }
+        looks.push(format!(
+            "/library/sections/{key}/all?type=9&sort=addedAt:desc&X-Plex-Container-Start=0&X-Plex-Container-Size=50"
+        ));
+        let mut seen = BTreeSet::new();
+        for look in looks {
+            let albums = self.get(&look)?;
+            for album in albums["MediaContainer"]["Metadata"].as_array().into_iter().flatten() {
+                let id = text_of(&album["ratingKey"]);
+                if id.is_empty() || !seen.insert(id.clone()) {
+                    continue;
+                }
+                let tracks = self.get(&format!("/library/metadata/{}/children", quote(&id)))?;
+                let inside = tracks["MediaContainer"]["Metadata"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .flat_map(part_files)
+                    .any(|f| kept_folder(&one, &f).is_some());
+                if inside {
+                    return Ok(Some(id));
+                }
+            }
+        }
+        Ok(None)
     }
 
     /// Hörwerk rewrote this book (tags, chapters, cover, filed anew): it is not new.
@@ -1367,6 +1505,11 @@ pub fn request_scans(app: &Arc<crate::app::App>) {
             }
             // a book Hörwerk only rewrote stays where it was under "recently added"
             if let Err(e) = a.plex.restore_added() {
+                text::warn("Plex", &e.message);
+            }
+            // a new picture Hörwerk put in is the one Plex shows
+            let title_of = |rel: &str| a.library.entry(rel).map(|e| text_of(&e["title"])).unwrap_or_default();
+            if let Err(e) = a.plex.refresh_covers(&a.library.root, &title_of) {
                 text::warn("Plex", &e.message);
             }
         });

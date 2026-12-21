@@ -1981,8 +1981,9 @@ class Processing(ContractTest):
             self.admin.wait(lambda: refreshes() > before, 75, what="scan after the new cover")
 
             def edits():
-                return [urllib.parse.parse_qs(urllib.parse.urlparse(c[1]).query) for c in fake.calls
-                        if c[0] == "PUT" and c[1].startswith("/library/sections/7/all")]
+                found = [urllib.parse.parse_qs(urllib.parse.urlparse(c[1]).query) for c in fake.calls
+                         if c[0] == "PUT" and c[1].startswith("/library/sections/7/all")]
+                return [e for e in found if "addedAt.value" in e]      # not the cover's lock
             self.admin.wait(lambda: len(edits()) >= 2, 30, what="dates put back")
             time.sleep(1)
             got = sorted((e["type"][0], e["id"][0]) for e in edits())
@@ -2037,6 +2038,42 @@ class Processing(ContractTest):
             self.assertTrue(all(c[2] == "Bearer abs-geheim-123" for c in fake.calls if c[1].startswith("/api/items/")))
         finally:
             self.admin.call("PUT", "/api/sources", {"abs": {"url": ""}})
+            fake.close()
+
+    def test_an_own_cover_reaches_plex(self):
+        """Plex keeps every picture it once had and shows the one chosen: the new cover is uploaded to the book's
+        album after the scan (Plex shows an uploaded picture) and locked, so a refresh does not swap it back."""
+        jpeg = b"\xff\xd8\xff\xe0" + b"\x01" * 64 + b"\xff\xd9"
+        fake = FakeMediaServers()
+        try:
+            self.admin.call("PUT", "/api/sources", {"plex": {"url": fake.url, "token": "plex-geheim-456", "section": "7"}})
+            self.book("Anna Autorin - Neues Bild", "Neues Bild")
+            job = self.job("Anna Autorin - Neues Bild")
+            self.assertEqual(job["status"], "done", job)
+            rel = os.path.relpath(os.path.dirname(job["dest"]), self.server.library)
+            old = int(time.time()) - 30 * 86400
+            album = {"ratingKey": "a-bild", "title": "Neues Bild", "addedAt": old, "thumb": b"alt", "tracks": [
+                {"ratingKey": "t-bild", "addedAt": old, "file": f"/audiobooks/{rel}/{os.path.basename(job['dest'])}"}]}
+            # another book of the same name elsewhere is left alone
+            other = {"ratingKey": "a-anders", "title": "Neues Bild", "addedAt": old, "thumb": b"anders", "tracks": [
+                {"ratingKey": "t-anders", "addedAt": old, "file": "/audiobooks/Bert Neu/Neues Bild/Neues Bild.m4b"}]}
+            fake.plex_albums[:] = [other, album]
+            status, _, body = self.server.request("PUT", f"/api/library/cover?path={quote(rel)}", raw=jpeg,
+                                                  headers={**OWN, "Content-Type": "application/octet-stream"},
+                                                  cookie=self.admin.cookie)
+            self.assertEqual(status, 200, body)
+
+            def locked():
+                return [urllib.parse.parse_qs(urllib.parse.urlparse(c[1]).query) for c in fake.calls
+                        if c[0] == "PUT" and c[1].startswith("/library/sections/7/all") and "thumb.locked" in c[1]]
+            self.admin.wait(lambda: locked() or None, 75, what="cover locked in Plex")
+            self.assertEqual(album["thumb"], jpeg)
+            self.assertEqual(other["thumb"], b"anders")
+            self.assertEqual([(e["type"], e["id"], e["thumb.locked"]) for e in locked()], [(["9"], ["a-bild"], ["1"])])
+            uploads = [c for c in fake.calls if c[0] == "POST" and c[1].endswith("/posters")]
+            self.assertEqual([(c[1], c[3]) for c in uploads], [("/library/metadata/a-bild/posters", "plex-geheim-456")])
+        finally:
+            self.admin.call("PUT", "/api/sources", {"plex": {"url": ""}})
             fake.close()
 
     def test_reconciliation_shows_books_audiobookshelf_does_not_know(self):
