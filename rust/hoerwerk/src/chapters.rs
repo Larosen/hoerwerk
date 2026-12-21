@@ -925,6 +925,14 @@ fn settle(names: Vec<String>, counters: &[Option<u64>], lang: &str) -> (Vec<Stri
         let all = (0..n).map(|i| crate::encoder::chapter_name(number(i), lang)).collect();
         return (all, vec![Some("all_numbered"); n]);
     }
+    // two long names can be the same only once they are cut: they are told apart now, not by the next tidy-up
+    let short: Vec<String> = names.iter().map(|x| shorten(&DOTS.replace_all(x, "…"))).collect();
+    let mut taken: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for (name, e) in short.iter().zip(&empty) {
+        if !e {
+            *taken.entry(name.to_lowercase()).or_default() += 1;
+        }
+    }
     let mut why = vec![None; n];
     let mut ordinal: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let out = names
@@ -943,17 +951,21 @@ fn settle(names: Vec<String>, counters: &[Option<u64>], lang: &str) -> (Vec<Stri
                     why[i] = Some("numbered");
                     crate::encoder::chapter_name(own.unwrap_or_else(|| number(i)), lang)
                 }
-            } else if double[i] {
+            } else if taken.get(&short[i].to_lowercase()).is_some_and(|c| *c > 1) {
                 why[i] = Some("double");
-                let k = ordinal.entry(name.to_lowercase()).or_default();
-                *k += 1;
-                format!("{} ({} {k})", shorten(&name), part_word(lang))
+                let k = ordinal.entry(short[i].to_lowercase()).or_default();
+                loop {
+                    *k += 1;
+                    let numbered = with_suffix(&short[i], &format!(" ({} {k})", part_word(lang)));
+                    if !taken.contains_key(&numbered.to_lowercase()) {
+                        break numbered;
+                    }
+                }
             } else {
-                let short = shorten(&name);
-                if short != name {
+                if short[i] != name {
                     why[i] = Some("shortened");
                 }
-                short
+                short[i].clone()
             }
         })
         .collect();
@@ -971,14 +983,35 @@ fn part_word(lang: &str) -> String {
     }
 }
 
-/// Longer than 80 characters: cut at the end of a word, with "…".
+/// The part number at the end of a name, as `settle` writes it.
+static PART_SUFFIX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(.*\S)( \((?:Teil|Part|Partie|Parte|Deel) \d{1,4}\))$").expect("valid regex"));
+static DOTS: LazyLock<Regex> = LazyLock::new(|| Regex::new("…{2,}").expect("valid regex"));
+
+/// Longer than 80 characters: cut at the end of a word, with "…". A part number at the end stays: without it the
+/// parts would have the same name again, and the next tidy-up would number them anew.
 fn shorten(name: &str) -> String {
     if name.chars().count() <= MAX_LEN {
         return name.to_string();
     }
-    let cut: String = name.chars().take(MAX_LEN - 1).collect();
-    let at = cut.rfind(' ').filter(|i| *i > MAX_LEN / 2).unwrap_or(cut.len());
-    format!("{}…", cut[..at].trim_end_matches(is_sep))
+    match PART_SUFFIX.captures(name) {
+        Some(c) => with_suffix(&c[1], &c[2]),
+        None => cut_to(name, MAX_LEN),
+    }
+}
+
+/// `name` followed by `suffix`, together never longer than 80 characters: the name makes room.
+fn with_suffix(name: &str, suffix: &str) -> String {
+    format!("{}{suffix}", cut_to(name, MAX_LEN - suffix.chars().count()))
+}
+
+fn cut_to(name: &str, max: usize) -> String {
+    if name.chars().count() <= max {
+        return name.to_string();
+    }
+    let cut: String = name.chars().take(max - 1).collect();
+    let at = cut.rfind(' ').filter(|i| *i > max / 2).unwrap_or(cut.len());
+    format!("{}…", cut[..at].trim_end_matches(|c| is_sep(c) || c == '…'))
 }
 
 #[cfg(test)]
@@ -1410,5 +1443,71 @@ mod rule_fixes {
             "de",
         );
         assert_eq!(out, ["01. Der Sammler", "02. Die Experten", "03. Der Journalist"]);
+    }
+
+    /// A second tidy-up finds nothing left to do – else the book never leaves the "Chapters" task.
+    fn settled(names: &[&str]) -> Vec<String> {
+        let once = clean(names, &[], "de");
+        let refs: Vec<&str> = once.iter().map(String::as_str).collect();
+        assert_eq!(clean(&refs, &[], "de"), once, "a second run changes the names again");
+        assert!(once.iter().all(|n| n.chars().count() <= 80), "{once:?}");
+        once
+    }
+
+    const LONG: &str =
+        "Woche 4 Raus aus dem Angstkreislauf mit den Gedanken spielen, die Nerven beruhigen und den Alltag ordnen";
+    const OTHERS: [&str; 6] = ["Alpha", "Beta", "Gamma", "Delta", "Epsilon", "Zeta"];
+
+    #[test]
+    fn long_names_that_repeat_are_numbered_once_and_for_all() {
+        let mut names = OTHERS.to_vec();
+        names.extend([LONG; 3]);
+        let out = settled(&names);
+        assert!(out[6].starts_with("Woche 4 Raus aus dem Angstkreislauf"), "{}", out[6]);
+        assert!(
+            out[6].ends_with("… (Teil 1)") && out[8].ends_with("… (Teil 3)"),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn names_that_are_the_same_only_when_shortened_are_told_apart() {
+        let names: Vec<String> = ["eins", "zwei"].iter().map(|x| format!("{LONG} {x}")).collect();
+        let mut all = OTHERS.to_vec();
+        all.extend(names.iter().map(String::as_str));
+        let out = settled(&all);
+        assert!(
+            out[6].ends_with("… (Teil 1)") && out[7].ends_with("… (Teil 2)"),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn what_renaming_back_and_forth_left_behind_is_repaired() {
+        // both states a book was left in: cut to the same name, or numbered – with an "…" more every time
+        let base = "Woche 4 Raus aus dem Angstkreislauf mit den Gedanken spielen, die Nerven";
+        let (cut, one, two) = (
+            format!("{base}………"),
+            format!("{base}……… (Teil 1)"),
+            format!("{base}……… (Teil 2)"),
+        );
+        for pair in [[&cut, &cut], [&one, &two]] {
+            let mut names = OTHERS.to_vec();
+            names.extend(pair.iter().map(|x| x.as_str()));
+            let out = settled(&names);
+            assert!(!out[6].contains("……"), "{}", out[6]);
+            assert!(
+                out[6].ends_with("… (Teil 1)") && out[7].ends_with("… (Teil 2)"),
+                "{out:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_part_number_already_taken_is_not_given_again() {
+        let mut names = OTHERS.to_vec();
+        names.extend(["Der Weg", "Der Weg", "Der Weg (Teil 1)"]);
+        let out = settled(&names);
+        assert_eq!(out[6..], ["Der Weg (Teil 2)", "Der Weg (Teil 3)", "Der Weg (Teil 1)"]);
     }
 }

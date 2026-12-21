@@ -233,7 +233,7 @@ pub async fn tidy_chapters(app: Arc<App>, req: Req, _: Params) -> Reply {
         Ok(f) => f,
         Err(r) => return r,
     };
-    let audio = crate::media::collect_audio(&folder);
+    let audio = crate::library::own_audio(&folder);
     let [file] = audio.as_slice() else {
         return error(409, t("Kapitel aufräumen geht nur bei einer einzelnen M4B", &[]));
     };

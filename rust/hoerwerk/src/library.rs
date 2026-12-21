@@ -248,7 +248,7 @@ impl LibraryIndex {
     /// "added" time, the entry is up to date at once.
     pub fn refresh(&self, rel: &str) {
         let folder = self.root.join(rel);
-        let mut audio = media::collect_audio(&folder);
+        let mut audio = own_audio(&folder);
         audio.sort();
         let Some(mtime) = audio
             .iter()
@@ -1180,6 +1180,21 @@ fn unreadable_name(path: &Path) {
     }
 }
 
+/// The audio files of the book in `folder`, as the scan of the library groups them: its own and those of its discs
+/// ("CD1/…"). A folder with audio inside it is a book of its own – unless `folder` has no files itself.
+pub fn own_audio(folder: &Path) -> Vec<String> {
+    let all = media::collect_audio(folder);
+    let own: Vec<String> = all
+        .iter()
+        .filter(|f| match f.rsplit_once('/') {
+            None => true,
+            Some((dir, _)) => !dir.contains('/') && DISC.is_match(dir),
+        })
+        .cloned()
+        .collect();
+    if own.is_empty() { all } else { own }
+}
+
 /// os.path.relpath for a folder inside the library ("." for the library itself).
 pub fn rel_of(root: &Path, folder: &Path) -> String {
     match folder.strip_prefix(root) {
@@ -1336,6 +1351,30 @@ fn entry(folder: &Path, rel: &str, audio: &[String], mtime: f64) -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_book_in_a_folder_of_its_own_inside_another_book_is_not_part_of_it() {
+        let dir = std::env::temp_dir().join(format!("hw-nested-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let put = |f: &str| {
+            let p = dir.join(f);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, b"x").unwrap();
+        };
+        // volume 5 was dropped into the folder of volume 1: two books, like the scan of the library sees them
+        put("Eins/01 - Eins.m4b");
+        put("Eins/5 - Fünf/01 - Fünf.m4b");
+        assert_eq!(super::own_audio(&dir.join("Eins")), ["01 - Eins.m4b"]);
+        assert_eq!(super::own_audio(&dir.join("Eins/5 - Fünf")), ["01 - Fünf.m4b"]);
+        // the discs of a book belong to it
+        put("CDs/CD1/1.mp3");
+        put("CDs/CD2/1.mp3");
+        assert_eq!(super::own_audio(&dir.join("CDs")), ["CD1/1.mp3", "CD2/1.mp3"]);
+        // a folder without files of its own: everything below it, as before
+        put("Autor/Buch/1.mp3");
+        assert_eq!(super::own_audio(&dir.join("Autor")), ["Buch/1.mp3"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn a_new_picture_within_the_same_second_gets_a_new_version() {
         // two covers chosen one after the other: the address of the picture must change, else the old one stays

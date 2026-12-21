@@ -15,13 +15,14 @@ use serde_json::{Value, json};
 use crate::app::App;
 use crate::db::Db;
 use crate::encoder::{self, Chapter};
+use crate::library::own_audio;
 use crate::media;
 use crate::pipeline::Pipeline;
 use crate::text::{self, t};
 
 const KEY: &str = "library_check";
-/// bump when the rules change: every book is looked at again
-const VERSION: i64 = 4;
+/// bump when the rules change – also the ones for chapter names in `chapters.rs`: every book is looked at again
+const VERSION: i64 = 5;
 /// A book longer than this without chapters is hard to navigate.
 const LONG_BOOK: f64 = 1800.0;
 
@@ -628,7 +629,7 @@ fn check_entry(app: &App, entry: &Value) -> Item {
     let folder = app.cfg.library.join(rel);
     let (mut book, mut chapters, mut duration) = (json!({}), Vec::new(), 0.0);
     if entry["format"] == "m4b"
-        && let Some(file) = media::collect_audio(&folder).first().map(|f| folder.join(f))
+        && let Some(file) = own_audio(&folder).first().map(|f| folder.join(f))
         && Path::new(&file).is_file()
     {
         book = media::read_book(&file);
@@ -642,7 +643,7 @@ fn check_entry(app: &App, entry: &Value) -> Item {
     let mut issues = judge(entry, &book, &chapters, duration, &name);
     // inside the folder: the same recording twice, and what tools left behind
     let mut files: Vec<String> = Vec::new();
-    let copies = media::duplicates(&folder, &media::collect_audio(&folder));
+    let copies = media::duplicates(&folder, &own_audio(&folder));
     if !copies.is_empty() {
         issues.push("copies".into());
         files.extend(copies.into_iter().map(|(c, o)| format!("{c}|{o}")));
