@@ -241,8 +241,14 @@ impl Health {
         self.settled.lock().unwrap_or_else(|p| p.into_inner())
     }
 
-    /// The findings that are settled for a book right now (what the tool settled by itself runs out after a while).
+    /// The findings that are settled for a book: they are not shown.
     fn settled_codes(&self, rel: &str) -> Vec<String> {
+        self.lock_settled().get(rel).map_or_else(Vec::new, |s| s.codes.clone())
+    }
+
+    /// The settled findings the tool need not look at now: what it settled by itself is due again after a while. The
+    /// finding stays hidden meanwhile – else the book would be back on the tidy-up tiles every two weeks.
+    fn settled_for_now(&self, rel: &str) -> Vec<String> {
         match self.lock_settled().get(rel) {
             Some(s) if s.why != "auto" || text::now() - s.at < AUTO_SETTLED_FOR => s.codes.clone(),
             _ => Vec::new(),
@@ -412,7 +418,7 @@ impl Health {
             .lock()
             .iter()
             .filter(|(p, i)| {
-                let settled = self.settled_codes(p);
+                let settled = self.settled_for_now(p);
                 i.issues
                     .iter()
                     .filter(|c| !settled.contains(c))
@@ -759,20 +765,34 @@ mod tests {
     }
 
     #[test]
-    fn a_decision_by_hand_stays_and_one_by_the_tool_runs_out() {
+    fn a_decision_by_hand_stays_and_one_by_the_tool_is_looked_at_again() {
         let db = Db::memory();
         let health = Health::new(&db);
         health.settle(&db, "A/Buch", &["no_asin"], "auto");
         assert_eq!(health.settled_codes("A/Buch"), ["no_asin"]);
         assert!(!health.settled_by_hand().contains("A/Buch"));
-        // the tool's own decision runs out after two weeks
+        let i = Item {
+            mtime: 0.0,
+            score: 95,
+            issues: vec!["no_narrator".into()],
+            asin: String::new(),
+            duration: 0.0,
+            other: false,
+            files: Vec::new(),
+        };
+        health.lock().insert("A/Buch".into(), i);
+        health.settle(&db, "A/Buch", &["no_narrator"], "auto");
+        assert!(health.needing_help().is_empty());
+        // after two weeks the tool looks at its own decision again – the book does not come back as a finding for that
         health.lock_settled().get_mut("A/Buch").unwrap().at -= 15.0 * 86400.0;
-        assert!(health.settled_codes("A/Buch").is_empty());
+        assert_eq!(health.needing_help(), ["A/Buch"]);
+        assert!(health.snapshot(&HashMap::new())["A/Buch"].1.is_empty());
         // an admin's stays, and the tool cannot take it over or shorten it
         health.settle(&db, "A/Buch", &["no_asin", "no_year"], "admin");
         health.settle(&db, "A/Buch", &["no_narrator"], "auto");
         health.lock_settled().get_mut("A/Buch").unwrap().at -= 400.0 * 86400.0;
-        assert_eq!(health.settled_codes("A/Buch"), ["no_asin", "no_year", "no_narrator"]);
+        assert_eq!(health.settled_codes("A/Buch"), ["no_asin", "no_narrator", "no_year"]);
+        assert!(health.needing_help().is_empty());
         assert!(health.settled_by_hand().contains("A/Buch"));
         // it survives a restart
         assert!(Health::new(&db).settled_by_hand().contains("A/Buch"));

@@ -168,9 +168,10 @@ pub fn build(book: &Value, settings: &Value) -> (Vec<Item>, Extras) {
             }
         }
     }
-    let free: [(&'static str, Option<String>); 11] = [
+    let free: [(&'static str, Option<String>); 12] = [
         ("ASIN", text(book, "asin").map(String::from)),
         ("AUDIBLE_ASIN", text(book, "asin").map(String::from)),
+        ("ISBN", text(book, "isbn").map(String::from)),
         ("SERIES", series.map(String::from)),
         ("SERIES-PART", pos),
         ("SUBTITLE", subtitle),
@@ -286,6 +287,7 @@ pub fn read_book(path: &std::path::Path) -> Value {
     serde_json::json!({
         "_cover": tag.as_ref().is_some_and(|t| t.artworks().next().is_some()),
         "asin": or_none(one(&free("ASIN"))),
+        "isbn": or_none(one(&free("ISBN"))),
         "title": first(one(&atom(b"\xa9alb")), one(&atom(b"\xa9nam"))),
         "subtitle": or_none(one(&free("SUBTITLE"))),
         "authors": split(first(one(&atom(b"aART")), one(&atom(b"\xa9ART")))),
@@ -367,12 +369,14 @@ mod tests {
     #[test]
     fn series_and_freeform_atoms() {
         let book = json!({"title": "Der Schimmelreiter", "authors": ["Theodor Storm"], "series": "Novellen",
-                          "series_position": "3", "asin": "B0X", "narrators": ["Eva"]});
+                          "series_position": "3", "asin": "B0X", "isbn": "9783844515183", "narrators": ["Eva"]});
         let (items, extras) = build(&book, &json!({}));
         let t = texts(&items);
         assert!(t.contains(&("soal".into(), "Novellen 3 - Der Schimmelreiter".into())));
         assert!(t.contains(&("----:com.apple.iTunes:SERIES-PART".into(), "3".into())));
         assert!(t.contains(&("----:com.apple.iTunes:NARRATOR".into(), "Eva".into())));
+        // without it an ISBN that was added is missing again the next time the book is read
+        assert!(t.contains(&("----:com.apple.iTunes:ISBN".into(), "9783844515183".into())));
         assert_eq!(
             extras,
             Extras {
