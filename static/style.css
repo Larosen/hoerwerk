@@ -710,8 +710,8 @@ table.users select { height: 28px; }
 .request.req-compact .s-body { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .request.req-compact .s-title, .request.req-compact .s-author { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rtag.req-new { margin-right: 6px; background: var(--accent); color: var(--bg); border-color: var(--accent); }
-.req-detail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-@media (max-width: 720px), (pointer: coarse) { .req-detail { white-space: normal; overflow-wrap: anywhere; } }   /* no tooltip on touch: the whole reason is shown */
+.req-detail { overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow-wrap: anywhere; }
+@media (max-width: 720px), (pointer: coarse) { .req-detail { display: block; } }   /* no tooltip on touch: the whole reason is shown */
 .req-live { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; min-width: 0; }
 .req-live > .small { white-space: normal; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .req-live > .bar { height: 6px; max-width: 360px; border-radius: 99px; }

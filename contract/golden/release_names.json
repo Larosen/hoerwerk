@@ -404,5 +404,9 @@
 
   {"book": {"title": "Folge 100: Fieser Trick mit Nr. 100", "authors": ["TKKG"], "source": "bookbeat", "language": "german"},
    "auto": ["TKKG - 100 - Fieser Trick mit Nr. 100", "TKKG 100 German MP3"],
-   "no": ["TKKG - 101 - Hoelle ohne Hintertuer"]}
+   "no": ["TKKG - 101 - Hoelle ohne Hintertuer"]},
+
+  {"book": {"title": "Bibi Blocksberg, Folge 100: Die große Hexenparty", "authors": ["Klaus-P. Weigand"], "series": "Bibi Blocksberg", "source": "bookbeat", "language": "german"},
+   "auto": ["Bibi Blocksberg - 100 - Die grosse Hexenparty", "Bibi.Blocksberg.Folge.100.German.MP3", "Bibi Blocksberg - Die große Hexenparty"],
+   "no": ["Bibi Blocksberg - 101 - Der weisse Hexenbesen", "Benjamin Bluemchen - 100 - Im Kindergarten"]}
 ]

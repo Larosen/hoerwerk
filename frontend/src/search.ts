@@ -411,7 +411,7 @@ function renderResults(): void {
   }
   for (const r of sortReleases(search.results)) {
     const tags = [
-      r.format, r.language === "de" ? t("Deutsch") : r.language === "en" ? t("Englisch") : null,
+      r.format, releaseLanguage(r.language),
       r.bitrate ? r.bitrate + " kbps" : null, r.abridged ? t("Gekürzt") : null, r.drama ? t("Hörspiel") : null,
     ].filter((t): t is string => !!t);
     const btn: HTMLButtonElement = el("button", { class: "btn small primary", onclick: () => sendResult(r, btn) }, t("Download"));

@@ -222,7 +222,7 @@ pub fn for_browser(app: &App, req: &Req, books: &[Value]) -> Vec<Value> {
 /// The hits of a typed search by how many of the typed words they carry (in title, series, volume, author, narrator);
 /// ones that carry none are left out when others do. Equal ones keep the order the shops' answers were ranked in.
 fn by_words(books: &[Value], query: &str) -> Vec<Value> {
-    let wanted = crate::words::title_words(query);
+    let wanted = crate::words::title_words(&releases::searchable(query));
     let share = |b: &Value| -> usize {
         let names = |k: &str| {
             b[k].as_array()
@@ -238,7 +238,7 @@ fn by_words(books: &[Value], query: &str) -> Vec<Value> {
             .chain([names("authors").as_str(), names("narrators").as_str()])
             .collect::<Vec<_>>()
             .join(" ");
-        let have = match_words(&text);
+        let have = match_words(&releases::searchable(&text));
         let hits = wanted
             .iter()
             .filter(|w| have.iter().any(|h| crate::matching::similar(h, w)))
@@ -267,6 +267,8 @@ pub async fn books(app: Arc<App>, req: Req, _: Params) -> Reply {
     if !matches!(language.as_str(), "" | "de" | "en") {
         return error(400, t("Ungültige Daten", &[]));
     }
+    // "Die drei ??? 200": the shops find it by the word for the signs
+    let query = releases::searchable(&query);
     let cq = audible::clean_query(&query);
     let hints = json!({"query": if cq.is_empty() { query.clone() } else { cq }, "asin": audible::find_asin(&[&query]),
                        "isbn": crate::isbn::find_in(&[&query])});
@@ -596,6 +598,13 @@ mod tests {
             titles(&by_words(&hits, "harry potter 3"))[0],
             "Harry Potter und der Gefangene von Askaban"
         );
+        // signs a series is named with, or their name
+        let ep =
+            |t: &str, n: &str| json!({"title": t, "authors": ["A"], "series": "Die drei ???", "series_position": n});
+        let hits = [ep("Der Automarder", "40"), ep("Feuriges Auge", "200")];
+        for typed in ["Die drei Fragezeichen 200", "die drei ??? 200"] {
+            assert_eq!(titles(&by_words(&hits, typed))[0], "Feuriges Auge", "{typed}");
+        }
         // a slip of the pen, umlauts spelled out: still the book
         let hits = [b("Helden", "Simon Muster"), b("Der Schwarm", "Frank Schätzing")];
         assert_eq!(titles(&by_words(&hits, "schaetzin schwarm")), ["Der Schwarm"]);

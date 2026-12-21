@@ -59,9 +59,10 @@ pub fn title_words(title: &str) -> Vec<String> {
 /// The title as release names carry it: without the series remark the shops append.
 pub fn clean_title(title: &str) -> String {
     let mut s = title.split_whitespace().collect::<Vec<_>>().join(" ");
-    // BookBeat: "Folge 1: Von Idioten umzingelt!" – the number says which one it is, the title comes after it
+    // BookBeat: "Folge 1: Von Idioten umzingelt!", "Bibi Blocksberg, Folge 100: Die große Hexenparty" – the number says
+    // which one it is, the title comes after it
     let after = sub(
-        rx!(r"(?i)^(?:folge|band|teil|episode|nr\.?)\s*\d{1,4}\s*[:\-–—]\s*(?=\S*\w)"),
+        rx!(r"(?i)^(?:[^:,]{2,60},\s*)?(?:folge|band|teil|episode|nr\.?)\s*\d{1,4}\s*[:\-–—]\s*(?=\S*\w)"),
         &s,
         "",
     );
@@ -130,7 +131,9 @@ pub fn searchable(text: &str) -> String {
 /// hardly ever the author of the book behind it.
 pub fn series_episode(name: &str, book: &Value, words: &BTreeSet<String>) -> bool {
     let series = title_words(&series_core(&matching::series_name(book)));
-    let Some(v) = volumes(book) else { return false };
+    let Some(v) = volumes(book).or_else(|| title_volume(book)) else {
+        return false;
+    };
     if series.is_empty() || !series.iter().all(|w| words.contains(w)) {
         return false;
     }
@@ -467,6 +470,14 @@ pub fn search_stages(book: &Value) -> Vec<Vec<String>> {
         && match_words(&series) != match_words(&title)
     {
         second.push(with(&sur, &series));
+    }
+    // an episode: the releases carry series and number, hardly ever who wrote it
+    if matching::brand(book).is_none()
+        && volumes(book).is_none()
+        && !series.is_empty()
+        && let Some(v) = title_volume(book)
+    {
+        second.push(format!("{} {v:03}", search_term(&series)));
     }
     // a title too short to ask for alone, and a release may name only the second author
     if !enough && let Some(other) = authors.get(1) {
@@ -1598,6 +1609,15 @@ mod tests {
         let s = ask("Folge 1: Von Idioten umzingelt!", &["Gregs Tagebuch"], "", "", "");
         assert_eq!(s[0], ["Tagebuch Von Idioten umzingelt"]);
         assert!(all(&s).contains(&"Gregs Tagebuch 1".to_string()), "{s:?}");
+        let s = ask(
+            "Bibi Blocksberg, Folge 100: Die große Hexenparty",
+            &["Klaus-P. Weigand"],
+            "Bibi Blocksberg",
+            "",
+            "",
+        );
+        assert_eq!(s[0], ["Weigand Die Hexenparty"]);
+        assert!(all(&s).contains(&"Bibi Blocksberg 100".to_string()), "{s:?}");
         // nobody is called "Diverse" in a release name
         let s = ask("Entspannung für Kinder", &["Diverse"], "", "", "");
         assert_eq!(s[0], ["Entspannung Kinder"]);

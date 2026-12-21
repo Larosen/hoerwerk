@@ -208,6 +208,8 @@ test("Releases-Fenster: Sperren kostet keine neue Suche, ein unsicheres Release 
   // the card says that there is something to choose – not "nothing suitable"
   await expect(card).toContainText("1 mögliches Release, aber nicht eindeutig");
   await expect(card).not.toContainText("nichts Passendes");
+  const said = card.locator(".req-detail");                                             // the whole sentence, not its first half
+  expect(await said.evaluate((e) => e.scrollWidth <= e.clientWidth + 1 && e.scrollHeight <= e.clientHeight + 1)).toBe(true);
   await card.getByRole("button", { name: "Release wählen" }).click();
   const rows = page.locator("#releasesRows tr");
   await expect(rows).toHaveCount(2);
@@ -219,5 +221,19 @@ test("Releases-Fenster: Sperren kostet keine neue Suche, ein unsicheres Release 
   await expect(rows).toHaveCount(2);
   await expect(page.locator("#releasesNote")).toContainText("2 Releases, davon 0 passend");
   expect([searches, blocks]).toEqual([1, 1]);
+  expect(errors).toEqual([]);
+});
+
+test("Releases-Fenster: Sprache in Worten, alle Indexer; läuft schon ein Download, lädt der Knopf nicht noch einen", async ({ page }) => {
+  await wishes(page, [wish(1, "Lädt schon", { status: "downloading", release: "Fia Fix - Lädt schon" })]);
+  await page.route("**/api/requests/1/releases", (r) => r.fulfill({ json: { query: "Fix", queries: ["Fix"], errors: [], editions: [],
+    results: [{ ...release("a", "Fia Fix - Lädt schon", {}), language: "de", also: ["Y"] }, { ...release("b", "Fia Fix - Deja charge", { ok: false, reason: "andere Sprache (fr)" }), language: "fr" }] } }));
+  const errors = await open(page, "/requests");
+  await page.locator("li.request").getByRole("button", { name: "Releases" }).click();
+  const rows = page.locator("#releasesRows tr");
+  await expect(rows.first()).toContainText("X, Y · Deutsch");
+  await expect(rows.nth(1)).toContainText("FR");
+  await expect(rows.first().getByRole("button", { name: "Laden", exact: true })).toBeDisabled();
+  await expect(rows.first().getByRole("button", { name: "Laden", exact: true })).toHaveAttribute("title", "Für diese Anfrage läuft schon ein Download");
   expect(errors).toEqual([]);
 });

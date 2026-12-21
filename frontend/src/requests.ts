@@ -656,6 +656,8 @@ function releaseRow(r: BookRequest, x: JudgedRelease): HTMLTableRowElement {
   const v = x.verdict;
   const grab = el("button", { type: "button", class: "btn small" + (v.ok ? " primary" : "") }, t("Laden"));
   grab.title = v.ok ? t("Dieses Release herunterladen") : t("Trotz Bedenken herunterladen");
+  // one download per request: the server would refuse it, so the button says so before it is pressed
+  if (["downloading", "processing"].includes(r.status)) { grab.disabled = true; grab.title = t("Für diese Anfrage läuft schon ein Download"); }
   grab.addEventListener("click", async () => {
     grab.disabled = true;
     try {
@@ -678,7 +680,7 @@ function releaseRow(r: BookRequest, x: JudgedRelease): HTMLTableRowElement {
   });
   return el("tr", { class: v.ok ? "" : "rejected" },
     el("td", { class: "c-title" }, el("span", { title: x.title }, x.title),
-      el("span", { class: "muted small" }, [x.indexer, x.format, x.language].filter(Boolean).join(" · "))),
+      el("span", { class: "muted small" }, [[x.indexer, ...(x.also || [])].join(", "), x.format, releaseLanguage(x.language)].filter(Boolean).join(" · "))),
     el("td", { class: "c-num" }, fmtSize(x.size)),
     el("td", { class: "c-num", "data-label": t("Alter"), title: x.published ? new Date(x.published * 1000).toLocaleString(LOCALE) : "" }, fmtAge(x.published)),
     el("td", { class: "c-num", "data-label": "kbit/s" }, v.kbps === null ? "–" : String(v.kbps)),

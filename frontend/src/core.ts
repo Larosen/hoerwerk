@@ -316,6 +316,11 @@ function genreTag(b: { genres?: string[] | null }): HTMLElement | null {
 }
 
 /** A label when a book is not in German – so nobody requests the English edition by mistake. */
+/** The language a release is marked with, as a word ("de" → "Deutsch"); others keep their code ("FR"). */
+function releaseLanguage(code: string | null | undefined): string {
+  return code === "de" ? t("Deutsch") : code === "en" ? t("Englisch") : (code || "").toUpperCase();
+}
+
 function langTag(b: { language?: string | null }, always = false): HTMLElement | null {
   const lang = (b.language || "").toLowerCase();
   const german = lang === "german" || lang === "deutsch";

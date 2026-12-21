@@ -472,6 +472,11 @@ fn numbered_episode(name: &Name, raw: &str, book: &Value, found: &Found) -> bool
     if found.part {
         return false;
     }
+    // the whole series and the whole title: "Bibi Blocksberg - Die große Hexenparty"
+    let series = series_words(book);
+    if name.all(&series) && found.share >= 1.0 && !found.words.iter().all(|w| series.contains(w)) {
+        return true;
+    }
     let Some(vol) = volume(book) else {
         return false;
     };
