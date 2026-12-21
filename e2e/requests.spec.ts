@@ -237,3 +237,21 @@ test("Releases-Fenster: Sprache in Worten, alle Indexer; läuft schon ein Downlo
   await expect(rows.first().getByRole("button", { name: "Laden", exact: true })).toHaveAttribute("title", "Für diese Anfrage läuft schon ein Download");
   expect(errors).toEqual([]);
 });
+
+test("Releases-Fenster am Telefon: viele Fassungen stehen eingeklappt, die Releases bleiben im Bild", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await wishes(page, [wish(1, "Odyssee")]);
+  const others = Array.from({ length: 8 }, (_, i) => ({ title: "Odyssee", narrators: [`Sprecher ${i}`], year: 2010 + i, runtime_min: 300 }));
+  await page.route("**/api/requests/1/releases", (r) => r.fulfill({ json: { query: "Homer Odyssee", queries: ["Homer Odyssee"], errors: [], editions: others,
+    results: [release("a", "Homer - Odyssee", {})] } }));
+  const errors = await open(page, "/requests");
+  await page.locator("li.request").getByRole("button", { name: "Releases" }).click();
+  await expect(page.locator("#releasesRows tr").first()).toContainText("Homer - Odyssee");
+  const box = page.locator("#releasesEditions");
+  await expect(box.locator("summary")).toContainText("9 Fassungen");
+  await expect(box.getByText("Sprecher 3")).toBeHidden();
+  await expect(page.locator("#releasesRows tr").first().getByRole("button", { name: "Laden", exact: true })).toBeInViewport();
+  await box.locator("summary").click();
+  await expect(box.getByText("Sprecher 3")).toBeVisible();
+  expect(errors).toEqual([]);
+});

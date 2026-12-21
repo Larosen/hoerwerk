@@ -17,12 +17,14 @@ on (below) "Wished for" reads *Searching*, and *Downloading* and *Failed* can co
 * **Quota:** requests per calendar month (default 5, adjustable per account; declined ones don't count).
 * **Visibility:** everyone sees their own requests; with the right *see all requests* also everybody else's.
 * **Getting it automatically (only with downloads switched on):** Hörwerk searches all indexers and judges every release – right author,
-  right title, unabridged, right language, size fitting the runtime (kbit/s), a pack with exactly this volume? The best
+  right title, unabridged, right language, size fitting the runtime (kbit/s), a pack with exactly this volume? A release
+  that fits but might be something else – the name says more than the book is called, leaves the author out, or does not
+  tell the language – is not loaded by itself: the request says why and offers *Choose a release*. The best certain
   match goes to SABnzbd with the ASIN and the request number; Hörwerk then follows the download into the library. If
   the download fails or the book doesn't fit on import, that release is blocked and the next one taken (at most 5
   attempts). Without a match it searches again every 12 hours.
 * **Interactive search (only with downloads switched on, and only when needed):** admins and accounts with the right *interactive search* open
-  **Releases** on a request: every match with its verdict – the rejected ones too, with the reason ("abridged
+  **Releases** on a request: the other recordings of the title (narrator, year, length), then every match with its verdict – the rejected ones too, with the reason ("abridged
   edition", "too small for 9 h runtime" …). Download one by hand, block one, or search again with other words.
 * **Telling the requester:** whoever enters their own ntfy topic under *Account* hears when their audiobook has
   arrived or was declined.
@@ -117,8 +119,9 @@ You only need SABnzbd; searching is optional.
 **Search** (with a Newznab indexer): you search for an **audiobook**, not a release – matches come from Audible and
 BookBeat. Tap **Request** and Hörwerk does the rest: it asks the indexers from top to bottom in the order set under
 *Settings → Downloads* and loads the first very good release without looking at the others. Releases are merged, ranked
-(preferred language, unabridged before abridged, M4B before MP3) and compared with your library; umlauts in every
-spelling. A tap on the title shows the details: description, year, length, narrator and "Similar to …".
+(preferred language, unabridged before abridged, M4B before MP3) and compared with your library. The search terms are the
+title proper and the author's surname; signs and words that releases spell in several ways are left out when the others
+are enough, otherwise every spelling is asked for. A tap on the title shows the details: description, year, length, narrator and "Similar to …".
 **Categories:** besides the ones entered (default `3030`), Hörwerk automatically searches each indexer's **whole audio
 area** – old free readings (Goethe & co.) often sit under "Audio > Lossless" or "MP3" – plus its own audiobook
 categories (from its category list, e.g. "Hörbuch DE", "Hörspiele"). Music albums that come along are sorted out by the

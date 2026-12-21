@@ -637,10 +637,13 @@ function renderEditions(r: BookRequest, others: Edition[]): void {
     el("span", { class: "muted" }, [e.year ? String(e.year) : "", e.runtime_min ? fmtDuration(e.runtime_min * 60) : "",
       e.format_type === "abridged" ? t("gekürzt") : "", e.source && e.source !== "audible" ? (SOURCE_NAMES[e.source] || e.source) : ""].filter(Boolean).join(" · ")),
     wanted ? el("span", { class: "tag ok" }, t("gesucht")) : null);
-  box.replaceChildren(
-    el("p", { class: "small" }, t("Von „{title}“ gibt es {n} Fassungen – Releases mit dem Sprecher oder Jahr einer anderen werden nicht geladen:", { title: b.title, n: others.length + 1 })),
+  // many recordings of a classic would push the releases off a phone's screen: folded, one tap away
+  const list = el("details", {},
+    el("summary", { class: "small" }, t("Von „{title}“ gibt es {n} Fassungen – Releases mit dem Sprecher oder Jahr einer anderen werden nicht geladen:", { title: b.title, n: others.length + 1 })),
     el("ul", { class: "editions" }, line({ title: b.title, narrators: b.narrators || [], year: Number((b.release_date || "").slice(0, 4)) || null,
       runtime_min: b.runtime_min, format_type: b.format_type }, true), ...others.map((e) => line(e, false))));
+  list.open = others.length < 3;
+  box.replaceChildren(list);
 }
 
 function renderReleases(): void {
