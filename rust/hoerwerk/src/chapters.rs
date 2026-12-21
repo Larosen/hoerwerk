@@ -18,12 +18,141 @@ static CHAPTER_WORD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)^\s*(?:kapitel|chapter|track|teil|part|titel|folge)[\s.]*$").expect("valid regex")
 });
 static SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").expect("valid regex"));
+/// A counter in front of a name: "01", "Track 1", "[01]", "#1" – or two of them, disc and track: "1-01", "CD 1 - 02",
+/// "CD 1 - Track 02". With spaces around the dash the second one must look like a track number: "01 - 3. Mai" is the
+/// third of May. A pair with a dot ("1.2 Grundlagen") is the number of a section.
 static COUNTER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)^\s*(?:(?:track|titel|nr|cd|disc|disk)\.?\s*)?(\d{1,4})(?:(?:\s*[-_]\s*|\.)(\d{1,4}))?(?:\s*[-_.:)]+\s*|\s+|$)",
+        r"(?i)^\s*[\[(#]?\s*(?:(?:track|titel|nr|cd|disc|disk)\.?\s*)?(\d{1,4})(?:(?:[-_]|\s*[-_,]?\s*(?:track|titel|nr)\.?\s*)(\d{1,4})|\s*[-_]\s*(0\d{1,3})|\.(\d{1,4}))?(?:\s*[-_.:)\]–—]+\s*|\s+|$)",
     )
     .expect("valid regex")
 });
+/// A counter behind a name: "Der Anfang - 01", "Der Anfang (1)".
+static TRAILING_COUNTER: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"^(.*\S)\s*(?:\s[-–—]\s*|[(\[])(\d{1,4})[)\]]?$").expect("valid regex"));
+/// "1. Kapitel", "2. Kapitel - Die Mitte": the number belongs to the word.
+static NUMBERED_CHAPTER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^\s*(\d{1,4})\.\s*(kapitel|chapter|teil|part)(\s*(?:[-–—:,.(].*)?)$").expect("valid regex")
+});
+/// "Kap. 1", "Kapitel1", "Kapitel: 1", "Ch. 1 - …" → word and number apart.
+static CHAPTER_ABBR: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^(kapitel|kap|chapter|chap|ch|teil|part|folge)\b?[\s.:_#-]*(\d.*)$").expect("valid regex")
+});
+/// "von 45", "of 45", "/45" behind a chapter's number.
+static OF_TOTAL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^(?:von|of|aus|/)\s*\d{1,4}\b").expect("valid regex"));
+static UP_TO: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*[-–—]\s*(\d{1,4})\s*$").expect("valid regex"));
+static AND_MORE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^(?:[&+/]|und\b|and\b|bis\b|to\b|u\.)\s*\d").expect("valid regex"));
+static AUDIO_FILE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^(.*\S)\.(?:mp3|m4a|m4b|flac|ogg|opus|aac|wav|wma)$").expect("valid regex"));
+/// "Teil 2" / "Part 2" and nothing else.
+static ONLY_PART: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)^\s*(teil|part)\s*0*(\d{1,4})\s*$").expect("valid regex"));
+
+/// What a number in front of it counts in the story itself: "5 Uhr", "3. Mai", "2 Jahre zuvor" – no track number.
+const MEASURED: &[&str] = &[
+    "uhr",
+    "jahr",
+    "jahre",
+    "jahren",
+    "tag",
+    "tage",
+    "tagen",
+    "nacht",
+    "nachte",
+    "stunde",
+    "stunden",
+    "woche",
+    "wochen",
+    "monat",
+    "monate",
+    "monaten",
+    "minute",
+    "minuten",
+    "sekunde",
+    "sekunden",
+    "grad",
+    "meter",
+    "kilometer",
+    "year",
+    "years",
+    "day",
+    "days",
+    "night",
+    "nights",
+    "hour",
+    "hours",
+    "week",
+    "weeks",
+    "month",
+    "months",
+    "minutes",
+    "januar",
+    "februar",
+    "marz",
+    "april",
+    "mai",
+    "juni",
+    "juli",
+    "august",
+    "september",
+    "oktober",
+    "november",
+    "dezember",
+    "january",
+    "february",
+    "march",
+    "may",
+    "june",
+    "july",
+    "october",
+    "december",
+];
+/// Words a book counts with ("Tag 1", "Brief 3"): the word belongs to the name, whoever repeats it.
+const COUNTED: &[&str] = &[
+    "tag",
+    "nacht",
+    "woche",
+    "monat",
+    "jahr",
+    "stunde",
+    "brief",
+    "akt",
+    "szene",
+    "buch",
+    "lektion",
+    "ubung",
+    "episode",
+    "fall",
+    "geschichte",
+    "gesang",
+    "strophe",
+    "day",
+    "night",
+    "week",
+    "month",
+    "year",
+    "hour",
+    "letter",
+    "act",
+    "scene",
+    "book",
+    "lesson",
+    "story",
+    "case",
+];
+
+/// "08:15 Uhr", "12.03.1944": a time or a date is a name, whatever counts up in it.
+static TIME_OR_DATE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*(?:\d{1,2}:\d{2}|\d{1,2}\.\s?\d{1,2}\.\s?(?:\d{4}|\d{2}))\b").expect("valid regex")
+});
+
+/// A year as the name of a chapter – "Kapitel 1848" is none.
+fn is_year(name: &str) -> bool {
+    let n = name.trim();
+    n.len() == 4 && n.parse::<u32>().is_ok_and(|y| (1500..2100).contains(&y))
+}
 static MURK: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^\s*(?:track|titel|nr|no|cd|disc|disk)?[\s_.#-]*\d+\s*$").expect("valid regex"));
 static BRACKETS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\([^)]*\)|\[[^\]]*\]").expect("valid regex"));
@@ -71,10 +200,22 @@ pub fn chapter_title(rel_path: &str, tag_title: Option<&str>, mode: &str) -> Str
         return stem.to_string();
     }
     let clean = LEADING_NUMBER.replace(stem, "").replace('_', " ").trim().to_string();
+    let plain = stem.replace('_', " ").trim().to_string();
+    let section = COUNTER.captures(&plain).is_some_and(|c| c.get(4).is_some());
+    if NUMBERED_CHAPTER.is_match(&plain) || section || (!plain.starts_with('0') && measured(&clean)) {
+        return plain; // "1. Kapitel – Der Anfang", "1.2 Grundlagen", "5 Uhr"
+    }
     if clean.is_empty() || BARE_WORD.is_match(&clean) {
         return stem.replace('_', " ").trim().to_string(); // "01 Kapitel": the number is the information
     }
     clean
+}
+
+/// Does the text go on with what a number counts ("Uhr", "Mai")?
+fn measured(rest: &str) -> bool {
+    crate::words::match_words(rest)
+        .first()
+        .is_some_and(|w| MEASURED.contains(&w.as_str()))
 }
 
 /// Clean chapter names of one book together (only the book title known, language from the UI).
@@ -261,7 +402,8 @@ pub fn clean_titles<S: AsRef<str>>(names: &[S], known: &[String], lang: &str) ->
 }
 
 fn clean_once<S: AsRef<str>>(names: &[S], known: &[String], lang: &str) -> Cleaned {
-    let raw_names: Vec<String> = names.iter().map(|n| raw(n.as_ref())).collect();
+    let names = without_group(names);
+    let raw_names: Vec<String> = names.iter().map(|n| raw(n)).collect();
     let lang = if lang.is_empty() {
         guess_lang(&raw_names)
     } else {
@@ -277,21 +419,22 @@ fn clean_once<S: AsRef<str>>(names: &[S], known: &[String], lang: &str) -> Clean
             }
         }
     };
+    let title_words: std::collections::HashSet<String> =
+        known.iter().flat_map(|k| crate::words::match_words(k)).collect();
     let start = out.clone();
     strip_own_index(&mut out);
-    split_glued_numbers(&mut out);
-    // the leading counter of every name as it was written ("01", "01-02"): it stays in front of what is left
-    let leads: Vec<Option<String>> = out
-        .iter()
-        .map(|name| {
-            COUNTER.captures(name).map(|c| match c.get(2) {
-                Some(b) => format!("{}-{}", &c[1], b.as_str()),
-                None => c[1].to_string(),
-            })
-        })
-        .collect();
+    split_glued_numbers(&mut out, &title_words);
+    split_glued_leads(&mut out);
+    trailing_counters_first(&mut out);
+    for n in out.iter_mut() {
+        // "1. Kapitel – Der Anfang" before "1." is taken for a track number
+        if let Some(c) = NUMBERED_CHAPTER.captures(n) {
+            *n = format!("{} {}{}", &c[2], &c[1], &c[3]);
+        }
+    }
     let numbered_names = out.clone();
-    let counters = strip_counters(&mut out);
+    // the leading counter of every name as it was written ("01.", "01-02."): it stays in front of what is left
+    let (counters, leads) = strip_counters(&mut out);
     let stripped: Vec<bool> = out.iter().zip(&numbered_names).map(|(a, b)| a != b).collect();
     note(&mut reasons, &start, &out, "counter");
     let stage = out.clone();
@@ -313,7 +456,7 @@ fn clean_once<S: AsRef<str>>(names: &[S], known: &[String], lang: &str) -> Clean
     note(&mut reasons, &stage, &out, "book");
     // what the book's name hid is visible now: "01 - Dune II 01" is a stem with a counter
     let stage = out.clone();
-    split_glued_numbers(&mut out);
+    split_glued_numbers(&mut out, &title_words);
     note(&mut reasons, &stage, &out, "counter");
     let stage = out.clone();
     strip_shared(&mut out);
@@ -324,17 +467,20 @@ fn clean_once<S: AsRef<str>>(names: &[S], known: &[String], lang: &str) -> Clean
         *n = chapter_form(n);
     }
     note(&mut reasons, &stage, &out, "form");
-    let (mut names, last) = settle(out, &counters, &lang);
+    // names that stay apart by their track numbers need no "(Teil 1)"
+    let chapter_word = |n: &String| n.split(' ').next().is_some_and(|w| CHAPTER_WORD.is_match(w));
+    let numbers_stay = !out.iter().any(|n| chapter_word(n) || says_nothing(n))
+        && stripped.iter().all(|x| *x)
+        && leads.iter().all(Option::is_some);
+    let (mut names, last) = settle(out, &counters, &lang, numbers_stay);
     // a name that says something keeps its number in front: "01. Der Sammler" (what says nothing is numbered anyway)
     // – unless a name already carries its chapter ("Chapter 1: …"): then the track number is only ballast
-    let own_chapters = names
-        .iter()
-        .any(|n| n.split(' ').next().is_some_and(|w| CHAPTER_WORD.is_match(w)));
+    let own_chapters = names.iter().any(chapter_word);
     for (i, name) in names.iter_mut().enumerate() {
         if let (false, true, Some(Some(lead)), None | Some("shortened")) =
             (own_chapters, stripped[i], leads.get(i), last[i])
         {
-            *name = shorten(&format!("{lead}. {name}"));
+            *name = shorten(&format!("{lead} {name}"));
         }
     }
     for (r, l) in reasons.iter_mut().zip(last) {
@@ -349,10 +495,41 @@ fn clean_once<S: AsRef<str>>(names: &[S], known: &[String], lang: &str) -> Clean
     }
 }
 
+/// "101-das_paket_teil_1-grp": the release group at the end of every file name of a scene release.
+fn without_group<S: AsRef<str>>(names: &[S]) -> Vec<String> {
+    let group = |name: &str| -> Option<String> {
+        let (head, tail) = name.trim().rsplit_once('-')?;
+        let fits = (2..=12).contains(&tail.len())
+            && tail.chars().all(|c| c.is_ascii_alphanumeric())
+            && tail.chars().any(|c| c.is_ascii_alphabetic());
+        (fits && head.contains('_') && !name.trim().contains(' ')).then(|| tail.to_lowercase())
+    };
+    let first = names.first().and_then(|n| group(n.as_ref()));
+    let all = names.len() >= 3 && first.is_some() && names.iter().all(|n| group(n.as_ref()) == first);
+    names
+        .iter()
+        .map(|n| match n.as_ref().rsplit_once('-') {
+            Some((head, _)) if all => head.to_string(),
+            _ => n.as_ref().to_string(),
+        })
+        .collect()
+}
+
 // -- rule 1: the raw name -------------------------------------------------------------------------
 
 fn raw(name: &str) -> String {
-    let mut n = YEAR.replace_all(name, "").replace('_', " ");
+    use unicode_normalization::UnicodeNormalization;
+    // a Mac writes "ü" as two characters, a web page "&" as "&amp;", some taggers put the file name into the title
+    let name: String = name.nfc().collect();
+    let name = if name.contains('&') {
+        crate::htmlent::unescape(&name)
+    } else {
+        name
+    };
+    let name = AUDIO_FILE
+        .captures(name.trim())
+        .map_or(name.clone(), |c| c[1].to_string());
+    let mut n = YEAR.replace_all(&name, "").replace('_', " ");
     // only a scene-style name ("Harry.Potter.Kapitel.1", two or more dots between words): "MeinSchatz.ql" keeps its dot
     let inner_dots = n
         .trim()
@@ -367,7 +544,7 @@ fn raw(name: &str) -> String {
                 && chars.get(k + 1).is_some_and(|x| x.is_alphanumeric())
         })
         .count();
-    if !n.trim().contains(' ') && inner_dots >= 2 {
+    if !n.trim().contains(' ') && inner_dots >= 2 && !TIME_OR_DATE.is_match(&n) {
         // "Harry.Potter.Kapitel.1": a scene-style name – dots between words are spaces
         let chars: Vec<char> = n.chars().collect();
         n = chars
@@ -401,7 +578,7 @@ fn guess_lang(names: &[String]) -> String {
 
 /// "Der Federmann002", "Der Federmann003" …: a number stuck to the last word is a counter, not part of the word.
 /// Only when (nearly) every name has one and they count up – a single "Apollo 13" or "Catch-22" stays as it is.
-fn split_glued_numbers(names: &mut [String]) {
+fn split_glued_numbers(names: &mut [String], title_words: &std::collections::HashSet<String>) {
     /// (text before, digits) when 1–4 digits end the name right behind a letter.
     fn glued(name: &str) -> Option<(&str, &str)> {
         let digits = name.len() - name.trim_end_matches(|c: char| c.is_ascii_digit()).len();
@@ -413,6 +590,10 @@ fn split_glued_numbers(names: &mut [String]) {
             .last()
             .is_some_and(char::is_alphabetic)
             .then_some((head, tail))
+    }
+    /// "Federmann002" (stuck) or "Federmann 02" (with a zero): the counter of a file name.
+    fn padded(name: &str) -> bool {
+        glued(name).is_some_and(|(head, digits)| digits.starts_with('0') || name.len() == head.len() + digits.len())
     }
     let n = names.len();
     if n < 3 {
@@ -452,9 +633,9 @@ fn split_glued_numbers(names: &mut [String]) {
         .collect();
     // a stem that ends in "Kapitel" / "Teil" … is not ballast: the counter after it makes "Kapitel 3"
     let same_stem = stems.len() == 1
-        && stems
-            .iter()
-            .all(|s| !s.rsplit(' ').next().is_some_and(|w| CHAPTER_WORD.is_match(w)));
+        && stems.iter().all(|s| !s.rsplit(' ').next().is_some_and(|w| CHAPTER_WORD.is_match(w) || COUNTED.contains(&w)))
+        // "Level 1", "Level 2": one word the book's title does not know, counted without a leading zero – a name
+        && !stems.iter().all(|s| !s.contains(' ') && !title_words.contains(s) && !names.iter().any(|n| padded(n)));
     for name in names.iter_mut() {
         if let Some((head, digits)) = glued(name) {
             *name = if same_stem {
@@ -495,41 +676,168 @@ fn strip_ids(names: &mut [String]) {
 
 // -- rule 2: counters -----------------------------------------------------------------------------
 
-/// Leading counters go when at least 90 % of the names (two or more) have one and they count up. Returns the
-/// counter of every name (for "Kapitel N" later) when they are plain numbers.
-fn strip_counters(names: &mut [String]) -> Vec<Option<u64>> {
+/// "01Prolog", "02Der Anruf": a counter stuck to the name, when (nearly) every name has one and they count up.
+fn split_glued_leads(names: &mut [String]) {
+    let glued = |name: &str| -> Option<(usize, u64)> {
+        let digits = name.len() - name.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        let next = name[digits..].chars().next()?;
+        ((2..=4).contains(&digits) && next.is_alphabetic()).then_some((digits, name[..digits].parse().ok()?))
+    };
+    let found: Vec<Option<(usize, u64)>> = names.iter().map(|n| glued(n)).collect();
+    let nums: Vec<u64> = found.iter().flatten().map(|x| x.1).collect();
+    if names.len() < 3
+        || nums.len() * 10 < names.len() * 9
+        || !names.iter().any(|n| n.starts_with('0'))
+        || !nums.windows(2).all(|w| w[1] > w[0])
+    {
+        return;
+    }
+    for (name, f) in names.iter_mut().zip(&found) {
+        if let Some((at, _)) = f {
+            name.insert(*at, ' ');
+        }
+    }
+}
+
+/// "Der Anfang - 01", "Die Mitte - 02": a counter behind the name goes to the front like any other – when every name
+/// has one, they count 1, 2, 3 …, and the names in front of them differ (the same text is the book's title, see below).
+fn trailing_counters_first(names: &mut [String]) {
+    let found: Vec<Option<(String, String)>> = names
+        .iter()
+        .map(|n| {
+            TRAILING_COUNTER
+                .captures(n)
+                .map(|c| (c[1].trim().to_string(), c[2].to_string()))
+        })
+        .collect();
+    let Some(all) = found.into_iter().collect::<Option<Vec<_>>>() else {
+        return;
+    };
+    let nums: Vec<u64> = all.iter().filter_map(|x| x.1.parse().ok()).collect();
+    let word = |head: &str| head.split_whitespace().last().unwrap_or("").to_lowercase();
+    if all.len() < 3
+        || nums[0] > 1
+        || !nums.windows(2).all(|w| w[1] == w[0] + 1)
+        || all.iter().all(|x| x.0 == all[0].0)
+        || all
+            .iter()
+            .any(|(head, _)| CHAPTER_WORD.is_match(&word(head)) || COUNTER.is_match(head))
+    {
+        return;
+    }
+    for (name, (head, num)) in names.iter_mut().zip(all) {
+        *name = format!("{num}. {head}");
+    }
+}
+
+/// The tracks of several discs one after the other: 1, 2, 3, 1, 2 – the disc of each, when every disc starts at 0 or 1
+/// and counts on by one.
+fn discs(nums: &[u64]) -> Option<Vec<usize>> {
+    let mut out = Vec::with_capacity(nums.len());
+    let (mut disc, mut length) = (1, 0);
+    for (i, n) in nums.iter().enumerate() {
+        if i == 0 || *n != nums[i - 1] + 1 {
+            if *n > 1 || (i > 0 && length < 2) {
+                return None;
+            }
+            disc += usize::from(i > 0);
+            length = 0;
+        }
+        length += 1;
+        out.push(disc);
+    }
+    (disc > 1 && length >= 2).then_some(out)
+}
+
+/// The counter of every name as a number (for "Kapitel N" later, only when they are plain numbers), and as it goes in
+/// front of the name again ("01.", "1-02.", "1.2").
+type Counters = (Vec<Option<u64>>, Vec<Option<String>>);
+
+/// Leading counters go when at least 90 % of the names (two or more) have one and they count up.
+fn strip_counters(names: &mut [String]) -> Counters {
     let n = names.len();
-    let none = vec![None; n];
+    let none = (vec![None; n], vec![None; n]);
     if n < 2 {
         return none;
     }
-    let found: Vec<Option<(u64, Option<u64>, usize)>> = names
+    struct Found {
+        first: u64,
+        second: Option<u64>,
+        lead: String,
+        end: usize,
+    }
+    let found: Vec<Option<Found>> = names
         .iter()
         .map(|name| {
             COUNTER.captures(name).map(|c| {
-                let num = |i: usize| c.get(i).and_then(|m| m.as_str().parse::<u64>().ok());
-                (num(1).unwrap_or(0), num(2), c.get(0).map_or(0, |m| m.end()))
+                let second = c.get(2).or(c.get(3)).or(c.get(4)).map(|m| m.as_str());
+                Found {
+                    first: c[1].parse().unwrap_or(0),
+                    second: second.and_then(|x| x.parse().ok()),
+                    lead: match (second, c.get(4)) {
+                        (Some(b), Some(_)) => format!("{}.{b}", &c[1]),
+                        (Some(b), None) => format!("{}-{b}.", &c[1]),
+                        _ => format!("{}.", &c[1]),
+                    },
+                    end: c.get(0).map_or(0, |m| m.end()),
+                }
             })
         })
         .collect();
-    let have = found.iter().filter(|f| f.is_some()).count();
+    let have = found.iter().flatten().count();
     if have * 10 < n * 9 {
         return none;
     }
-    let keys: Vec<(u64, u64)> = found.iter().flatten().map(|(a, b, _)| (*a, b.unwrap_or(0))).collect();
-    if !keys.windows(2).all(|w| w[1] > w[0]) {
-        return none; // not counting up: the number belongs to the name ("1984")
+    // the number counts something in the story ("5 Uhr", "3. Mai") or is the name itself ("1848")
+    let of_the_story = names
+        .iter()
+        .zip(&found)
+        .filter(|(name, f)| {
+            is_year(name)
+                || TIME_OR_DATE.is_match(name)
+                || f.as_ref()
+                    .is_some_and(|f| !name.trim().starts_with('0') && measured(&name[f.end..]))
+        })
+        .count();
+    if of_the_story * 2 >= n {
+        return none;
     }
-    let plain = found.iter().flatten().all(|(_, b, _)| b.is_none());
+    let keys: Vec<(u64, u64)> = found
+        .iter()
+        .flatten()
+        .map(|f| (f.first, f.second.unwrap_or(0)))
+        .collect();
+    let plain = found.iter().flatten().all(|f| f.second.is_none());
+    let ascending = keys.windows(2).all(|w| w[1] > w[0]);
+    // not counting up: the number belongs to the name ("1984") – or every disc starts at 1 again
+    let disc = if ascending || !plain || have < n {
+        None
+    } else {
+        discs(&keys.iter().map(|k| k.0).collect::<Vec<_>>())
+    };
+    if !ascending && disc.is_none() {
+        return none;
+    }
     for (name, f) in names.iter_mut().zip(&found) {
-        if let Some((_, _, end)) = f {
-            *name = name[*end..].trim().to_string();
+        if let Some(f) = f {
+            *name = name[f.end..].trim().to_string();
         }
     }
-    found
+    let numbers = found
         .iter()
-        .map(|f| f.and_then(|(a, _, _)| plain.then_some(a)))
-        .collect()
+        .map(|f| f.as_ref().filter(|_| plain && disc.is_none()).map(|f| f.first))
+        .collect();
+    let leads = found
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            f.as_ref().map(|f| match &disc {
+                Some(d) => format!("{}-{}", d[i], f.lead),
+                None => f.lead.clone(),
+            })
+        })
+        .collect();
+    (numbers, leads)
 }
 
 // -- word spans -----------------------------------------------------------------------------------
@@ -718,9 +1026,37 @@ fn strip_shared(names: &mut [String]) {
 // -- rule 5: chapter numbers ----------------------------------------------------------------------
 
 fn number_word(word: &str) -> Option<u32> {
-    let w = word.to_lowercase();
+    // "fünf" and "fuenf", "dreißig" and "dreissig" are the same
+    let fold = |x: &str| {
+        x.to_lowercase()
+            .replace('ß', "ss")
+            .replace("ü", "ue")
+            .replace("ö", "oe")
+            .replace("ä", "ae")
+    };
+    let w = fold(word);
     if let Ok(n) = w.parse::<u32>() {
         return Some(n);
+    }
+    // "one hundred and five", "hundertzwei", "einhundertfünfundzwanzig"
+    for (hundred, and) in [("hundred", "and"), ("hundert", "und")] {
+        if let Some((before, after)) = w.split_once(hundred) {
+            let clean = |x: &str| x.trim_matches([' ', '-']).to_string();
+            let (before, mut after) = (clean(before), clean(after));
+            if let Some(rest) = after.strip_prefix(and) {
+                after = clean(rest);
+            }
+            let n = match before.as_str() {
+                "" | "ein" | "a" => 1,
+                x => number_word(x).filter(|n| (1..10).contains(n))?,
+            };
+            let rest = if after.is_empty() {
+                0
+            } else {
+                number_word(&after).filter(|r| *r < 100)?
+            };
+            return Some(n * 100 + rest);
+        }
     }
     const EN: [&str; 20] = [
         "zero",
@@ -753,24 +1089,24 @@ fn number_word(word: &str) -> Option<u32> {
         "zwei",
         "drei",
         "vier",
-        "fünf",
+        "fuenf",
         "sechs",
         "sieben",
         "acht",
         "neun",
         "zehn",
         "elf",
-        "zwölf",
+        "zwoelf",
         "dreizehn",
         "vierzehn",
-        "fünfzehn",
+        "fuenfzehn",
         "sechzehn",
         "siebzehn",
         "achtzehn",
         "neunzehn",
     ];
     const DE_TENS: [&str; 8] = [
-        "zwanzig", "dreißig", "vierzig", "fünfzig", "sechzig", "siebzig", "achtzig", "neunzig",
+        "zwanzig", "dreissig", "vierzig", "fuenfzig", "sechzig", "siebzig", "achtzig", "neunzig",
     ];
     let small = |x: &str| {
         EN.iter()
@@ -855,12 +1191,46 @@ fn chapter_form(name: &str) -> String {
             .trim()
             .to_string()
     };
-    let join = |word: &str, n: u32, rest: String| {
-        if rest.is_empty() {
-            format!("{} {n}", capitalized(word))
-        } else {
-            format!("{} {n}: {rest}", capitalized(word))
+    let join = |word: &str, n: u32, after: &str| {
+        let head = format!("{} {n}", capitalized(word));
+        let after = after.trim();
+        // "Kapitel 1 - 5": the chapters 1 to 5 (but "Kapitel 1 - 1984" is called 1984)
+        if let Some(last) = UP_TO.captures(after).and_then(|c| c[1].parse::<u32>().ok())
+            && last > n
+            && last - n < 100
+        {
+            return format!("{head}-{last}");
         }
+        if AND_MORE.is_match(after) {
+            return format!("{head} {after}"); // "Kapitel 11 & 12"
+        }
+        // "Kapitel 3 von 45"
+        let rest = rest_of(&OF_TOTAL.replace(after, ""));
+        if rest.is_empty() || chapter_form(&rest) == head {
+            head
+        } else if rest.starts_with('(') {
+            format!("{head} {rest}")
+        } else {
+            format!("{head}: {rest}")
+        }
+    };
+    // "1. Kapitel – Der Anfang" behind a track number
+    let turned = NUMBERED_CHAPTER
+        .captures(name)
+        .map(|c| format!("{} {}{}", &c[2], &c[1], &c[3]));
+    let name = turned.as_deref().unwrap_or(name);
+    let apart;
+    let name = match CHAPTER_ABBR.captures(name) {
+        Some(c) => {
+            let word = match c[1].to_lowercase().as_str() {
+                "kap" => "Kapitel".to_string(),
+                "chap" | "ch" => "Chapter".to_string(),
+                _ => c[1].to_string(),
+            };
+            apart = format!("{word} {}", &c[2]);
+            apart.as_str()
+        }
+        None => name,
     };
     if let Some(c) = CHAPTER_START.captures(name) {
         let word = c.get(1).map_or("", |m| m.as_str());
@@ -873,15 +1243,20 @@ fn chapter_form(name: &str) -> String {
             from = at + tok.len();
             tokens.push((tok, from));
         }
-        // the number may be one or two words ("Twenty One"), a hyphenated word or digits
-        for take in [2usize, 1] {
+        // the number may be one or two words ("Twenty One"), a hyphenated word or digits – more only with "hundred"
+        for take in [5usize, 4, 3, 2, 1] {
             if tokens.len() < take {
                 continue;
             }
             let candidate = tokens[..take].iter().map(|t| t.0).collect::<Vec<_>>().join(" ");
             let clean = candidate.trim_end_matches(|c: char| SEP.contains(c));
+            if (take > 2 && !clean.to_lowercase().contains("hundred")) || clean.eq_ignore_ascii_case("ein") {
+                continue; // "Kapitel Ein Fall für zwei"
+            }
             if let Some(n) = number_word(clean) {
-                return join(word, n, rest_of(&after[tokens[take - 1].1..]));
+                // the separator stays with what follows ("1 -" and "5")
+                let end = tokens[take - 1].1 - (candidate.len() - clean.len());
+                return join(word, n, &after[end..]);
             }
         }
         return name.to_string();
@@ -890,7 +1265,7 @@ fn chapter_form(name: &str) -> String {
         && let Some(n) = c.get(1).and_then(|m| ordinal_word(m.as_str()))
     {
         let word = c.get(2).map_or("", |m| m.as_str());
-        return join(word, n, rest_of(c.get(3).map_or("", |m| m.as_str())));
+        return join(word, n, c.get(3).map_or("", |m| m.as_str()));
     }
     name.to_string()
 }
@@ -900,8 +1275,18 @@ fn chapter_form(name: &str) -> String {
 /// Junk: empty, only a number, "Track 3", a bare chapter word – counts towards "everything is junk".
 fn junk(name: &str) -> bool {
     let n = name.trim();
-    n.is_empty() || !n.chars().any(char::is_alphanumeric) || MURK.is_match(n) || BARE_WORD.is_match(n)
+    n.is_empty()
+        || !n.chars().any(char::is_alphanumeric)
+        || (MURK.is_match(n) && !is_year(n))
+        || BARE_WORD.is_match(n)
+        || NO_TITLE.is_match(n)
 }
+
+/// What rippers and players write when they know nothing.
+static NO_TITLE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)^\s*(?:unbekannter titel|ohne titel|kein titel|unknown(?: title)?|untitled|no title|audio\s?track|audio)[\s_.#-]*\d*\s*$")
+        .expect("valid regex")
+});
 
 /// Says nothing beyond its number: junk, or a plain "Kapitel 3" / "Chapter 3" / "Teil 3" – these are named
 /// "Kapitel N" in the book's language, but they are not junk.
@@ -909,13 +1294,21 @@ static COUNTERS_ONLY: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*\d{1,4}(?:[\s\-_.:]+\d{1,4})+\s*$").expect("valid regex"));
 
 fn says_nothing(name: &str) -> bool {
-    junk(name) || is_generic(name.trim()) || COUNTERS_ONLY.is_match(name)
+    junk(name)
+        || (is_generic(name.trim()) && !is_year(name))
+        || (COUNTERS_ONLY.is_match(name) && !TIME_OR_DATE.is_match(name))
 }
 
 const MAX_LEN: usize = 80;
 
 /// The final names, and per chapter what `settle` itself did (numbered, doubled, shortened).
-fn settle(names: Vec<String>, counters: &[Option<u64>], lang: &str) -> (Vec<String>, Vec<Option<&'static str>>) {
+/// `numbers_stay`: every name gets its track number back in front, so equal names stay apart without "(Teil 1)".
+fn settle(
+    names: Vec<String>,
+    counters: &[Option<u64>],
+    lang: &str,
+    numbers_stay: bool,
+) -> (Vec<String>, Vec<Option<&'static str>>) {
     let n = names.len();
     let nums: Vec<Option<u128>> = names
         .iter()
@@ -947,6 +1340,20 @@ fn settle(names: Vec<String>, counters: &[Option<u64>], lang: &str) -> (Vec<Stri
         let all = (0..n).map(|i| crate::encoder::chapter_name(number(i), lang)).collect();
         return (all, vec![Some("all_numbered"); n]);
     }
+    // the parts of a book ("Teil 2" between chapters and names) are no chapters; when everything is a part, it is just
+    // another word for chapter
+    let part = |name: &str| ONLY_PART.is_match(name);
+    let parts_stay = names.iter().any(|x| !part(x) && !junk(x));
+    // one chapter in two files: "Kapitel 2", "Kapitel 2"
+    let same_chapter = |i: usize, j: usize| {
+        CHAPTER_START.is_match(&names[i]) && names.get(j).is_some_and(|x| x.eq_ignore_ascii_case(&names[i]))
+    };
+    let split: Vec<Option<usize>> = (0..n)
+        .map(|i| {
+            let before = (0..i).rev().take_while(|j| same_chapter(i, *j)).count();
+            (empty[i] && (before > 0 || same_chapter(i, i + 1))).then_some(before + 1)
+        })
+        .collect();
     // two long names can be the same only once they are cut: they are told apart now, not by the next tidy-up
     let short: Vec<String> = names.iter().map(|x| shorten(&DOTS.replace_all(x, "…"))).collect();
     let mut taken: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
@@ -961,7 +1368,14 @@ fn settle(names: Vec<String>, counters: &[Option<u64>], lang: &str) -> (Vec<Stri
         .into_iter()
         .enumerate()
         .map(|(i, name)| {
-            if empty[i] {
+            if parts_stay && part(&name) {
+                let c = ONLY_PART.captures(&name).expect("just matched");
+                format!("{} {}", capitalized(&c[1]), &c[2])
+            } else if let Some(k) = split[i] {
+                why[i] = Some("double");
+                let own = NUMBER.find(&name).and_then(|m| m.as_str().parse().ok()).unwrap_or(0);
+                format!("{} ({} {k})", crate::encoder::chapter_name(own, lang), part_word(lang))
+            } else if empty[i] {
                 // "Kapitel 36" already is a number the book gave itself: it stays 36 (only the wording follows the
                 // language) – counting positions would turn it into "Kapitel 16" when other names are mixed in
                 let own = is_generic(name.trim())
@@ -973,7 +1387,7 @@ fn settle(names: Vec<String>, counters: &[Option<u64>], lang: &str) -> (Vec<Stri
                     why[i] = Some("numbered");
                     crate::encoder::chapter_name(own.unwrap_or_else(|| number(i)), lang)
                 }
-            } else if taken.get(&short[i].to_lowercase()).is_some_and(|c| *c > 1) {
+            } else if !numbers_stay && taken.get(&short[i].to_lowercase()).is_some_and(|c| *c > 1) {
                 why[i] = Some("double");
                 let k = ordinal.entry(short[i].to_lowercase()).or_default();
                 loop {
@@ -1355,6 +1769,63 @@ mod rule_fixes {
         clean_titles(names, &known, lang).names
     }
 
+    /// Lists of names as files and tags really have them, and what they become. A list that came out wrong goes in
+    /// here first. A second tidy-up must find nothing left to do.
+    #[test]
+    fn real_lists_of_names() {
+        crate::text::set_language("de");
+        let table: serde_json::Value =
+            serde_json::from_str(include_str!("../../../contract/golden/chapter_names.json"))
+                .expect("chapter_names.json");
+        let list = |v: &serde_json::Value| {
+            v.as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect::<Vec<String>>()
+        };
+        let mut wrong = Vec::new();
+        for case in table.as_array().unwrap() {
+            let (names, want, known) = (list(&case["names"]), list(&case["want"]), list(&case["known"]));
+            let lang = case["lang"].as_str().unwrap_or("de");
+            let got = clean_titles(&names, &known, lang).names;
+            if got != want {
+                wrong.push(format!("{}\n   {names:?}\n → {got:?}\n = {want:?}", case["why"]));
+            } else if clean_titles(&got, &known, lang).names != got {
+                wrong.push(format!(
+                    "{} – not settled: {:?}",
+                    case["why"],
+                    clean_titles(&got, &known, lang).names
+                ));
+            }
+        }
+        assert!(
+            wrong.is_empty(),
+            "{} of {} wrong:\n{}",
+            wrong.len(),
+            table.as_array().unwrap().len(),
+            wrong.join("\n")
+        );
+    }
+
+    /// One file on its own: the number in front goes, unless it is part of what the name says.
+    #[test]
+    fn a_file_name_keeps_the_number_that_belongs_to_it() {
+        for (file, want) in [
+            ("01 - Der Sammler.mp3", "Der Sammler"),
+            ("CD1/07 Der Turm.mp3", "Der Turm"),
+            ("01 Kapitel.mp3", "01 Kapitel"),
+            ("1. Kapitel - Der Anfang.mp3", "1. Kapitel - Der Anfang"),
+            ("1.2 Grundlagen.mp3", "1.2 Grundlagen"),
+            ("3. Mai.mp3", "3. Mai"),
+            ("5 Uhr.mp3", "5 Uhr"),
+            ("01 - 3. Mai.mp3", "3. Mai"),
+            ("05 Tage im Juni.mp3", "Tage im Juni"),
+        ] {
+            assert_eq!(chapter_title(file, None, "auto"), want, "{file}");
+        }
+    }
+
     #[test]
     fn a_short_extension_keeps_its_dot() {
         // "MeinSchatz.ql" was "MeinSchatz ql": the dot became a space although the name is no scene name
@@ -1567,6 +2038,14 @@ mod rule_fixes {
             "3. Mai",
             "Die Tat - Teil 2",
             "Kapitel Zwei",
+            "Tag 1",
+            "5 Uhr",
+            "2. Kapitel - Der Sturm",
+            "Kapitel 2 (Teil 1)",
+            "CD 1 - Track 02",
+            "Kapitel 3 von 9",
+            "1.2 Grundlagen",
+            "Der Anfang - 01",
         ];
         let book = "Der Kampf der Meister";
         let known = [book.to_string(), "Brandon Sanderson".to_string()];
@@ -1578,11 +2057,11 @@ mod rule_fixes {
             (seed % n as u64) as usize
         };
         for _ in 0..FUZZ {
-            let (count, form, mixed) = (3 + pick(12), pick(10), pick(3) == 0);
+            let (count, form, mixed) = (3 + pick(12), pick(12), pick(3) == 0);
             let names: Vec<String> = (1..=count)
                 .map(|k| {
                     let w = words[pick(words.len())];
-                    match if mixed && pick(4) == 0 { pick(10) } else { form } {
+                    match if mixed && pick(4) == 0 { pick(12) } else { form } {
                         0 => w.to_string(),
                         1 => format!("{k:02} - {w}"),
                         2 => format!("{book} - {w}"),
@@ -1592,6 +2071,8 @@ mod rule_fixes {
                         6 => format!("{book} - Kapitel {k} - {w}"),
                         7 => format!("{k:03} {book} - {w}"),
                         8 => format!("Brandon Sanderson - {w} ({k})"),
+                        9 => format!("{w} - {k:02}"),
+                        10 => format!("{:02} {w}", (k - 1) % 4 + 1),
                         _ => format!("{k:02} Kapitel {}", k + 2),
                     }
                 })

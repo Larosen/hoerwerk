@@ -475,6 +475,14 @@ pub fn tidy_title(title: &str) -> String {
         );
         t = sub(rx!(r"\s*\(Ein [^()]*(?:Krimi|Thriller|Roman|Fall)[^()]*\)\s*$"), &t, "");
         t = sub(rx!(r"(?i)\s*[\(\[]\s*a-?book\s*[\)\]]\s*$"), &t, "");
+        // "Das Café am Rande der Welt [The Cafe on the Edge of the World]": the original title behind the translated one
+        t = sub(
+            rx!(
+                r"(?i)(?<=\S)\s*\[(?=[^\]]*\b(?:the|of|and|a|an|to|in|my|me|you|your|for|with|is|on|at|from|her|his)\b)[^\]\s]+\s[^\]]+\]\s*$"
+            ),
+            &t,
+            "",
+        );
         // "Deep Sleep: Staffel 2 (Original Podcast)": the shop's own title has no such note
         t = sub(
             rx!(r"(?i)\s*[\(\[]\s*(?:audible\s+)?original(?:\s+podcast)?\s*[\)\]]\s*$"),
@@ -2844,6 +2852,17 @@ mod tests {
             "Harry Potter and the Sorcerer's Stone (Full-Cast Edition)"
         );
         assert_eq!(super::tidy_title("Der Schimmelreiter"), "Der Schimmelreiter");
+        // the original title behind the German one
+        assert_eq!(
+            super::tidy_title("Das Café am Rande der Welt [The Cafe on the Edge of the World]"),
+            "Das Café am Rande der Welt"
+        );
+        assert_eq!(
+            super::tidy_title("Ergreife mich [Take Me: The Complete Trilogy]"),
+            "Ergreife mich"
+        );
+        assert_eq!(super::tidy_title("Tintenwelt [Hörspiele]"), "Tintenwelt [Hörspiele]");
+        assert_eq!(super::tidy_title("[The Wall]"), "[The Wall]");
     }
 
     const DNB_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>

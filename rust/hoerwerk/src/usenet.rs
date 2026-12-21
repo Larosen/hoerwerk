@@ -92,19 +92,13 @@ pub fn release_info(title: &str) -> Value {
     let fmt = ["M4B", "M4A", "MP3", "FLAC", "AAC", "OPUS", "OGG"]
         .into_iter()
         .find(|f| fancy_regex::Regex::new(&format!(r"(?i)\b{f}\b")).is_ok_and(|re| is_match(&re, &t)));
-    let lang = if is_match(rx!(r"(?i)\b(german|deutsch|ger)\b|(?<![a-z])DE(?![a-z])"), &t) {
-        json!("de")
-    } else if is_match(rx!(r"(?i)\b(english|eng)\b|(?<![a-z])EN(?![a-z])"), &t) {
-        json!("en")
-    } else {
-        Value::Null
-    };
+    let lang = Some(crate::matching::marked_language(title)).filter(|l| !l.is_empty());
     let br = search(rx!(r"(?i)\b(\d{2,3})\s*k(?:bps|bit)?\b"), &t).and_then(|c| c[1].parse::<i64>().ok());
     json!({
         "format": fmt,
         "language": lang,
         "bitrate": br,
-        "abridged": is_match(rx!(r"(?i)\bgek(ü|ue)rzt|\babridged"), &t) && !is_match(rx!(r"(?i)ungek(ü|ue)rzt|unabridged"), &t),
+        "abridged": is_match(rx!(r"(?i)\bgek(ü|ue|u)rzt|\babridged"), &t) && !is_match(rx!(r"(?i)ungek(ü|ue|u)rzt|unabridged"), &t),
         "drama": is_match(rx!(r"(?i)h(ö|oe)rspiel|dramati[sz]"), &t),
     })
 }
@@ -393,6 +387,12 @@ pub fn parse_results(xml: &[u8], indexer: &str) -> Result<Vec<Value>> {
         });
         if let (Some(o), Some(info)) = (r.as_object_mut(), release_info(&title).as_object()) {
             o.extend(info.clone());
+        }
+        // the name says nothing about the language, but the indexer files it under one
+        let filed = crate::matching::marked_language(&attr("language").unwrap_or_default());
+        if r["language"].is_null() && !filed.is_empty() {
+            r["language"] = json!(filed);
+            r["indexer_language"] = json!(filed);
         }
         out.push(r);
     }
@@ -1002,6 +1002,15 @@ fn feed_words(text: &str) -> Vec<String> {
         .filter(|w| !w.is_empty())
         .map(str::to_string)
         .collect()
+}
+
+/// The same release found twice (at two indexers, or by two searches): the same name whatever the signs in it, and a
+/// size that differs only by how the indexer counts (with or without the repair files).
+fn same_release(a: &Value, b: &Value) -> bool {
+    let name = |r: &Value| sub(rx!(r"[\W_]+"), &r["title"].as_str().unwrap_or("").to_lowercase(), "");
+    let size = |r: &Value| r["size"].as_f64().unwrap_or(0.0);
+    let (x, y) = (size(a), size(b));
+    (x - y).abs() <= x.max(y) * 0.03 && name(a) == name(b)
 }
 
 fn dedupe_key(r: &Value) -> String {
@@ -1648,28 +1657,23 @@ impl Usenet {
         let mut errs = errors.into_inner().unwrap_or_else(|p| p.into_inner());
         errs.sort_by_key(|(i, _)| *i);
         // one entry per release (several indexers often carry the same one)
-        let mut order: Vec<String> = Vec::new();
-        let mut seen: HashMap<String, Value> = HashMap::new();
+        let mut ranked: Vec<Value> = Vec::new();
         for r in found.into_iter().flatten() {
-            let key = dedupe_key(&r);
-            if let Some(first) = seen.get_mut(&key) {
-                let ix = r["indexer"].clone();
-                let also = first["also"].as_array().cloned().unwrap_or_default();
-                if ix != first["indexer"] && !also.contains(&ix) {
-                    let mut also = also;
-                    also.push(ix);
-                    first["also"] = json!(also);
-                }
+            let Some(first) = ranked.iter_mut().find(|x| same_release(x, &r)) else {
+                ranked.push(r);
                 continue;
+            };
+            let ix = r["indexer"].clone();
+            let mut also = first["also"].as_array().cloned().unwrap_or_default();
+            if ix != first["indexer"] && !also.contains(&ix) {
+                also.push(ix);
+                first["also"] = json!(also);
             }
-            order.push(key.clone());
-            seen.insert(key, r);
         }
         let wanted = std::iter::once(query.to_string())
             .chain(extra.iter().cloned())
             .collect::<Vec<_>>()
             .join(" ");
-        let mut ranked: Vec<Value> = order.into_iter().filter_map(|k| seen.remove(&k)).collect();
         // stable sort by the rank tuple, best first (like Python's sorted(reverse=True), which keeps ties in order)
         let keyed: Vec<(RankKey, Value)> = ranked.drain(..).map(|r| (rank_key(&r, &wanted, language), r)).collect();
         let mut keyed = keyed;
@@ -1732,7 +1736,7 @@ impl Usenet {
             tiers = vec![tiers.into_iter().flatten().collect()];
         }
         let names = |t: &[Newznab]| t.iter().map(|i| i.name.clone()).collect::<Vec<_>>();
-        let mut results: Vec<(String, Value)> = Vec::new();
+        let mut results: Vec<Value> = Vec::new();
         let mut errors: Vec<String> = Vec::new();
         let mut resting: Vec<String> = Vec::new();
         let mut queries: Vec<String> = Vec::new();
@@ -1758,16 +1762,13 @@ impl Usenet {
                     resting.push(r);
                 }
             }
-            let found: Vec<Value> = results.iter().map(|x| x.1.clone()).collect();
-            if !found.is_empty() && fits(&found) {
+            if !results.is_empty() && fits(&results) {
                 skipped = it.flat_map(|t| names(&t)).collect();
                 break;
             }
         }
-        Ok(
-            json!({"results": results.into_iter().map(|x| x.1).collect::<Vec<_>>(), "errors": errors,
-                  "resting": resting, "queries": queries, "rounds": rounds, "asked": who, "skipped": skipped}),
-        )
+        Ok(json!({"results": results, "errors": errors,
+                  "resting": resting, "queries": queries, "rounds": rounds, "asked": who, "skipped": skipped}))
     }
 
     /// The rounds on one group of indexers; results are added to `results`.
@@ -1779,7 +1780,7 @@ impl Usenet {
         fits: &dyn Fn(&[Value]) -> bool,
         language: &str,
         budget: usize,
-        results: &mut Vec<(String, Value)>,
+        results: &mut Vec<Value>,
         direct: bool,
     ) -> Result<Rounds> {
         let mut errors: Vec<String> = Vec::new();
@@ -1817,15 +1818,13 @@ impl Usenet {
             }
             let got = res["results"].as_array().cloned().unwrap_or_default();
             for r in &got {
-                let k = dedupe_key(r);
-                if !results.iter().any(|(x, _)| *x == k) {
-                    results.push((k, r.clone()));
+                if !results.iter().any(|x| same_release(x, r)) {
+                    results.push(r.clone());
                 }
             }
-            let found: Vec<Value> = results.iter().map(|x| x.1.clone()).collect();
             let silent = res["errors"].as_array().map_or(0, Vec::len) + res["resting"].as_array().map_or(0, Vec::len);
             let all_failed = got.is_empty() && silent >= indexers.len();
-            if (!found.is_empty() && fits(&found)) || all_failed || asked.len() >= budget {
+            if (!results.is_empty() && fits(results)) || all_failed || asked.len() >= budget {
                 break;
             }
         }
@@ -2013,6 +2012,47 @@ mod tests {
             {"name": "A", "url": "https://a.example", "apikey": "k1", "preferred": true},
             {"name": "B", "url": "https://b.example", "apikey": "k2", "preferred": true}], "sab": {}}));
         u
+    }
+
+    #[test]
+    fn the_same_release_at_two_indexers_is_one_entry() {
+        let u = Usenet::with_getter(
+            Db::memory(),
+            Box::new(|url: &str| {
+                if url.contains("t=caps") {
+                    return Ok(b"<caps/>".to_vec());
+                }
+                // each indexer counts the size a little differently (with or without the repair files)
+                let (title, size) = if url.contains("a.example") {
+                    ("Theodor Storm - Der Schimmelreiter", 300_000_000)
+                } else {
+                    ("Theodor.Storm.-.Der.Schimmelreiter", 304_000_000)
+                };
+                Ok(format!(
+                    r#"<rss xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/"><channel>
+                    <item><title>{title}</title><link>https://x.example/1</link><newznab:attr name="size" value="{size}"/>
+                      <newznab:attr name="language" value="German"/></item>
+                    <item><title>{title}</title><link>https://x.example/2</link><newznab:attr name="size" value="{}"/></item></channel></rss>"#,
+                    size * 3
+                )
+                .into_bytes())
+            }),
+        );
+        u.update_config(&json!({"on": true, "sab": {}, "indexers": [{"name": "A", "url": "https://a.example", "apikey": "k1"},
+                                                                    {"name": "B", "url": "https://b.example", "apikey": "k2"}]}));
+        let got = u.search("Schimmelreiter", "", &[], true, 6, true).unwrap();
+        let list = got["results"].as_array().unwrap();
+        assert_eq!(list.len(), 2, "{list:#?}"); // the big one is another release
+        assert!(
+            list.iter().all(|r| r["also"].as_array().is_some_and(|a| a.len() == 1)),
+            "{list:#?}"
+        );
+        // a name that says nothing about its language: what the indexer files it under
+        assert!(
+            list.iter()
+                .any(|r| r["language"] == "de" && r["indexer_language"] == "de"),
+            "{list:#?}"
+        );
     }
 
     #[test]

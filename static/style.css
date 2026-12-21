@@ -710,8 +710,8 @@ table.users select { height: 28px; }
 .request.req-compact .s-body { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .request.req-compact .s-title, .request.req-compact .s-author { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rtag.req-new { margin-right: 6px; background: var(--accent); color: var(--bg); border-color: var(--accent); }
-.req-detail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-@media (max-width: 720px), (pointer: coarse) { .req-detail { white-space: normal; overflow-wrap: anywhere; } }   /* no tooltip on touch: the whole reason is shown */
+.req-detail { overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow-wrap: anywhere; }
+@media (max-width: 720px), (pointer: coarse) { .req-detail { display: block; } }   /* no tooltip on touch: the whole reason is shown */
 .req-live { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; min-width: 0; }
 .req-live > .small { white-space: normal; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .req-live > .bar { height: 6px; max-width: 360px; border-radius: 99px; }
@@ -741,6 +741,7 @@ table.users select { height: 28px; }
 #requestList > li.req-group .n { margin-left: 8px; font-family: var(--sans); font-weight: 500; font-size: 14px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .verdict { display: inline-flex; align-items: center; gap: 4px; font-size: 12.5px; }
 .verdict.ok { color: var(--ok); }
+.verdict.maybe { color: var(--warn); }
 .verdict.no { color: var(--muted); }
 tr.rejected td:first-child span:first-child { color: var(--muted); }
 /* release names are what you choose by – shown in full, broken at dots and dashes (they rarely have spaces) */
@@ -1424,7 +1425,8 @@ a.person-card:hover { border-color: var(--accent); background: var(--panel-2); }
 
 /* Releases: the recordings of a title */
 .editions-box { border: 1px solid var(--border); border-radius: 12px; padding: 10px 14px; background: var(--panel-2); }
-.editions-box p { margin: 0 0 6px; }
+.editions-box summary { cursor: pointer; }
+.editions-box details[open] summary { margin-bottom: 6px; }
 .editions { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 13.5px; }
 .editions li { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; }
 .editions li.wanted b { color: var(--accent); }

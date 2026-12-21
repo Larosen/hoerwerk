@@ -298,7 +298,7 @@ pub async fn releases(app: Arc<App>, req: Req, p: Params) -> Reply {
         .collect();
     json_reply(
         json!({"query": res["query"], "queries": res["queries"], "errors": res["errors"], "resting": res["resting"],
-               "results": results}),
+               "results": results, "editions": if res["editions"].is_array() { res["editions"].clone() } else { json!([]) }}),
     )
 }
 

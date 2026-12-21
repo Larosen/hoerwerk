@@ -23,7 +23,8 @@ interface SeriesAnswer { series: { asin: string; title: string; region: string }
 interface Quota { limit: number | null; used: number; left: number | null }
 interface RequestList { items: BookRequest[]; quota: Quota; sees_all: boolean; may_search: boolean; pending: number | null; interval: number;
   downloads?: boolean }
-interface Verdict { ok: boolean; score: number; reason: string | null; notes: string[]; kbps: number | null }
+/** `doubt`: it fits, but a person has to look before it is loaded (and why) */
+interface Verdict { ok: boolean; score: number; reason: string | null; notes: string[]; kbps: number | null; doubt?: string | null }
 interface JudgedRelease extends Release { verdict: Verdict }
 
 const REQ_STATUS: Record<RequestStatus, () => string> = {
@@ -150,6 +151,7 @@ const requests = {
   keys: {} as Record<string, string>,
   current: null as BookRequest | null,
   releases: [] as JudgedRelease[],          // the open release window's list (re-sorted without searching again)
+  releasesAsked: "",                        // … and what was asked for it (terms, errors, resting indexers)
   timer: undefined as number | undefined,
   openGroups: new Set<string>(),            // series cards whose volume list is unfolded (survives the refresh)
   person: store.get<string>("requestPerson", ""), // only this person's requests ("" = everyone)
@@ -305,6 +307,11 @@ function compactCard(r: BookRequest): HTMLLIElement {
       "aria-label": t("Anfrage löschen"), onclick: () => deleteRequest(r) }, icon("x")) : null);
 }
 
+/** The last search found releases, but none that is loaded without a person's look at it. */
+function toChoose(r: BookRequest): boolean {
+  return r.status === "searching" && !!r.last_search && !!r.found;
+}
+
 function requestCard(r: BookRequest): HTMLLIElement {
   if (r.status === "available" && !r.upgrade) return compactCard(r);
   const b = r.book;
@@ -319,7 +326,8 @@ function requestCard(r: BookRequest): HTMLLIElement {
   }
   const downloads = requests.data?.downloads !== false;
   if (downloads && requests.data?.may_search && ["searching", "failed", "downloading", "processing"].includes(r.status)) {
-    actions.push(el("button", { type: "button", class: "btn small", onclick: () => openReleases(r) }, icon("search"), t("Releases")));
+    actions.push(el("button", { type: "button", class: "btn small" + (toChoose(r) ? " primary" : ""), onclick: () => openReleases(r) },
+      icon("search"), toChoose(r) ? t("Release wählen") : t("Releases")));
   }
   if (downloads && IS_ADMIN && ["failed", "searching"].includes(r.status)) {
     actions.push(el("button", { type: "button", class: "btn small ghost", onclick: () => decide(r, "retry") }, icon("refresh"), t("Jetzt suchen")));
@@ -329,6 +337,7 @@ function requestCard(r: BookRequest): HTMLLIElement {
       ? t("Abbrechen und löschen") : r.status === "available" ? t("Nur die Anfrage löschen – das Hörbuch bleibt") : t("Anfrage löschen"), onclick: () => deleteRequest(r) }, icon("x")));
   }
   const detail = r.status === "declined" && r.reason ? t("Grund: {reason}", { reason: r.reason })
+    : downloads && toChoose(r) && last ? recorded(last.text)
     : downloads && r.status === "searching" && r.last_search ? t("Zuletzt gesucht {when} – nichts Passendes ({checked})", { when: fmtAgo(r.last_search),
       checked: plural(r.seen || 0, t("1 Release geprüft"), t("{n} Releases geprüft", { n: r.seen || 0 })) }) + (r.resting?.length ? " · " + restingText(r.resting) : "")
       : r.status === "downloading" && r.release ? r.release
@@ -583,26 +592,33 @@ async function loadRequests(): Promise<void> {
 
 // -- interactive search -------------------------------------------------------
 async function openReleases(r: BookRequest, query = ""): Promise<void> {
+  const other = requests.current?.id !== r.id;
   requests.current = r;
   $("#releasesTitle").textContent = r.book.title;
   const d = $<HTMLDialogElement>("#releasesDialog");
   if (!d.open) d.showModal();
   const rows = $("#releasesRows");
+  // nothing of the search before stays: neither its releases (they would be loaded for this book) nor its notes
   requests.releases = [];
+  $("#releasesNote").textContent = "";
+  if (other) {
+    $<HTMLInputElement>("#releasesQuery").value = "";
+    renderEditions(r, []);
+  }
   rows.replaceChildren(el("tr", {}, el("td", { colspan: "6", class: "empty-row" }, t("Suche …"))));
   try {
+    // round by round at every indexer: that may take a while
     const res = await api<{ query: string; queries: string[]; errors: string[]; resting?: string[]; results: JudgedRelease[]; editions?: Edition[] }>(
-      "POST", `/api/requests/${r.id}/releases`, { query });
+      "POST", `/api/requests/${r.id}/releases`, { query }, { key: "releases", timeout: 180_000 });
     renderEditions(r, res.editions || []);
     $<HTMLInputElement>("#releasesQuery").value = res.query;
-    const ok = res.results.filter((x) => x.verdict.ok).length;
-    $("#releasesNote").textContent = t("{n} Releases, davon {ok} passend", { n: res.results.length, ok }) +
-      (res.queries.length > 1 ? " · " + t("gesucht als: {queries}", { queries: res.queries.map((x) => t("„{title}“", { title: x })).join(", ") }) : "") +
+    requests.releases = res.results;
+    requests.releasesAsked = (res.queries.length > 1 ? " · " + t("gesucht als: {queries}", { queries: res.queries.map((x) => t("„{title}“", { title: x })).join(", ") }) : "") +
       (res.errors.length ? " · " + t("Fehler: {errors}", { errors: res.errors.join("; ") }) : "") +
       (res.resting?.length ? " · " + restingText(res.resting) : "");
-    requests.releases = res.results;
     renderReleases();
   } catch (e) {
+    if (isSuperseded(e)) return;                     // another book's window, or a newer search in this one
     rows.replaceChildren(el("tr", {}, el("td", { colspan: "6", class: "empty-row" }, errMsg(e))));
   }
 }
@@ -621,16 +637,20 @@ function renderEditions(r: BookRequest, others: Edition[]): void {
     el("span", { class: "muted" }, [e.year ? String(e.year) : "", e.runtime_min ? fmtDuration(e.runtime_min * 60) : "",
       e.format_type === "abridged" ? t("gekürzt") : "", e.source && e.source !== "audible" ? (SOURCE_NAMES[e.source] || e.source) : ""].filter(Boolean).join(" · ")),
     wanted ? el("span", { class: "tag ok" }, t("gesucht")) : null);
-  box.replaceChildren(
-    el("p", { class: "small" }, t("Von „{title}“ gibt es {n} Fassungen – Releases mit dem Sprecher oder Jahr einer anderen werden nicht geladen:", { title: b.title, n: others.length + 1 })),
+  // many recordings of a classic would push the releases off a phone's screen: folded, one tap away
+  const list = el("details", {},
+    el("summary", { class: "small" }, t("Von „{title}“ gibt es {n} Fassungen – Releases mit dem Sprecher oder Jahr einer anderen werden nicht geladen:", { title: b.title, n: others.length + 1 })),
     el("ul", { class: "editions" }, line({ title: b.title, narrators: b.narrators || [], year: Number((b.release_date || "").slice(0, 4)) || null,
       runtime_min: b.runtime_min, format_type: b.format_type }, true), ...others.map((e) => line(e, false))));
+  list.open = others.length < 3;
+  box.replaceChildren(list);
 }
 
 function renderReleases(): void {
   const r = requests.current;
   if (!r) return;
   const list = sortReleases(requests.releases);
+  $("#releasesNote").textContent = t("{n} Releases, davon {ok} passend", { n: list.length, ok: list.filter((x) => x.verdict.ok).length }) + requests.releasesAsked;
   $("#releasesRows").replaceChildren(...(list.length ? list.map((x) => releaseRow(r, x))
     : [el("tr", {}, el("td", { colspan: "6", class: "empty-row" }, t("Keine Releases – anderen Suchbegriff versuchen (z. B. nur Titel).")))]));
 }
@@ -639,6 +659,8 @@ function releaseRow(r: BookRequest, x: JudgedRelease): HTMLTableRowElement {
   const v = x.verdict;
   const grab = el("button", { type: "button", class: "btn small" + (v.ok ? " primary" : "") }, t("Laden"));
   grab.title = v.ok ? t("Dieses Release herunterladen") : t("Trotz Bedenken herunterladen");
+  // one download per request: the server would refuse it, so the button says so before it is pressed
+  if (["downloading", "processing"].includes(r.status)) { grab.disabled = true; grab.title = t("Für diese Anfrage läuft schon ein Download"); }
   grab.addEventListener("click", async () => {
     grab.disabled = true;
     try {
@@ -650,16 +672,23 @@ function releaseRow(r: BookRequest, x: JudgedRelease): HTMLTableRowElement {
   });
   const block = el("button", { type: "button", class: "icon-btn", title: t("Release sperren (wird nie automatisch geladen)") }, icon("x"));
   block.addEventListener("click", async () => {
-    try { await api("POST", `/api/requests/${r.id}/block`, { title: x.title }); openReleases(r, $<HTMLInputElement>("#releasesQuery").value); }
-    catch (e) { toast(errMsg(e), true); }
+    try {
+      await api("POST", `/api/requests/${r.id}/block`, { title: x.title });
+      // the list stays: asking the indexers again would only cost a search
+      for (const y of requests.releases) {
+        if (y.title === x.title) y.verdict = { ...y.verdict, ok: false, score: 0, reason: t("gesperrt"), notes: [], doubt: null };
+      }
+      if (requests.current?.id === r.id) renderReleases();
+    } catch (e) { toast(errMsg(e), true); }
   });
   return el("tr", { class: v.ok ? "" : "rejected" },
     el("td", { class: "c-title" }, el("span", { title: x.title }, x.title),
-      el("span", { class: "muted small" }, [x.indexer, x.format, x.language].filter(Boolean).join(" · "))),
+      el("span", { class: "muted small" }, [[x.indexer, ...(x.also || [])].join(", "), x.format, releaseLanguage(x.language)].filter(Boolean).join(" · "))),
     el("td", { class: "c-num" }, fmtSize(x.size)),
     el("td", { class: "c-num", "data-label": t("Alter"), title: x.published ? new Date(x.published * 1000).toLocaleString(LOCALE) : "" }, fmtAge(x.published)),
     el("td", { class: "c-num", "data-label": "kbit/s" }, v.kbps === null ? "–" : String(v.kbps)),
-    el("td", { class: "c-verdict" }, v.ok ? el("span", { class: "verdict ok" }, icon("check"), v.notes.join(" · ") || t("Passt"))
+    el("td", { class: "c-verdict" }, v.ok ? el("span", { class: "verdict " + (v.doubt ? "maybe" : "ok") }, icon(v.doubt ? "alert" : "check"),
+      v.notes.join(" · ") || v.doubt || t("Passt"))
       : el("span", { class: "verdict no" }, v.reason || "")),
     el("td", { class: "c-act" }, grab, block));
 }

@@ -148,7 +148,9 @@ Either way nothing is touched before the new M4B is in place: the old folder is 
 deleted or moved once the new book is filed; if filing fails, it comes back unchanged.
 
 Chapter names under *automatic* are cleaned for the whole book: text every track repeats (the book title,
-“(2012)”, “Title - ”) is dropped, and tracks that are only numbered become “Chapter 1, 2, 3 …”. Real chapter names stay.
+“(2012)”, “Title - ”) is dropped, and tracks that are only numbered become “Chapter 1, 2, 3 …”. Real chapter names stay –
+also dates, years, times and the parts of a book (“3. Mai”, “1848”, “Teil 2”); a track number in front of a name is kept as
+“01. Name”, tracks of several discs as “2-01. Name”.
 
 ### More metadata sources
 

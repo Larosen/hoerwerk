@@ -200,8 +200,16 @@ fn bookbeat_hit(d: &Value) -> Value {
     let image = s(d, "image");
     let share = s(d, "shareurl");
     let published: String = s(d, "published").chars().take(10).collect();
+    // "Unknown author" is nobody: a radio play is then filed (and searched) under its series
+    let mut authors = split_names(&d["author"]);
+    authors.retain(|a| !rx::is_match(rx!(r"(?i)^unknown(?:\s+author)?$"), a.trim()));
+    if authors.is_empty()
+        && let Some(series) = d["series"]["name"].as_str().filter(|n| !n.trim().is_empty())
+    {
+        authors.push(series.trim().to_string());
+    }
     let fields = json!({
-        "title": s(d, "title").trim(), "authors": split_names(&d["author"]),
+        "title": s(d, "title").trim(), "authors": authors,
         "series": if d["series"].is_object() { d["series"]["name"].clone() } else { Value::Null },
         "language": opt(&s(d, "language").to_lowercase()), "release_date": opt(&published),
         "cover_url": if image.starts_with("https://") { json!(wide_cover(image, "500")) } else { Value::Null },
@@ -528,5 +536,29 @@ pub fn fetch(url: &str, client: &Client) -> Res<Value> {
             "Nur Links von Audible, BookBeat, Thalia, Penguin, Argon, Der Audio Verlag, Hörbuch Hamburg, Penguin Random House und Penguin UK werden unterstützt",
             &[],
         ))),
+    }
+}
+
+#[cfg(test)]
+mod bookbeat_tests {
+    use super::*;
+
+    #[test]
+    fn a_radio_play_without_an_author_is_by_its_series() {
+        let hit = |author: &str, series: Option<&str>| {
+            bookbeat_hit(
+                &json!({"title": "Folge 114: Der geheime Schwarm", "author": author, "id": 1,
+                                 "series": series.map(|n| json!({"name": n}))}),
+            )
+        };
+        assert_eq!(
+            hit("Unknown author", Some("LEGO Friends"))["authors"],
+            json!(["LEGO Friends"])
+        );
+        assert_eq!(
+            hit("Elfie Donnelly", Some("Bibi Blocksberg"))["authors"],
+            json!(["Elfie Donnelly"])
+        );
+        assert_eq!(hit("Unknown author", None)["authors"], json!([]));
     }
 }

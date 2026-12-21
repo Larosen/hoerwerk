@@ -136,7 +136,7 @@ impl<'a> Call<'a> {
         if !ctype.is_empty() {
             builder = builder.header("Content-Type", ctype);
         }
-        let request = builder.body(data).map_err(|e| e.to_string())?;
+
         let started = std::time::Instant::now();
         // where to, without query string or user info (both may hold keys)
         let target = if crate::text::debug_on() {
@@ -149,7 +149,13 @@ impl<'a> Call<'a> {
             String::new()
         };
         let method = self.method;
-        let mut resp = match agent.run(request) {
+        // a GET has no body and must not announce an empty one ("Content-Length: 0"): CloudFront refuses that
+        let sent = if data.is_empty() && matches!(method, "GET" | "HEAD") {
+            agent.run(builder.body(()).map_err(|e| e.to_string())?)
+        } else {
+            agent.run(builder.body(data).map_err(|e| e.to_string())?)
+        };
+        let mut resp = match sent {
             Ok(r) => r,
             Err(e) => {
                 crate::text::debug(
@@ -307,6 +313,38 @@ mod tests {
             std::sync::Arc::ptr_eq(&p, &tls_provider()),
             "one provider for the whole process"
         );
+    }
+
+    /// Amazon hands its pictures out through three networks in turn, and one of them (CloudFront) answers a GET that
+    /// announces a body of 0 bytes with "400 Bad Request": covers were missing at random.
+    #[test]
+    fn a_request_without_a_body_does_not_announce_one() {
+        use std::io::{Read, Write};
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://127.0.0.1:{}/x", l.local_addr().unwrap().port());
+        let heads = std::thread::spawn(move || {
+            (0..3)
+                .map(|_| {
+                    let (mut c, _) = l.accept().unwrap();
+                    let mut buf = [0u8; 4096];
+                    let n = c.read(&mut buf).unwrap();
+                    c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                        .unwrap();
+                    String::from_utf8_lossy(&buf[..n]).to_lowercase()
+                })
+                .collect::<Vec<_>>()
+        });
+        assert!(get(&url).send().unwrap().ok());
+        assert!(post(&url).body("text/plain", b"abc".to_vec()).send().unwrap().ok());
+        assert!(post(&url).send().unwrap().ok());
+        let heads = heads.join().unwrap();
+        assert!(
+            !heads[0].contains("content-length") && !heads[0].contains("transfer-encoding"),
+            "{}",
+            heads[0]
+        );
+        assert!(heads[1].contains("content-length: 3"), "{}", heads[1]);
+        assert!(heads[2].contains("content-length: 0"), "{}", heads[2]); // a POST says that it is empty
     }
 
     #[test]

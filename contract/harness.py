@@ -11,6 +11,7 @@ from __future__ import annotations
 import http.client
 import json
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -188,10 +189,11 @@ def deliver(inbox: str, name: str, files: dict) -> str:
 class FakeUsenet:
     """A Newznab indexer and a SABnzbd in one tiny local server (both answer under /api)."""
 
-    def __init__(self, releases: list) -> None:
+    def __init__(self, releases: list, strict: bool = False) -> None:
+        """``strict``: like a real indexer, a search only finds names that carry every word of it as it is spelled."""
         import http.server
         import threading
-        self.releases, self.calls, self.added = releases, [], []
+        self.releases, self.calls, self.added, self.strict = releases, [], [], strict
         self.prowlarr = [{"id": 1, "name": "Hörbuch-Index", "protocol": "usenet", "enable": True},
                          {"id": 2, "name": "Ein Torrent", "protocol": "torrent", "enable": True},
                          {"id": 3, "name": "Aus", "protocol": "usenet", "enable": False}]
@@ -240,6 +242,15 @@ class FakeUsenet:
         self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
+    def finds(self, query: str, title: str) -> bool:
+        def words(text: str) -> list:
+            return re.findall(r"\w+", text.lower().replace("_", " "))
+        return not self.strict or set(words(query)) <= set(words(title))
+
+    def searches(self) -> list:
+        """What the indexer was asked for, in order."""
+        return [c.get("q", "") for c in self.calls if c.get("t") == "search"]
+
     def answer(self, q: dict):
         if q.get("t") == "caps":
             return (b'<caps><server title="Fake-Indexer"/><categories><category id="3000" name="Audio">'
@@ -248,7 +259,7 @@ class FakeUsenet:
             items = "".join(
                 f'<item><title>{r["title"]}</title><link>{self.url}/getnzb/{i}?r=secretkey123</link>'
                 f'<newznab:attr name="size" value="{r["size"]}"/><newznab:attr name="category" value="3030"/></item>'
-                for i, r in enumerate(self.releases))
+                for i, r in enumerate(self.releases) if self.finds(q.get("q", ""), r["title"]))
             return (f'<rss xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/"><channel>{items}'
                     f'</channel></rss>').encode(), "application/xml"
         mode = q.get("mode")

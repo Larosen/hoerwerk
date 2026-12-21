@@ -1195,6 +1195,17 @@ pub fn own_audio(folder: &Path) -> Vec<String> {
     if own.is_empty() { all } else { own }
 }
 
+/// The files of the book in `folder` that carry chapters: its M4B – or several, when it came in parts. An MP3 beside
+/// them (a bonus track, the old copy) is not one of them.
+pub fn chapter_files(folder: &Path) -> Vec<String> {
+    let mut files = own_audio(folder);
+    files.retain(|f| {
+        let l = f.to_lowercase();
+        l.ends_with(".m4b") || l.ends_with(".m4a")
+    });
+    files
+}
+
 /// os.path.relpath for a folder inside the library ("." for the library itself).
 pub fn rel_of(root: &Path, folder: &Path) -> String {
     match folder.strip_prefix(root) {

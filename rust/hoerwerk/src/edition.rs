@@ -339,6 +339,11 @@ pub fn siblings(book: &Value, hits: &[Value]) -> Vec<Value> {
     let own_people = surnames(&strs(&book["narrators"]));
     let mut out: Vec<Value> = Vec::new();
     for h in hits {
+        // an Italian edition is no other recording of a German (or English) book, it is another book
+        let language = crate::releases::book_language(h);
+        if language.is_empty() && !h["language"].as_str().unwrap_or("").is_empty() && !same_language(book, h) {
+            continue;
+        }
         let theirs = words(h);
         // the same work: every word of the title is there, and not much more (not "Odyssee – Kommentar zu …")
         let same_title = want.iter().all(|w| theirs.contains(w)) && theirs.len() <= want.len() + 2;
@@ -361,9 +366,32 @@ pub fn siblings(book: &Value, hits: &[Value]) -> Vec<Value> {
             continue;
         }
         out.push(serde_json::json!({"asin": h["asin"], "title": h["title"], "narrators": h["narrators"], "year": year,
-                                     "runtime_min": h["runtime_min"], "format_type": h["format_type"], "source": h["source"]}));
+                                     "runtime_min": h["runtime_min"], "format_type": h["format_type"], "language": h["language"],
+                                     "drama": quality::is_drama(h, ""), "source": h["source"]}));
     }
     out
+}
+
+/// Both in the same language, as far as the shops say.
+fn same_language(a: &Value, b: &Value) -> bool {
+    let of = |x: &Value| {
+        let known = crate::releases::book_language(x);
+        if known.is_empty() {
+            x["language"].as_str().unwrap_or("").trim().to_lowercase()
+        } else {
+            known
+        }
+    };
+    let (x, y) = (of(a), of(b));
+    x.is_empty() || y.is_empty() || x == y
+}
+
+/// The radio play is asked for, the book also exists as a reading, and the release does not say which one it is.
+pub fn production_open(name: &str, book: &Value, others: &[Value]) -> bool {
+    let drama = |b: &Value| {
+        b["drama"] == true || quality::is_drama(b, "") || production_marked(&text_of(b, &["title", "subtitle"]))
+    };
+    drama(book) && !production_marked(name) && others.iter().any(|o| same_language(book, o) && !drama(o))
 }
 
 fn who(edition: &Value) -> String {
@@ -388,10 +416,12 @@ pub fn sibling_verdict(name: &str, book: &Value, others: &[Value]) -> (Option<St
             .iter()
             .any(|w| w == n || (n.chars().count() >= 5 && jaro_winkler(w, n) >= SAME_NAME))
     };
+    // an author who reads a book himself stands in the name of every release of it: that says nothing about who reads
+    let authors = surnames(&strs(&book["authors"]));
     if let Some(n) = own.iter().find(|n| {
         surnames(std::slice::from_ref(n))
             .first()
-            .is_some_and(|s| s.chars().count() >= 4 && named(s))
+            .is_some_and(|s| s.chars().count() >= 4 && !authors.contains(s) && named(s))
     }) {
         return (None, Some(t("Sprecher passt: {name}", &[("name", n)])));
     }
@@ -401,7 +431,7 @@ pub fn sibling_verdict(name: &str, book: &Value, others: &[Value]) -> (Option<St
             .map(|n| (n.clone(), surnames(std::slice::from_ref(n))))
         {
             let Some(sur) = sur.first() else { continue };
-            if sur.chars().count() >= 4 && !own_names.contains(sur) && named(sur) {
+            if sur.chars().count() >= 4 && !own_names.contains(sur) && !authors.contains(sur) && named(sur) {
                 return (
                     Some(
                         t("Andere Fassung: gelesen von {name}", &[("name", &full)])
@@ -425,7 +455,11 @@ pub fn sibling_verdict(name: &str, book: &Value, others: &[Value]) -> (Option<St
         if Some(y) == own_year {
             break;
         }
-        if let Some(o) = others.iter().find(|o| o["year"].as_i64() == Some(y)) {
+        // (the year of the English edition says nothing about a release of the German one)
+        if let Some(o) = others
+            .iter()
+            .find(|o| o["year"].as_i64() == Some(y) && same_language(book, o))
+        {
             return (
                 Some(t(
                     "Andere Fassung: {year} erschien die von {who}",
@@ -605,6 +639,45 @@ mod tests {
         let (no, yes) = sibling_verdict("Homer - Odyssee (Manfred Schradi) 2013", &book, &others);
         assert!(no.is_none() && yes.unwrap().contains("Manfred Schradi"));
         assert_eq!(sibling_verdict("Homer - Odyssee - MP3", &book, &others), (None, None)); // nothing says: no veto
+        // an author who read an edition of his own book stands in the name of every release of it
+        let swarm = json!({"title": "Der Schwarm", "authors": ["Frank Schätzing"], "narrators": ["Stefan Kaminski"]});
+        let read = [json!({"title": "Der Schwarm", "narrators": ["Manfred Zapatka", "Frank Schätzing"], "year": 2007})];
+        let say = |name: &str| sibling_verdict(name, &swarm, &read).0;
+        assert_eq!(say("Frank Schaetzing - Der Schwarm (Ungekuerzt)"), None);
+        assert!(say("Frank Schaetzing - Der Schwarm - Manfred Zapatka").is_some());
+        // editions in a third language are no recordings a German release could be; the English one is, but its year
+        // says nothing about a release of the German one
+        let silo = json!({"asin": "D", "title": "Silo", "authors": ["Hugh Howey"], "narrators": ["Peter Bieringer"],
+                          "language": "German", "release_date": "2014-01-01"});
+        let hits = [
+            json!({"asin": "I", "title": "Silo", "authors": ["Hugh Howey"], "narrators": ["Adriano Pellegrini"], "language": "italian", "release_date": "2023-01-01"}),
+            json!({"asin": "E", "title": "Silo", "authors": ["Hugh Howey"], "narrators": ["Edoardo Ballerini"], "language": "english", "release_date": "2013-01-01"}),
+        ];
+        let foreign = siblings(&silo, &hits);
+        assert_eq!(foreign.len(), 1, "{foreign:?}");
+        assert_eq!(sibling_verdict("Hugh Howey - Silo (2013)", &silo, &foreign).0, None);
+        assert!(
+            sibling_verdict("Hugh Howey - Silo - Edoardo Ballerini", &silo, &foreign)
+                .0
+                .is_some()
+        );
+        // the radio play is asked for, there is a reading as well, and the name does not say which one it is
+        let play = json!({"title": "Fourth Wing", "subtitle": "Das Hörspiel Teil 1 von 2", "language": "german", "narrators": ["Dagmar Bittner"]});
+        let reading =
+            [json!({"title": "Fourth Wing", "narrators": ["Vincent Fallow"], "year": 2023, "language": "german"})];
+        assert!(production_open("Rebecca Yarros - Fourth Wing German", &play, &reading));
+        assert!(!production_open(
+            "Rebecca Yarros - Fourth Wing - Hoerspiel",
+            &play,
+            &reading
+        ));
+        assert!(!production_open("Rebecca Yarros - Fourth Wing German", &play, &[]));
+        let novel = json!({"title": "Fourth Wing", "language": "german", "narrators": ["Vincent Fallow"]});
+        assert!(!production_open(
+            "Rebecca Yarros - Fourth Wing German",
+            &novel,
+            &reading
+        ));
         // downloads: 16 h 54 is Brückner's length, not the 12 h 15 asked for
         assert!(
             runtime_sibling(1014.0 * 60.0, &book, &others)

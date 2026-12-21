@@ -5,7 +5,7 @@
 //! finding leads to the dialog that fixes it. Nothing is changed by the check itself.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -15,14 +15,14 @@ use serde_json::{Value, json};
 use crate::app::App;
 use crate::db::Db;
 use crate::encoder::{self, Chapter};
-use crate::library::own_audio;
+use crate::library::{chapter_files, own_audio};
 use crate::media;
 use crate::pipeline::Pipeline;
 use crate::text::{self, t};
 
 const KEY: &str = "library_check";
 /// bump when the rules change – also the ones for chapter names in `chapters.rs`: every book is looked at again
-const VERSION: i64 = 6;
+const VERSION: i64 = 7;
 /// A book longer than this without chapters is hard to navigate.
 const LONG_BOOK: f64 = 1800.0;
 
@@ -647,23 +647,44 @@ impl Health {
 fn check_entry(app: &App, entry: &Value) -> Item {
     let rel = entry["path"].as_str().unwrap_or("");
     let folder = app.cfg.library.join(rel);
-    let (mut book, mut chapters, mut duration) = (json!({}), Vec::new(), 0.0);
-    if entry["format"] == "m4b"
-        && let Some(file) = own_audio(&folder).first().map(|f| folder.join(f))
-        && Path::new(&file).is_file()
-    {
-        book = media::read_book(&file);
-        chapters = encoder::file_chapters(&file);
-        duration = media::probe_cached(&file)["duration"].as_f64().unwrap_or(0.0);
+    let copies = media::duplicates(&folder, &own_audio(&folder));
+    // the same files renaming the chapters works on: one M4B, or the parts of the book – not a copy of one of them
+    let parts: Vec<PathBuf> = if entry["format"] == "m4b" {
+        chapter_files(&folder)
+    } else {
+        Vec::new()
     }
+    .into_iter()
+    .filter(|f| !copies.iter().any(|(copy, _)| copy == f))
+    .map(|f| folder.join(f))
+    .filter(|f| f.is_file())
+    .collect();
+    let lengths: Vec<f64> = parts
+        .iter()
+        .map(|f| media::probe_cached(f)["duration"].as_f64().unwrap_or(0.0))
+        .collect();
+    let duration: f64 = lengths.iter().sum();
+    let (book, chapters) = match parts.first() {
+        Some(file) => (media::read_book(file), encoder::file_chapters(file)),
+        None => (json!({}), Vec::new()),
+    };
     let name = folder
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let mut issues = judge(entry, &book, &chapters, duration, &name);
+    let mut issues = judge(entry, &book, &chapters, lengths.first().copied().unwrap_or(0.0), &name);
+    for (file, length) in parts.iter().zip(&lengths).skip(1) {
+        for more in judge(entry, &book, &encoder::file_chapters(file), *length, &name) {
+            if !issues.contains(&more) {
+                issues.push(more);
+            }
+        }
+    }
+    if issues.iter().any(|i| i == "chapters") {
+        issues.retain(|i| i != "chapters_part");
+    }
     // inside the folder: the same recording twice, and what tools left behind
     let mut files: Vec<String> = Vec::new();
-    let copies = media::duplicates(&folder, &own_audio(&folder));
     if !copies.is_empty() {
         issues.push("copies".into());
         files.extend(copies.into_iter().map(|(c, o)| format!("{c}|{o}")));

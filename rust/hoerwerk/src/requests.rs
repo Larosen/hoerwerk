@@ -998,6 +998,10 @@ impl Requests {
                 if r["verdict"]["ok"] == true {
                     r["verdict"]["score"] = json!(r["verdict"]["score"].as_f64().unwrap_or(0.0) + 5.0);
                 }
+            } else if releases::certain(r)
+                && crate::edition::production_open(&text_of(&r["title"]), &req["book"], &others)
+            {
+                r["verdict"]["doubt"] = json!(t("Hörspiel oder Lesung? Der Name sagt es nicht", &[]));
             }
         }
         ranked.sort_by(|a, b| {
@@ -1020,7 +1024,8 @@ impl Requests {
         let res = match query {
             Some(q) => app.usenet.search_mode(q, "", &[], true, 6, false, direct)?,
             None => {
-                let fits = |found: &[Value]| Self::judge(app, req, found).iter().any(|r| r["verdict"]["ok"] == true);
+                // a release a person has to look at first is no reason to stop searching
+                let fits = |found: &[Value]| Self::judge(app, req, found).iter().any(releases::certain);
                 app.usenet.search_stages_mode(
                     &releases::search_stages(&req["book"]),
                     &fits,
@@ -1067,10 +1072,10 @@ impl Requests {
         });
         let queries = if queries.is_empty() { vec![q.clone()] } else { queries };
         for r in ranked.iter_mut().filter(|r| r["verdict"]["ok"] == true) {
-            if let Some(word) = releases::name_doubt(&text_of(&r["title"]), &req["book"])
+            if let Some(why) = r["verdict"]["doubt"].as_str().map(str::to_string)
                 && let Some(n) = r["verdict"]["notes"].as_array_mut()
             {
-                n.insert(0, json!(t("nicht automatisch: „{word}“ im Namen", &[("word", &word)])));
+                n.insert(0, json!(t("nicht automatisch: {why}", &[("why", &why)])));
             }
         }
         let have = &req["upgrade"]["have"];
@@ -1259,18 +1264,22 @@ impl Requests {
             };
             return Some(self.save(app, &req, None, &note));
         }
-        // a short title and more in the release name ("Odyssee op Kölsch"): maybe another work – a person chooses
-        let sure: Vec<&Value> = good
-            .iter()
-            .copied()
-            .filter(|r| releases::name_doubt(&text_of(&r["title"]), &req["book"]).is_none())
-            .collect();
+        // a short title and more in the release name ("Odyssee op Kölsch"), no author, an open language: maybe
+        // another work – a person chooses
+        let sure: Vec<&Value> = good.iter().copied().filter(|r| releases::certain(r)).collect();
         if sure.is_empty() {
-            let word = releases::name_doubt(&text_of(&good[0]["title"]), &req["book"]).unwrap_or_default();
-            let note = t(
-                "{n} mögliche Releases, keines eindeutig („{word}“ im Namen) – bitte unter „Releases“ wählen",
-                &[("n", &good.len().to_string()), ("word", &word)],
-            );
+            let why = text_of(&good[0]["verdict"]["doubt"]);
+            let note = if good.len() == 1 {
+                t(
+                    "1 mögliches Release, aber nicht eindeutig ({why}) – bitte unter „Releases“ wählen",
+                    &[("why", &why)],
+                )
+            } else {
+                t(
+                    "{n} mögliche Releases, keines eindeutig ({why}) – bitte unter „Releases“ wählen",
+                    &[("n", &good.len().to_string()), ("why", &why)],
+                )
+            };
             return Some(self.save(app, &req, None, &note));
         }
         let best = sure[0].clone();

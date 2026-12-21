@@ -33,7 +33,7 @@ against the source and against the finished Docker image.
 | Jobs | `engine.rs`, `pipeline.rs`, `uploads.rs` |
 | Audio | `encoder.rs`, `chapters.rs`, `quality.rs`, `media.rs`; `rust/hw-run`, `docker/build-ffmpeg.sh` |
 | Metadata | `audible.rs`, `links.rs`, `tagger.rs`, `rust/hw-tags` |
-| Library & downloads | `filing.rs`, `library.rs`, `usenet.rs`, `releases.rs`, `packs.rs`, `requests.rs` |
+| Library & downloads | `filing.rs`, `library.rs`, `usenet.rs`, `releases.rs`, `matching.rs` (does a release name this book?), `edition.rs`, `packs.rs`, `requests.rs` |
 | Accounts & security | `accounts.rs`, `invites.rs`, `totp.rs`, `authlog.rs` |
 | Notifications & log | `notify.rs`, `text.rs` |
 | Media servers & listening | `mediaservers.rs`, `listening.rs`, `stats.rs` |
@@ -57,6 +57,9 @@ must never reach a release.
 2. **Red, then green.** Write the test that fails without the fix, watch it fail, then fix. A bug found by hand gets
    a test in `e2e/` or `contract/` so it cannot come back.
 3. **Keep the guards complete.** They find whole classes of mistakes, but only where they look:
+   - `contract/golden/release_names.json` holds books with the names of their releases (loaded by itself, left to a
+     person, another book), `contract/golden/chapter_names.json` lists of chapter names with what they become. A name
+     that was judged or cleaned wrongly goes in there first, then the rule is changed.
    - `e2e/sweep.spec.ts` opens every page and view (`ADMIN_PAGES`, `FAMILY_PAGES`, `SETTINGS`, `VIEWS`): console
      errors, failed requests, horizontal overflow, "undefined"/"NaN"/unfilled `{placeholders}`, German on English
      pages, duplicate ids, unnamed fields and buttons, broken pictures; every bookmark survives the sign-in; every

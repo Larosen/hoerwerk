@@ -1,6 +1,6 @@
 # Security
 
-Applies to **version 1.3** (last full security review: 6 Dec 2026; what changed since is in the
+Applies to **version 1.4** (last full security review: 6 Dec 2026; what changed since is in the
 [changelog](CHANGELOG.md), and the protections below are checked by the tests on every change). Hörwerk processes
 files from foreign sources (CD rips, purchased downloads, LibriVox and – once switched on – SABnzbd), queries external services (Audible, Audnexus, BookBeat, Thalia,
 optionally an indexer, SABnzbd, Audiobookshelf, ntfy) and has a web interface with write access to your shares.

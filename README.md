@@ -96,7 +96,7 @@ you through the rest.
 
 **Runs on:** NAS and servers with Intel/AMD or ARM 64-bit processors: Unraid, Synology and QNAP with container support,
 TrueNAS, Raspberry Pi 4 and 5 (64-bit system), and Windows or Mac with Docker Desktop. Image:
-`ghcr.io/larosen/hoerwerk:latest` or a fixed version such as `:1.3.1`. It is rebuilt every week with security updates
+`ghcr.io/larosen/hoerwerk:latest` or a fixed version such as `:1.4.0`. It is rebuilt every week with security updates
 and signed with cosign.
 
 **Trying it out?** Start with a copy of a few books, not with your only copy of the whole library. Hörwerk moves,

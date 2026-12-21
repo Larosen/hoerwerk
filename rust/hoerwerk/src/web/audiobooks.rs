@@ -223,7 +223,7 @@ pub async fn wrong_edition(app: Arc<App>, req: Req, p: Params) -> Reply {
     }
 }
 
-/// Clean the chapter names of a book in the library (one M4B): the same rules as for new books.
+/// Clean the chapter names of a book in the library (its M4B, or all its parts): the same rules as for new books.
 pub async fn tidy_chapters(app: Arc<App>, req: Req, _: Params) -> Reply {
     let rel = match &req.get("path") {
         Value::String(s) => s.clone(),
@@ -233,40 +233,50 @@ pub async fn tidy_chapters(app: Arc<App>, req: Req, _: Params) -> Reply {
         Ok(f) => f,
         Err(r) => return r,
     };
-    let audio = crate::library::own_audio(&folder);
-    let [file] = audio.as_slice() else {
-        return error(409, t("Kapitel aufräumen geht nur bei einer einzelnen M4B", &[]));
-    };
-    let file = folder.join(file);
+    let files: Vec<std::path::PathBuf> = crate::library::chapter_files(&folder)
+        .iter()
+        .map(|f| folder.join(f))
+        .collect();
+    if files.is_empty() {
+        return error(409, t("Kapitel aufräumen geht nur bei einer M4B", &[]));
+    }
     let book = app
         .library
         .entries()
         .into_iter()
         .find(|e| e["path"].as_str() == Some(rel.as_str()))
         .unwrap_or_else(|| json!({}));
-    let (a, f) = (app.clone(), file.clone());
+    let a = app.clone();
     let name = folder
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     if req.get("apply") == &Value::Bool(false) {
         // preview: what each chapter is now, what it would become and why – nothing is written
-        let plan =
-            blocking(move || Ok::<_, crate::pipeline::PipeError>(a.pipeline.plan_tidy(&a, &f, &book, &name))).await;
-        let Ok(plan) = plan else {
+        let plans = blocking(move || {
+            let plans: Vec<_> = files
+                .iter()
+                .filter_map(|f| a.pipeline.plan_tidy(&a, f, &book, &name))
+                .collect();
+            Ok::<_, crate::pipeline::PipeError>(plans)
+        })
+        .await;
+        let Ok(plans) = plans else {
             return error(500, t("Die Kapitel konnten nicht gelesen werden", &[]));
         };
-        let Some(plan) = plan else {
+        if plans.is_empty() {
             return error(409, t("Das Hörbuch hat weniger als zwei Kapitel", &[]));
-        };
-        let rows: Vec<Value> = plan
-            .current
+        }
+        let rows: Vec<Value> = plans
             .iter()
-            .zip(&plan.wanted)
-            .enumerate()
-            .map(|(i, (a, b))| json!({"from": a.title, "to": b.title, "why": if a.title == b.title { String::new() } else { plan.why(i) }}))
+            .flat_map(|plan| {
+                plan.current.iter().zip(&plan.wanted).enumerate().map(|(i, (a, b))| {
+                    json!({"from": a.title, "to": b.title, "why": if a.title == b.title { String::new() } else { plan.why(i) }})
+                })
+            })
             .collect();
-        return json_reply(json!({"changed": plan.changed(), "total": rows.len(), "rows": rows}));
+        let changed: usize = plans.iter().map(|p| p.changed()).sum();
+        return json_reply(json!({"changed": changed, "total": rows.len(), "rows": rows}));
     }
     let (a, r) = (app.clone(), rel.clone());
     match blocking(move || crate::renamer::rename(&a, &r, &folder, true)).await {

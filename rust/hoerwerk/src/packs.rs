@@ -19,17 +19,31 @@ fn trim_chars(s: &str, chars: &str) -> String {
 
 /// {volumes, series, author} when the name announces a range of volumes, else None.
 pub fn pack_info(name: &str) -> Option<Value> {
-    let text = plain(name);
+    // "CD 01-12", "Kapitel 1-20" and "2004-03-08" are no volumes
+    let text = plain(&crate::matching::without_counts(name));
     let range = rx!(r"(?i)(?<![\w])(\d{1,3})\s*(?:-|–|bis|to)\s*(\d{1,3})(?![\d])(?!\s*(?:cd|kbps|kbit|k\b|disc))");
-    let m = search(range, &text)?;
+    let pair = rx!(
+        r"(?i)\b(?:b(?:a|ä|ae)nde?|teile?|folgen?|vol(?:ume)?s?|books?|b(?:u|ü|ue)cher|buch)\.?\s*(\d{1,3})\s*(?:&|\+|und|and|u\.)\s*(\d{1,3})(?![\d])"
+    );
+    // "Band 1-3", or "Band 2 & 3"
+    let (m, at) = match search(range, &text) {
+        Some(m) => {
+            let at = m.get(0)?.start();
+            (m, at)
+        }
+        None => {
+            let m = search(pair, &text)?;
+            let at = m.get(1)?.start();
+            (m, at)
+        }
+    };
     let first: i64 = m[1].parse().ok()?;
     let last: i64 = m[2].parse().ok()?;
     if !(0 <= first && first < last && last <= first + MAX_VOLUMES) {
         return None;
     }
-    let start = m.get(0)?.start();
     let tail_word = fancy_regex::Regex::new(&format!(r"(?i)\b{VOLUME_WORD}\.?\s*$")).ok()?;
-    let prefix = trim_chars(&rx::sub(&tail_word, &text[..start], ""), " -–:,");
+    let prefix = trim_chars(&rx::sub(&tail_word, &text[..at], ""), " -–:,");
     let parts: Vec<String> = rx::split(rx!(r"\s+-\s+|(?<=\w)-(?=\w)"), &prefix)
         .into_iter()
         .map(|p| p.trim().to_string())

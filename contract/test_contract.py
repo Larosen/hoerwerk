@@ -1066,6 +1066,54 @@ class Requests(ContractTest):
             fake.close()
 
 
+    def usenet(self, *releases, size=300 * 60 * 128000 // 8) -> FakeUsenet:
+        """An indexer that finds like a real one, and a SABnzbd, set up until the end of the test."""
+        fake = FakeUsenet([{"title": r, "size": size} for r in releases], strict=True)
+        self.addCleanup(fake.close)
+        self.addCleanup(self.admin.call, "PUT", "/api/sources", {"indexers": [], "sab": {}})
+        self.admin.call("PUT", "/api/sources", {
+            "indexers": [{"name": "Fake", "url": fake.url, "apikey": "indexerkey123"}],
+            "sab": {"url": fake.url, "apikey": "sabkey123456", "category": "hoerbuecher"}})
+        return fake
+
+    def searched(self, book: dict) -> dict:
+        """Asks for the book and waits for the end of its first search."""
+        item = self.admin.call("POST", "/api/requests", {"book": {**self.BOOK, **book}})
+
+        def done():
+            r = self.admin.get(f'/api/requests/{item["id"]}')
+            return r if r.get("last_search") and len(r["history"]) > len(item["history"]) else None
+        return self.admin.wait(done, 30, what="first search")
+
+    def test_the_release_is_found_by_the_title_proper(self):
+        """The shop's title is a whole sentence, the release carries only its beginning."""
+        fake = self.usenet("James Clear - Atomic Habits English", "James Clear - Die 1% Methode (ungekuerzt) MP3")
+        r = self.searched({"asin": "B0METHODE1", "authors": ["James Clear"],
+                           "title": "Die 1%-Methode – Minimale Veränderung, maximale Wirkung"})
+        self.assertEqual((r["status"], r["release"]), ("downloading", "James Clear - Die 1% Methode (ungekuerzt) MP3"))
+        self.assertEqual(len(fake.searches()), 1, fake.searches())             # and with the first search
+
+    def test_a_release_that_may_be_another_book_waits_for_a_person(self):
+        fake = self.usenet("Anna Autorin - Nachtzug - Weihnachtsfolge")
+        r = self.searched({"asin": "B0NACHTZUG", "title": "Nachtzug"})
+        self.assertEqual((r["status"], fake.added), ("searching", []))
+        self.assertIn("1 mögliches Release", r["history"][-1]["text"])
+        self.assertIn("„Weihnachtsfolge“ im Namen", r["history"][-1]["text"])
+        found = self.admin.call("POST", f'/api/requests/{r["id"]}/releases', {})
+        verdict = found["results"][0]["verdict"]
+        self.assertEqual((verdict["ok"], verdict["doubt"]), (True, "„Weihnachtsfolge“ im Namen"))
+        self.assertIsInstance(found["editions"], list)                          # the window shows the other recordings
+        # picked by hand it is loaded
+        got = self.admin.call("POST", f'/api/requests/{r["id"]}/grab', {"release_id": found["results"][0]["id"],
+                                                                         "title": found["results"][0]["title"]})
+        self.assertEqual(got["status"], "downloading")
+
+    def test_the_search_goes_on_until_a_release_is_certain(self):
+        """The first round finds only a doubtful one – the next round finds the right one, under the second author."""
+        self.usenet("Anna Autorin - Nachtfahrt - Weihnachtsfolge", "Bert Beispiel - Nachtfahrt - German - MP3")
+        r = self.searched({"asin": "B0NACHTFA1", "title": "Nachtfahrt", "authors": ["Anna Autorin", "Bert Beispiel"]})
+        self.assertEqual((r["status"], r.get("release")), ("downloading", "Bert Beispiel - Nachtfahrt - German - MP3"))
+
     def test_an_uploaded_nzb_is_sent_for_the_request(self):
         """An NZB file found by hand: uploaded for the request, it goes to SABnzbd and the request follows it."""
         fake = FakeUsenet([])
@@ -1459,6 +1507,42 @@ class Processing(ContractTest):
                                           capture_output=True, text=True, check=True).stdout)
         self.assertEqual([c["tags"]["title"] for c in probe["chapters"]], [f"Kapitel {i}" for i in range(1, 4)])
         self.assertNotIn(rel, [b["path"] for b in self.admin.get("/api/library/books?issue=chapters&limit=500")["books"]])
+
+    def test_chapters_of_a_book_in_two_m4bs_with_a_bonus_track(self):
+        """What the check reports the button can also tidy up: a book in two M4Bs, with an MP3 beside them. (It said
+        "only for a single M4B", and the book stayed under "Kapitel" for good.)"""
+        tags = {"artist": "Zoe Zwei", "album_artist": "Zoe Zwei", "album": "Zwei Teile", "genre": "Hörbuch"}
+        deliver(self.server.inbox, "Zoe Zwei - Zwei Teile",
+                {f"{i + 1:02d}.mp3": {**tags, "title": f"Teil {i + 1}", "track": str(i + 1)} for i in range(3)})
+        job = self.job("Zoe Zwei - Zwei Teile")
+        self.assertEqual(job["status"], "done", job)
+        folder = os.path.dirname(job["dest"])
+        rel = os.path.relpath(folder, self.server.library)
+        files = [os.path.join(folder, f"Zwei Teile {n}.m4b") for n in (1, 2)]
+        for n, file in enumerate(files):
+            meta = os.path.join(self.server.dir, f"zwei{n}.ffmeta")
+            with open(meta, "w", encoding="utf-8") as fh:
+                fh.write(";FFMETADATA1\n")
+                for i in range(3):
+                    fh.write(f"[CHAPTER]\nTIMEBASE=1/1000\nSTART={i * 1000}\nEND={(i + 1) * 1000}\ntitle=Zwei Teile{n * 3 + i + 1:03d}\n")
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", job["dest"], "-i", meta, "-map", "0:a", "-map_metadata", "0",
+                            "-map_chapters", "1", "-c:a", "aac", "-b:a", f"{64 + 32 * n}k", "-f", "mp4", file], check=True)
+        os.remove(job["dest"])
+        tone(os.path.join(folder, "00 Bonus.mp3"), seconds=2, tags={**tags, "title": "Bonus"})
+        self.admin.call("POST", "/api/library/scan")
+        self.admin.wait(lambda: not self.admin.get("/api/library/books?limit=1").get("scanning"), what="library scan")
+        self.admin.call("POST", "/api/library/check", {"on": True})
+        listed = lambda: [b["path"] for b in self.admin.get("/api/library/books?issue=chapters&limit=500")["books"]]   # noqa: E731
+        self.admin.wait(lambda: rel in listed(), seconds=90, what="the book on the chapters tile")
+        pre = self.admin.call("POST", "/api/library/chapters", {"path": rel, "apply": False})
+        self.assertEqual([c["to"] for c in pre["rows"]], [f"Kapitel {i}" for i in range(1, 7)], pre)
+        out = self.admin.call("POST", "/api/library/chapters", {"path": rel})
+        self.assertEqual(out["changed"], 6, out)
+        for n, file in enumerate(files):
+            probe = json.loads(subprocess.run(["ffprobe", "-v", "error", "-print_format", "json", "-show_chapters", file],
+                                              capture_output=True, text=True, check=True).stdout)
+            self.assertEqual([c["tags"]["title"] for c in probe["chapters"]], [f"Kapitel {n * 3 + i}" for i in (1, 2, 3)])
+        self.assertNotIn(rel, listed())
 
     def test_library_enrich_and_correct_take_many_books_in_one_call(self):
         """Adding details to many books is one call, worked through by the server (status in the check); several books
