@@ -1326,20 +1326,26 @@ function updateLibBar(): void {
   // nothing ticked: the bar (with "Alle") only while a task is open – a tidy library shows no bar
   bar.hidden = !n && (!books.libMatch || !books.libIssue);
   if (!n) { bar.replaceChildren(all); return; }
+  // the open task decides which actions make sense – and the one it is about comes first, as the primary button
+  // (chapters: only chapters; details: only completing; match: only matching; duplicates: only deleting)
+  const k = books.libIssue;
+  const has = (...tasks: string[]): boolean => !k || tasks.includes(k);
+  const kapitel = has("chapters") ? el("button", { type: "button", class: "btn small" + (k ? " primary" : ""), title: t("Kapitelnamen neu benennen – erst eine Vorschau"), onclick: () => previewChapters(items()) },
+    icon("chapters"), t("Kapitel")) : null;
+  const ergaenzen = has("details") ? el("button", { type: "button", class: "btn small" + (k ? " primary" : ""), title: t("Fehlendes (Jahr, Sprecher, Cover …) ergänzen, wo die Fassung sicher ist"),
+    onclick: () => previewEnrich(items()) }, icon("check"), t("Ergänzen")) : null;
+  const zuordnen = has("match", "lowrated") ? el("button", { type: "button", class: "btn small" + (k ? " primary" : ""), title: t("Die ausgewählten Hörbücher neu erkennen lassen – sie warten danach unter „Zu prüfen“ nacheinander auf deine Wahl"),
+    onclick: () => { void correctSelected(); } }, icon("pencil"), t("Neu zuordnen")) : null;
+  const passt = has("chapters", "details", "match", "lowrated") ? el("button", { type: "button", class: "btn small", title: t("Die Bücher sind so richtig (eigene Aufnahmen, Mitschnitte, Bücher ohne Hörbuch im Handel): Hörwerk schlägt dafür nichts mehr vor und lässt sie in Ruhe"),
+    onclick: () => { void settleBooks([...books.libPicked], false); } }, icon("check"), t("Passt so")) : null;
+  // (nearly) the whole library ticked: no delete button – that is a click nobody means
+  const loeschen = !has("duplicates", "lowrated") ? null
+    : nearlyAll(n) ? el("span", { class: "muted small", title: t("Mehr als 80 % der Bibliothek ausgewählt – Löschen geht nur für kleinere Auswahlen") }, t("Löschen gesperrt"))
+      : el("button", { type: "button", class: "btn small danger" + (k === "duplicates" ? " primary" : " ghost"), title: t("Ausgewählte Hörbücher löschen"), onclick: () => deleteSelected() },
+        icon("x"), t("Löschen"));
   bar.replaceChildren(
     el("span", { class: "sel-n" }, String(n)),
-    el("button", { type: "button", class: "btn small primary", title: t("Kapitelnamen neu benennen – erst eine Vorschau"), onclick: () => previewChapters(items()) },
-      icon("chapters"), t("Kapitel")),
-    el("button", { type: "button", class: "btn small", title: t("Fehlendes (Jahr, Sprecher, Cover …) ergänzen, wo die Fassung sicher ist"),
-      onclick: () => previewEnrich(items()) }, icon("check"), t("Ergänzen")),
-    el("button", { type: "button", class: "btn small", title: t("Die ausgewählten Hörbücher neu erkennen lassen – sie warten danach unter „Zu prüfen“ nacheinander auf deine Wahl"),
-      onclick: () => { void correctSelected(); } }, icon("pencil"), t("Neu zuordnen")),
-    el("button", { type: "button", class: "btn small", title: t("Die Bücher sind so richtig (eigene Aufnahmen, Mitschnitte, Bücher ohne Hörbuch im Handel): Hörwerk schlägt dafür nichts mehr vor und lässt sie in Ruhe"),
-      onclick: () => { void settleBooks([...books.libPicked], false); } }, icon("check"), t("Passt so")),
-    // (nearly) the whole library ticked: no delete button – that is a click nobody means
-    nearlyAll(n) ? el("span", { class: "muted small", title: t("Mehr als 80 % der Bibliothek ausgewählt – Löschen geht nur für kleinere Auswahlen") }, t("Löschen gesperrt"))
-      : el("button", { type: "button", class: "btn small ghost danger", title: t("Ausgewählte Hörbücher löschen"), onclick: () => deleteSelected() },
-        icon("x"), t("Löschen")),
+    ...(k === "duplicates" ? [loeschen] : [kapitel, ergaenzen, zuordnen, passt, loeschen]).filter((x): x is HTMLElement => !!x),
     ...(n < books.libMatch ? [all] : []),
     el("button", { type: "button", class: "btn small ghost", title: t("Auswahl aufheben"), "aria-label": t("Auswahl aufheben"),
       onclick: () => { books.libPicked.clear(); tick(false); updateLibBar(); } }, icon("x")));

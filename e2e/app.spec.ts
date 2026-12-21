@@ -588,6 +588,31 @@ test("Bibliothek aufräumen: vier Kacheln mit Zahlen als Filter, Sortierung mit 
   expect(errors).toEqual([]);
 });
 
+test("Bibliothek: die Leiste zeigt nur, was zur offenen Aufgabe gehört – Kapitel nur Kapitel, Angaben nur Ergänzen", async ({ page }) => {
+  const errors = await open(page);
+  const book = { path: "A/Buch", title: "Buch", authors: ["A"], series: null, series_position: null, asin: null, format: "m4b", files: 1 };
+  await page.route("**/api/library/books?*", (r) => r.fulfill({ json: { total: 1, books: [book] } }));
+  await page.route("**/api/library/check", (r) => r.fulfill({ json: { running: false, done: 1, total: 1, checked: 1, books: 1,
+    tiles: [{ key: "chapters", count: 1 }, { key: "details", count: 1 }, { key: "match", count: 1 }, { key: "lowrated", count: 0 }, { key: "duplicates", count: 0 }],
+    autofix: { running: false, done: 0, total: 0, settled: 0 } } }));
+  await page.locator("nav.tabs").getByRole("link", { name: /Hörbücher/ }).click();
+  await page.locator("#bookFilter").getByRole("button", { name: /Bibliothek/ }).click();
+  const bar = page.locator("#libBar");
+  const names = () => bar.getByRole("button").evaluateAll((els) => els.map((e) => (e.textContent || "").trim()).filter(Boolean));
+  for (const [tile, primary, shown] of [
+    ["Kapitel", "Kapitel", ["Kapitel", "Passt so"]],
+    ["Angaben", "Ergänzen", ["Ergänzen", "Passt so"]],
+    ["Zuordnung", "Neu zuordnen", ["Neu zuordnen", "Passt so"]],
+  ] as const) {
+    await page.locator("#libTiles .tile", { hasText: tile }).first().click();
+    await page.locator(".lib-row .lib-check input").first().check();
+    expect(await names()).toEqual([...shown]);                                           // nothing else, no delete
+    await expect(bar.getByRole("button", { name: primary, exact: true })).toHaveClass(/primary/);
+    await page.locator("#libTiles .tile", { hasText: tile }).first().click();            // close the task again
+  }
+  expect(errors).toEqual([]);
+});
+
 test("Bibliothek „Doppelt“: Vorschlag wählt die schwächere Kopie, Aufräumen nimmt doppelte Dateien und Reste aus dem Ordner", async ({ page }) => {
   const errors = await open(page);
   const m4b = { path: "A/Buch", title: "Buch", authors: ["A"], series: null, series_position: null, asin: "B0X", format: "m4b", files: 1,
@@ -620,6 +645,10 @@ test("Bibliothek „Doppelt“: Vorschlag wählt die schwächere Kopie, Aufräum
   await expect(page.locator("#libBar .sel-n")).toHaveText("1");
   await expect(weak.locator(".lib-check input")).toBeChecked();
   expect(deleted).toEqual([]);
+  // the bar of the open task offers only what belongs to it: deleting, nothing about chapters or details
+  const bar = page.locator("#libBar");
+  await expect(bar.getByRole("button", { name: "Löschen" })).toHaveClass(/primary/);
+  for (const other of ["Kapitel", "Ergänzen", "Neu zuordnen", "Passt so"]) await expect(bar.getByRole("button", { name: other, exact: true })).toHaveCount(0);
   // tidying up: the second file and the leftovers, after asking
   await page.locator("#libTiles").getByRole("button", { name: "Doppelte Dateien & Reste entfernen (2)" }).click();
   await expect(page.locator("#confirmText")).toContainText("Nur diese 2 Dateien entfernen:");
