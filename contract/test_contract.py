@@ -2458,6 +2458,77 @@ class Lifecycle(unittest.TestCase):
             s.stop()
             s.cleanup()
 
+    def test_renaming_many_books_goes_on_after_a_restart(self):
+        """An update (docker stop, new image) in the middle of "rename the chapters of all these books": what was not
+        done yet is done after the next start – without anyone asking again."""
+        s = Server()
+        try:
+            meta = os.path.join(s.dir, "kapitel.txt")
+            with open(meta, "w", encoding="utf-8") as fh:
+                fh.write(";FFMETADATA1\nalbum=Stapel\nartist=Anna Autorin\n" + "".join(
+                    f"[CHAPTER]\nTIMEBASE=1/1000\nSTART={i * 1000}\nEND={(i + 1) * 1000}\ntitle=Stapel - Kapitel {i + 1}\n" for i in range(3)))
+            one = os.path.join(s.dir, "one.m4b")
+            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=f=440:d=3", "-i", meta, "-map", "0:a",
+                            "-map_metadata", "1", "-map_chapters", "1", "-c:a", "aac", "-f", "mp4", one], check=True)
+            for i in range(20):
+                folder = os.path.join(s.library, "Anna Autorin", f"Buch {i:02d}")
+                os.makedirs(folder)
+                shutil.copyfile(one, os.path.join(folder, "Buch.m4b"))
+            s.start()
+            admin = Client(s, ADMIN["name"], ADMIN["password"])
+            todo = lambda: admin.get("/api/library/books?issue=chapters&limit=100")["total"]      # noqa: E731
+            admin.wait(lambda: todo() == 20, 60, what="the check to find all books")
+            paths = [b["path"] for b in admin.get("/api/library/books?issue=chapters&limit=100")["books"]]
+            admin.call("POST", "/api/library/chapters/batch", {"paths": paths})
+            self.assertEqual(s.stop(signal.SIGTERM), 0, s.output())
+            s.start()
+            admin = Client(s, ADMIN["name"], ADMIN["password"])
+            self.assertGreater(todo(), 0)                                       # stopped in the middle
+            admin.wait(lambda: todo() == 0, 60, what="the rest to be renamed after the restart")
+            # done is done: another start begins nothing
+            self.assertEqual(s.stop(signal.SIGTERM), 0, s.output())
+            s.start()
+            admin = Client(s, ADMIN["name"], ADMIN["password"])
+            time.sleep(1)
+            self.assertEqual(admin.get("/api/library/check")["chapters"]["total"], 0)
+        finally:
+            s.stop()
+            s.cleanup()
+
+    def test_the_check_notices_files_that_are_gone(self):
+        """MP3s beside a newer M4B are found as its second copy. Moved away by something else than the button, the date
+        of the book stays the same – the next check must notice all the same, also for a leftover (no audio file)."""
+        s = Server()
+        try:
+            folder = os.path.join(s.library, "Anna Autorin", "Doppelt")
+            os.makedirs(folder)
+            tags = ["-metadata", "album=Doppelt", "-metadata", "artist=Anna Autorin"]
+            mp3s = [os.path.join(folder, f"0{i} - Kapitel {i}.mp3") for i in (1, 2)]
+            for f in mp3s:
+                subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=f=440:d=310", "-b:a", "32k", *tags, f], check=True)
+                os.utime(f, (1_600_000_000, 1_600_000_000))
+            subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=f=440:d=620", "-c:a", "aac", "-b:a", "32k",
+                            *tags, "-f", "mp4", os.path.join(folder, "Doppelt.m4b")], check=True)
+            left = os.path.join(folder, "accessTest")
+            open(left, "w").close()
+            s.start()
+            admin = Client(s, ADMIN["name"], ADMIN["password"])
+            cleanup = lambda: admin.get("/api/library/books?issue=duplicates&limit=100")["cleanup"]      # noqa: E731
+
+            def again():
+                admin.call("POST", "/api/library/scan")
+                admin.call("POST", "/api/library/check", {"on": True})
+                return cleanup()
+            admin.wait(lambda: len(cleanup()) == 3, 60, what="the copies and the leftover")
+            for f in mp3s:
+                os.remove(f)
+            admin.wait(lambda: len(again()) == 1, 15, what="the check to notice that the MP3s are gone")
+            os.remove(left)
+            admin.wait(lambda: not again(), 15, what="the check to notice that the leftover is gone")
+        finally:
+            s.stop()
+            s.cleanup()
+
     def test_interrupted_job_is_finished_after_a_restart(self):
         """docker stop during the conversion: the job goes back to the queue, and after the next start it is filed –
         exactly once (docs/JOBS.md)."""

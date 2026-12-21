@@ -403,8 +403,8 @@ pub async fn check_run(app: Arc<App>, req: Req, _: HashMap<String, String>) -> R
     } else {
         app.health.stop();
         app.autofix.stop();
-        app.renamer.stop();
-        app.enricher.stop();
+        app.renamer.stop(&app);
+        app.enricher.stop(&app);
     }
     app.audit(
         &req.user_name(),
@@ -623,6 +623,7 @@ pub async fn enrich_batch(app: Arc<App>, req: Req, _: HashMap<String, String>) -
         .map(|(p, pick)| crate::batch::Item {
             path: p.to_string(),
             pick: pick.clone(),
+            tries: 0,
         })
         .collect();
     let n = app.enricher.add(&app, items);

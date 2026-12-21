@@ -6,6 +6,9 @@ What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`)
 ## Unreleased
 
 ### Fixed
+- **Renaming many books goes on after a restart:** the books still to do (chapters and details) were kept in memory only – an update in the middle dropped them without a word, and they stood under *Chapters* as if nothing had been asked. They are stored now, and the server goes on by itself after the start.
+- **The library check notices files that are gone:** it looked at a book again only when its date changed. MP3s removed beside a newer M4B do not change it, so the book stayed under *Duplicates* for good, also after *Check again*. The number of files and the files found count now too. Every book is looked at once more after the update.
+- **Chapter names are final after one tidy-up:** in rare lists (a number in front of a long name, or of one that begins with a number itself) a second tidy-up found something to change again.
 - **Tidying up what is gone already:** a leftover or second file that was removed another way (by hand, by an earlier click) no longer ends in "0 files removed – not in the library" while the book stays under *Duplicates*: the book is looked at again at once and leaves the list. Likewise a chapter rename that finds nothing to change looks at the book again, so it does not stay under *Chapters* on an out-of-date result.
 
 ### Changed

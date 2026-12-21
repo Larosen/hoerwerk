@@ -2247,5 +2247,6 @@
  "Die Kritikseiten sind gerade nicht erreichbar": "The review sites cannot be reached right now",
  "Ungültige Laufzeit": "Invalid running time",
  "Cover übernommen: {path}": "Cover taken over: {path}",
- "Schon nicht mehr da – die Liste ist aktualisiert": "Already gone – the list has been updated"
+ "Schon nicht mehr da – die Liste ist aktualisiert": "Already gone – the list has been updated",
+ "Nach dem Neustart geht es weiter: {n} Hörbücher stehen noch aus": "Going on after the restart: {n} audiobooks are still to do"
 }

@@ -20,7 +20,7 @@ static CHAPTER_WORD: LazyLock<Regex> = LazyLock::new(|| {
 static SPACES: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\s+").expect("valid regex"));
 static COUNTER: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
-        r"(?i)^\s*(?:(?:track|titel|nr|cd|disc|disk)\.?\s*)?(\d{1,4})(?:\s*[-_.]\s*(\d{1,4}))?(?:\s*[-_.:)]+\s*|\s+|$)",
+        r"(?i)^\s*(?:(?:track|titel|nr|cd|disc|disk)\.?\s*)?(\d{1,4})(?:(?:\s*[-_]\s*|\.)(\d{1,4}))?(?:\s*[-_.:)]+\s*|\s+|$)",
     )
     .expect("valid regex")
 });
@@ -84,7 +84,7 @@ pub fn chapter_titles<S: AsRef<str>>(names: &[S], book_title: &str) -> Vec<Strin
         .map(str::to_string)
         .into_iter()
         .collect();
-    clean_titles(names, &known, "").names
+    clean_once(names, &known, "").names
 }
 
 /// What the cleaning made of the names – and whether most of the raw names was repeated text.
@@ -238,7 +238,29 @@ pub fn episodes_fit<S: AsRef<str>, T: AsRef<str>>(chapters: &[S], episodes: &[T]
 /// 5. "Chapter One - The Worst Birthday" becomes "Chapter 1: The Worst Birthday", "Erstes Kapitel" "Kapitel 1"
 /// 6. what says nothing becomes "Kapitel N" / "Chapter N"; doubles get their number; very long names are cut;
 ///    when more than half is like that, every chapter is numbered
+///
+/// The result is final: cleaning it again changes nothing (else a book would never leave the "Kapitel" task). What
+/// one pass uncovers for the next – a counter every name shares once an odd one is numbered – is done right here.
 pub fn clean_titles<S: AsRef<str>>(names: &[S], known: &[String], lang: &str) -> Cleaned {
+    let mut done = clean_once(names, known, lang);
+    for _ in 0..5 {
+        let next = clean_once(&done.names, known, lang);
+        if next.names == done.names {
+            break;
+        }
+        done.names = next.names;
+        for (all, more) in done.reasons.iter_mut().zip(next.reasons) {
+            for code in more {
+                if !all.contains(&code) {
+                    all.push(code);
+                }
+            }
+        }
+    }
+    done
+}
+
+fn clean_once<S: AsRef<str>>(names: &[S], known: &[String], lang: &str) -> Cleaned {
     let raw_names: Vec<String> = names.iter().map(|n| raw(n.as_ref())).collect();
     let lang = if lang.is_empty() {
         guess_lang(&raw_names)
@@ -312,7 +334,7 @@ pub fn clean_titles<S: AsRef<str>>(names: &[S], known: &[String], lang: &str) ->
         if let (false, true, Some(Some(lead)), None | Some("shortened")) =
             (own_chapters, stripped[i], leads.get(i), last[i])
         {
-            *name = format!("{lead}. {name}");
+            *name = shorten(&format!("{lead}. {name}"));
         }
     }
     for (r, l) in reasons.iter_mut().zip(last) {
@@ -1510,4 +1532,74 @@ mod rule_fixes {
         let out = settled(&names);
         assert_eq!(out[6..], ["Der Weg (Teil 2)", "Der Weg (Teil 3)", "Der Weg (Teil 1)"]);
     }
+
+    #[test]
+    fn a_name_that_starts_with_a_number_or_is_long_keeps_its_track_number_once_and_for_all() {
+        let out = settled(&["001 - Prolog", "002 - Epilog", "003. 3. Mai"]);
+        assert_eq!(out, ["001. Prolog", "002. Epilog", "003. 3. Mai"]);
+        let long = format!("003 - {LONG}");
+        assert!(settled(&["001 - Alpha", "002 - Beta", &long])[2].starts_with("003. Woche 4 Raus"));
+    }
+
+    #[test]
+    fn a_counter_that_shows_only_after_the_first_pass_goes_at_once() {
+        let mut names: Vec<String> = (1..10).map(|i| format!("{i:02} Kapitel {}", i + 2)).collect();
+        names[6] = "1848".into();
+        names.push("10 Kaladin".into());
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        settled(&refs);
+    }
+
+    #[test]
+    fn cleaning_twice_changes_nothing_whatever_the_names() {
+        let words = [
+            "Der Anruf",
+            "Wien, 1848",
+            "Prolog",
+            "Intro",
+            "Kapitel 3",
+            "Teil 2",
+            "1848",
+            "Teil 1: Der Weg",
+            "Kapitel 12 - Der Turm",
+            LONG,
+            "Zweiter Teil",
+            "3. Mai",
+            "Die Tat - Teil 2",
+            "Kapitel Zwei",
+        ];
+        let book = "Der Kampf der Meister";
+        let known = [book.to_string(), "Brandon Sanderson".to_string()];
+        let mut seed = 42u64;
+        let mut pick = |n: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % n as u64) as usize
+        };
+        for _ in 0..FUZZ {
+            let (count, form, mixed) = (3 + pick(12), pick(10), pick(3) == 0);
+            let names: Vec<String> = (1..=count)
+                .map(|k| {
+                    let w = words[pick(words.len())];
+                    match if mixed && pick(4) == 0 { pick(10) } else { form } {
+                        0 => w.to_string(),
+                        1 => format!("{k:02} - {w}"),
+                        2 => format!("{book} - {w}"),
+                        3 => format!("{book} {k:03}"),
+                        4 => format!("{k:02}. {w}"),
+                        5 => format!("Kapitel {k}: {w}"),
+                        6 => format!("{book} - Kapitel {k} - {w}"),
+                        7 => format!("{k:03} {book} - {w}"),
+                        8 => format!("Brandon Sanderson - {w} ({k})"),
+                        _ => format!("{k:02} Kapitel {}", k + 2),
+                    }
+                })
+                .collect();
+            let once = clean_titles(&names, &known, "de").names;
+            assert_eq!(clean_titles(&once, &known, "de").names, once, "from {names:?}");
+        }
+    }
+
+    const FUZZ: usize = 400;
 }

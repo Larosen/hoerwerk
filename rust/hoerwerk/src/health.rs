@@ -22,7 +22,7 @@ use crate::text::{self, t};
 
 const KEY: &str = "library_check";
 /// bump when the rules change – also the ones for chapter names in `chapters.rs`: every book is looked at again
-const VERSION: i64 = 5;
+const VERSION: i64 = 6;
 /// A book longer than this without chapters is hard to navigate.
 const LONG_BOOK: f64 = 1800.0;
 
@@ -132,6 +132,8 @@ struct Settled {
 #[derive(Clone)]
 struct Item {
     mtime: f64,
+    /// how many audio files the book had: one more or less does not always change its date
+    count: u64,
     score: i64,
     issues: Vec<String>,
     asin: String,
@@ -151,6 +153,17 @@ pub fn runtime_off(duration_s: f64, audible_min: i64) -> bool {
 }
 
 impl Item {
+    /// The book is not what was looked at any more: another date, more or fewer audio files, or a file the findings
+    /// name is gone (a leftover is no audio file, it changes neither).
+    fn outdated(&self, entry: &Value, folder: &Path) -> bool {
+        (self.mtime - entry["mtime"].as_f64().unwrap_or(0.0)).abs() > 0.001
+            || self.count != entry["files"].as_u64().unwrap_or(0)
+            || self.files.iter().any(|f| {
+                let name = f.split_once('|').map_or(f.as_str(), |(copy, _)| copy);
+                std::fs::symlink_metadata(folder.join(name)).is_err()
+            })
+    }
+
     /// Score and findings including the online one: the length compared with Audible's (known once the Audible
     /// data of the book was fetched).
     fn effective(&self, runtimes: &HashMap<String, i64>, settled: &[String]) -> (i64, Vec<String>) {
@@ -186,6 +199,7 @@ impl Health {
                     path.clone(),
                     Item {
                         mtime: v["m"].as_f64().unwrap_or(0.0),
+                        count: v["n"].as_u64().unwrap_or(0),
                         score: v["s"].as_i64().unwrap_or(0),
                         asin: v["a"].as_str().unwrap_or("").to_string(),
                         duration: v["d"].as_f64().unwrap_or(0.0),
@@ -441,7 +455,7 @@ impl Health {
             .map(|(p, i)| {
                 (
                     p.clone(),
-                    json!({"m": i.mtime, "s": i.score, "i": i.issues, "a": i.asin, "d": i.duration, "o": i.other, "f": i.files}),
+                    json!({"m": i.mtime, "n": i.count, "s": i.score, "i": i.issues, "a": i.asin, "d": i.duration, "o": i.other, "f": i.files}),
                 )
             })
             .collect();
@@ -593,7 +607,7 @@ impl Health {
                     && self
                         .lock()
                         .get(p)
-                        .is_none_or(|i| (i.mtime - e["mtime"].as_f64().unwrap_or(0.0)).abs() > 0.001)
+                        .is_none_or(|i| i.outdated(e, &app.cfg.library.join(p)))
             })
             .collect();
         todo.sort_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
@@ -661,6 +675,7 @@ fn check_entry(app: &App, entry: &Value) -> Item {
     }
     Item {
         mtime: entry["mtime"].as_f64().unwrap_or(0.0),
+        count: entry["files"].as_u64().unwrap_or(0),
         score: score_of(&issues),
         issues,
         asin: entry["asin"].as_str().unwrap_or("").to_string(),
@@ -726,6 +741,7 @@ mod tests {
     fn a_cd_identified_outside_audible_has_no_link_to_wait_for() {
         let mut item = Item {
             mtime: 0.0,
+            count: 0,
             score: 92,
             issues: vec!["no_asin".into(), "no_cover".into()],
             asin: String::new(),
@@ -742,6 +758,7 @@ mod tests {
     fn what_is_settled_is_not_a_finding_any_more() {
         let item = Item {
             mtime: 0.0,
+            count: 0,
             score: 60,
             issues: vec!["no_asin".into(), "no_cover".into(), "no_year".into(), "chapters".into()],
             asin: String::new(),
@@ -773,6 +790,7 @@ mod tests {
         assert!(!health.settled_by_hand().contains("A/Buch"));
         let i = Item {
             mtime: 0.0,
+            count: 0,
             score: 95,
             issues: vec!["no_narrator".into()],
             asin: String::new(),
@@ -812,6 +830,7 @@ mod tests {
         assert!(!runtime_off(0.0, 600) && !runtime_off(3_600.0, 0));
         let item = Item {
             mtime: 0.0,
+            count: 0,
             score: 100,
             issues: vec![],
             asin: "B1".into(),
