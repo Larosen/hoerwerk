@@ -244,10 +244,11 @@ pub async fn books(app: Arc<App>, req: Req, _: Params) -> Reply {
     let (a, r, lang) = (app.clone(), region.clone(), language.clone());
     let found = blocking(move || {
         let (mut books, err) = match a.providers.search(&hints, &r, fallback) {
-            // podcast seasons are candidates for files, not books to ask for
+            // podcast seasons are candidates for files, not books to ask for; editions in other languages must not
+            // take the places of the ones looked for
             Ok(b) => (
                 b.into_iter()
-                    .filter(|x| x["podcast_season"] != true)
+                    .filter(|x| x["podcast_season"] != true && releases::in_language(x, &lang))
                     .take(8)
                     .collect::<Vec<_>>(),
                 None,
@@ -274,7 +275,7 @@ pub async fn books(app: Arc<App>, req: Req, _: Params) -> Reply {
         if !lang.is_empty() {
             let mut wanted: Vec<Value> = books
                 .iter()
-                .filter(|b| matches!(releases::book_language(b).as_str(), l if l == lang || l.is_empty()))
+                .filter(|b| releases::in_language(b, &lang))
                 .cloned()
                 .collect();
             if wanted.is_empty() && lang == "en" && !matches!(r.as_str(), "us" | "uk") {

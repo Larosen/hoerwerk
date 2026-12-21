@@ -410,7 +410,8 @@ fn find_title(name: &Name, raw: &str, book: &Value, pack: Option<&Value>) -> Res
     // "Das Lied von Eis und Feuer 01" with the title proper as the subtitle
     if !series.is_empty() && only_series(&full) {
         let sub = title(s(book, "subtitle"));
-        if !only_series(&sub) && name.all(&sub) && (sub.len() > 1 || name.all(&series)) {
+        let says = sub.iter().any(|w| !number(w) && !releases::says_nothing(w));
+        if says && !only_series(&sub) && name.all(&sub) && (sub.len() > 1 || name.all(&series)) {
             return Ok(found(sub, true));
         }
     }

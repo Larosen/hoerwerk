@@ -408,7 +408,6 @@ pub fn search_stages(book: &Value) -> Vec<Vec<String>> {
         _ => whole.clone(),
     };
     let with = |name: &str, text: &str| search_term(format!("{name} {text}").trim());
-    let telling = |q: &str| title_words(q).len();
     let alone = search_term(&title);
     let enough = alone.split_whitespace().count() >= 2 || alone.chars().count() >= 8;
     let mut stages: Vec<Vec<String>> = Vec::new();
@@ -427,7 +426,11 @@ pub fn search_stages(book: &Value) -> Vec<Vec<String>> {
     // the title is a series and a number: the subtitle is what the book is called
     if only_series(&whole) {
         let subtitle = searchable(&clean_title(s(book, "subtitle")));
-        if !only_series(&subtitle) && telling(&subtitle) > 0 {
+        // (not "Das Hörspiel Teil 1 von 2", which only tells the recording)
+        let says = title_words(&subtitle)
+            .iter()
+            .any(|w| !says_nothing(w) && !w.chars().all(|c| c.is_ascii_digit()));
+        if !only_series(&subtitle) && says {
             second.push(with(&sur, &subtitle));
         }
     }
@@ -489,6 +492,11 @@ pub fn book_language(book: &Value) -> String {
         _ => "",
     }
     .into()
+}
+
+/// A book for somebody who looks for this language ("" = any); one the shop says nothing about stays in.
+pub fn in_language(book: &Value, want: &str) -> bool {
+    want.is_empty() || s(book, "language").trim().is_empty() || book_language(book) == want
 }
 
 const DE_WORDS: [&str; 27] = [
@@ -1444,6 +1452,17 @@ mod tests {
         assert!(wrong.is_empty(), "{} falsch:\n{}", wrong.len(), wrong.join("\n"));
     }
 
+    #[test]
+    fn a_book_in_a_third_language_is_not_an_unknown_one() {
+        let book = |l: Value| json!({"title": "Silo", "language": l});
+        assert!(in_language(&book(json!("german")), "de") && in_language(&book(json!("German")), "de"));
+        assert!(in_language(&book(Value::Null), "de") && in_language(&book(json!("")), "en")); // the shop does not say
+        assert!(!in_language(&book(json!("italian")), "de")); // was offered to somebody who looks for German books
+        assert!(!in_language(&book(json!("catalan")), "en"));
+        assert!(!in_language(&book(json!("english")), "de"));
+        assert!(in_language(&book(json!("italian")), "")); // every language asked for
+    }
+
     /// Among the releases that were turned down the ones of this very book come first – they are what a person who
     /// opens the list is looking for ("abridged", "another volume" …), not the author's other books.
     #[test]
@@ -1552,6 +1571,15 @@ mod tests {
         // the second author, when the title alone is too little to ask for
         let s = ask("Omen", &["Neil Gaiman", "Terry Pratchett"], "", "", "");
         assert!(all(&s).contains(&"Pratchett Omen".to_string()), "{s:?}");
+        // a subtitle that only tells which recording it is, is no name
+        let s = ask(
+            "Fourth Wing",
+            &["Rebecca Yarros"],
+            "Fourth Wing",
+            "1",
+            "Das Hörspiel Teil 1 von 2",
+        );
+        assert!(!all(&s).iter().any(|q| q.contains("spiel")), "{s:?}");
         // nobody is called "Diverse" in a release name
         let s = ask("Entspannung für Kinder", &["Diverse"], "", "", "");
         assert_eq!(s[0], ["Entspannung Kinder"]);

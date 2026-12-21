@@ -392,5 +392,9 @@
 
   {"book": {"title": "Die 1%-Methode – das Workbook", "authors": ["James Clear"], "narrators": ["Oliver Brod"], "runtime_min": 218, "language": "german"},
    "auto": ["James Clear - Die 1%-Methode - Das Workbook"],
-   "choose": ["James Clear - Die 1% Methode (2020)"]}
+   "choose": ["James Clear - Die 1% Methode (2020)"]},
+
+  {"book": {"title": "Fourth Wing", "subtitle": "Das Hörspiel Teil 1 von 2", "authors": ["Rebecca Yarros"], "narrators": ["Dagmar Bittner", "Vincent Fallow"], "series": "Fourth Wing", "series_position": "1", "language": "german"},
+   "auto": ["Rebecca Yarros - Fourth Wing 1 - Hoerspiel"],
+   "no": ["Rebecca Yarros - Iron Flame - Hoerspiel Teil 1 von 2"]}
 ]

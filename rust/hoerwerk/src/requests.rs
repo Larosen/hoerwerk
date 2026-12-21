@@ -998,6 +998,10 @@ impl Requests {
                 if r["verdict"]["ok"] == true {
                     r["verdict"]["score"] = json!(r["verdict"]["score"].as_f64().unwrap_or(0.0) + 5.0);
                 }
+            } else if releases::certain(r)
+                && crate::edition::production_open(&text_of(&r["title"]), &req["book"], &others)
+            {
+                r["verdict"]["doubt"] = json!(t("Hörspiel oder Lesung? Der Name sagt es nicht", &[]));
             }
         }
         ranked.sort_by(|a, b| {
