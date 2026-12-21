@@ -396,5 +396,13 @@
 
   {"book": {"title": "Fourth Wing", "subtitle": "Das Hörspiel Teil 1 von 2", "authors": ["Rebecca Yarros"], "narrators": ["Dagmar Bittner", "Vincent Fallow"], "series": "Fourth Wing", "series_position": "1", "language": "german"},
    "auto": ["Rebecca Yarros - Fourth Wing 1 - Hoerspiel"],
-   "no": ["Rebecca Yarros - Iron Flame - Hoerspiel Teil 1 von 2"]}
+   "no": ["Rebecca Yarros - Iron Flame - Hoerspiel Teil 1 von 2"]},
+
+  {"book": {"title": "Folge 1: Von Idioten umzingelt!", "authors": ["Gregs Tagebuch"], "source": "bookbeat", "language": "german"},
+   "auto": ["Jeff.Kinney.-.Gregs.Tagebuch.Band.1.German.Audiobook", "Jeff Kinney - Gregs Tagebuch 1 - Von Idioten umzingelt", "Gregs Tagebuch 01 - Von Idioten umzingelt"],
+   "no": ["Jeff.Kinney.-.Gregs.Tagebuch.Band.2.German.Audiobook", "Gregs Tagebuch 10 - So ein Mist"]},
+
+  {"book": {"title": "Folge 100: Fieser Trick mit Nr. 100", "authors": ["TKKG"], "source": "bookbeat", "language": "german"},
+   "auto": ["TKKG - 100 - Fieser Trick mit Nr. 100", "TKKG 100 German MP3"],
+   "no": ["TKKG - 101 - Hoelle ohne Hintertuer"]}
 ]

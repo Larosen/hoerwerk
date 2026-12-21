@@ -234,6 +234,30 @@ pub fn without_counts(name: &str) -> String {
     )
 }
 
+/// BookBeat's radio plays and children's series: "Folge 1: Von Idioten umzingelt!" by "Gregs Tagebuch" – no series, and
+/// its name stands where the author belongs.
+pub fn brand(book: &Value) -> Option<String> {
+    let numbered = is_match(
+        rx!(r"(?i)^\s*(?:folge|band|teil|episode|nr\.?)\s*\d{1,4}\s*[:\-–—]"),
+        s(book, "title"),
+    );
+    (s(book, "series").trim().is_empty() && numbered)
+        .then(|| strs(&book["authors"]).into_iter().next())
+        .flatten()
+}
+
+/// The series of a book, also when the shop only names it as the author.
+pub fn series_name(book: &Value) -> String {
+    brand(book).unwrap_or_else(|| s(book, "series").to_string())
+}
+
+/// The volume asked for: the shop's position, else the number in the title.
+fn volume(book: &Value) -> Option<i64> {
+    releases::volumes(book)
+        .or_else(|| releases::title_volume(book))
+        .filter(|v| *v > 0)
+}
+
 /// "1-3": the volumes of a book that is a whole series.
 pub fn range(book: &Value) -> Option<(i64, i64)> {
     let pos = s(book, "series_position");
@@ -297,7 +321,7 @@ struct Stray {
 
 fn strays(name: &str, book: &Value, title: &[String]) -> Vec<Stray> {
     let known = known_words(book);
-    let volume = releases::volumes(book).filter(|v| *v > 0).map(|v| v.to_string());
+    let volume = volume(book).map(|v| v.to_string());
     let joined: Vec<String> = known.iter().filter(|w| w.len() >= 6).cloned().collect();
     // the release group at the end of a scene name ("…-2023-BEISPIEL") is no word of the title
     let name = without_counts(&sub(rx!(r"-[A-Za-z0-9]{2,14}$"), name.trim(), ""));
@@ -307,8 +331,16 @@ fn strays(name: &str, book: &Value, title: &[String]) -> Vec<Stray> {
             && (3..w.len().saturating_sub(2)).any(|i| known.contains(&w[..i]) && known.contains(&w[i..]))
     };
     let mut out = Vec::new();
+    // who wrote it is unknown when the shop names the series instead: what stands before the series is the author
+    let mut author_first = brand(book).map(|_| series_words(book));
     for piece in rx::split(rx!(r"[\s._]+[-–—][\s._]+|[()\[\]{}:]"), &name) {
         let here = Name::new(&piece);
+        if let Some(series) = &author_first {
+            if !series.iter().any(|w| here.has(w)) {
+                continue;
+            }
+            author_first = None;
+        }
         let in_title = title.iter().any(|w| here.has(w));
         // "Edelstein-Trilogie 01 - Rubinrot": what stands before the right number is the series, whatever the shop
         // calls it
@@ -370,10 +402,10 @@ pub fn main_title(title: &str) -> Option<(String, String)> {
 }
 
 fn series_words(book: &Value) -> Vec<String> {
-    let words = title(&series_core(s(book, "series")));
+    let words = title(&series_core(&series_name(book)));
     let authors: BTreeSet<String> = strs(&book["authors"]).iter().flat_map(|a| folded(a)).collect();
     // "Fitzek Thriller" is no name of a series
-    if words.iter().all(|w| authors.contains(w)) {
+    if brand(book).is_none() && words.iter().all(|w| authors.contains(w)) {
         return Vec::new();
     }
     words
@@ -417,8 +449,7 @@ fn find_title(name: &Name, raw: &str, book: &Value, pack: Option<&Value>) -> Res
     }
     // "Gregs Tagebuch 1": series and number, and nothing else that could be a title
     if name.all(&series)
-        && let Some(vol) =
-            releases::volumes(book).filter(|v| *v > 0 && !s(book, "series_position").contains(['.', ',']))
+        && let Some(vol) = volume(book).filter(|_| !s(book, "series_position").contains(['.', ',']))
         && match pack {
             Some(p) => pack_volumes(p).contains(&vol),
             None => releases::release_volumes(raw, book) == BTreeSet::from([vol]),
@@ -435,14 +466,14 @@ fn numbered_episode(name: &Name, raw: &str, book: &Value, found: &Found) -> bool
     if found.part {
         return false;
     }
-    let Some(vol) = releases::volumes(book).filter(|v| *v > 0) else {
+    let Some(vol) = volume(book) else {
         return false;
     };
     let vol = vol.to_string();
     if found.words.contains(&vol) && found.words.len() > 1 {
         return true;
     }
-    let first = title(&series_core(s(book, "series")))
+    let first = title(&series_core(&series_name(book)))
         .into_iter()
         .find(|w| w.chars().count() >= 4);
     first.is_some_and(|w| name.has(&w)) && Name::new(&without_counts(raw)).has(&vol)
@@ -489,7 +520,7 @@ pub fn read(raw: &str, book: &Value) -> Reading {
         }
     };
     let strays = strays(raw, book, &found.words);
-    let volume = releases::volumes(book).filter(|v| *v > 0);
+    let volume = volume(book);
     if found.part
         && pack.is_none()
         && let Some(stray) = strays.iter().find(|x| x.in_title)

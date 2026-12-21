@@ -59,6 +59,15 @@ pub fn title_words(title: &str) -> Vec<String> {
 /// The title as release names carry it: without the series remark the shops append.
 pub fn clean_title(title: &str) -> String {
     let mut s = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    // BookBeat: "Folge 1: Von Idioten umzingelt!" – the number says which one it is, the title comes after it
+    let after = sub(
+        rx!(r"(?i)^(?:folge|band|teil|episode|nr\.?)\s*\d{1,4}\s*[:\-–—]\s*(?=\S*\w)"),
+        &s,
+        "",
+    );
+    if is_match(rx!(r"\p{L}"), &after) {
+        s = after;
+    }
     loop {
         let a = sub(rx!(r"\s*[\(\[][^\(\)\[\]]*[\)\]]\s*$"), &s, "");
         let shorter = sub(
@@ -120,7 +129,7 @@ pub fn searchable(text: &str) -> String {
 /// An episode of a radio play series ("Die drei ??? 3"): the release names the series and the episode number, but
 /// hardly ever the author of the book behind it.
 pub fn series_episode(name: &str, book: &Value, words: &BTreeSet<String>) -> bool {
-    let series = title_words(&series_core(s(book, "series")));
+    let series = title_words(&series_core(&matching::series_name(book)));
     let Some(v) = volumes(book) else { return false };
     if series.is_empty() || !series.iter().all(|w| words.contains(w)) {
         return false;
@@ -392,7 +401,7 @@ pub fn search_stages(book: &Value) -> Vec<Vec<String>> {
     let authors = matching::search_authors(book);
     let author = authors.first().cloned().unwrap_or_default();
     let sur = name_surname(&author);
-    let series_name = series_core(s(book, "series"));
+    let series_name = series_core(&matching::series_name(book));
     let series = searchable(&series_name);
     let known: BTreeSet<String> = match_words(&series).into_iter().collect();
     let only_series = |text: &str| {
@@ -447,7 +456,12 @@ pub fn search_stages(book: &Value) -> Vec<Vec<String>> {
     {
         second.push(format!("{} {v:03}", search_term(&series)));
     }
-    if !series.is_empty()
+    if let Some(brand) = matching::brand(book)
+        && let Some(v) = title_volume(book)
+    {
+        // the author's place holds the name of the series ("Gregs Tagebuch")
+        second.push(format!("{} {v}", search_term(&brand)));
+    } else if !series.is_empty()
         && !sur.is_empty()
         && series.chars().count() >= 4
         && match_words(&series) != match_words(&title)
@@ -625,7 +639,7 @@ pub fn release_volumes(name: &str, book: &Value) -> BTreeSet<i64> {
             .filter_map(|n| n.parse::<i64>().ok()),
     );
     let mut anchors: BTreeSet<String> = BTreeSet::new();
-    for w in match_words(&series_core(s(book, "series")))
+    for w in match_words(&series_core(&matching::series_name(book)))
         .into_iter()
         .chain(title_words(s(book, "title")))
     {
@@ -1580,6 +1594,10 @@ mod tests {
             "Das Hörspiel Teil 1 von 2",
         );
         assert!(!all(&s).iter().any(|q| q.contains("spiel")), "{s:?}");
+        // BookBeat puts the number in front and the name of the series in the author's place
+        let s = ask("Folge 1: Von Idioten umzingelt!", &["Gregs Tagebuch"], "", "", "");
+        assert_eq!(s[0], ["Tagebuch Von Idioten umzingelt"]);
+        assert!(all(&s).contains(&"Gregs Tagebuch 1".to_string()), "{s:?}");
         // nobody is called "Diverse" in a release name
         let s = ask("Entspannung für Kinder", &["Diverse"], "", "", "");
         assert_eq!(s[0], ["Entspannung Kinder"]);
