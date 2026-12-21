@@ -151,3 +151,73 @@ test("Anfragen: nach einer fehlgeschlagenen Aktion lädt die Liste neu; Handy: d
   expect(lists).toBeGreaterThan(before);
   expect(errors).toEqual([]);
 });
+
+// -- the release window ----------------------------------------------------------------------------------------------
+const release = (id: string, title: string, verdict: Record<string, unknown>) => ({ id, title, size: 300 << 20, published: null, indexer: "X", format: null, language: null,
+  verdict: { ok: true, score: 1, reason: null, notes: [], kbps: 96, ...verdict } });
+const wish = (id: number, title: string, more: Record<string, unknown> = {}) => ({ id, book: { title, authors: ["Fia Fix"], language: "german" }, status: "searching",
+  created: 1, updated: 1, mine: true, live: null, history: [], ...more });
+
+async function wishes(page: Page, items: unknown[]): Promise<void> {
+  await page.route("**/api/requests/keys", (r) => r.fulfill({ json: { keys: {} } }));
+  await page.route(/\/api\/requests(\?.*)?$/, (r) => r.fulfill({ json: { ...EMPTY_LIST, downloads: true, items } }));
+}
+
+test("Releases-Fenster: eine späte Antwort für ein anderes Buch ändert nichts, und nichts bleibt vom vorigen stehen", async ({ page }) => {
+  await wishes(page, [wish(1, "Langsames Buch"), wish(2, "Schnelles Buch"), wish(3, "Kaputtes Buch")]);
+  let slow: () => void = () => undefined;
+  const gate = new Promise<void>((r) => { slow = r; });
+  await page.route("**/api/requests/1/releases", async (r) => { await gate; await r.fulfill({ json: { query: "Fix Langsames", queries: ["Fix Langsames"], errors: [], editions: [],
+    results: [release("a", "Fia Fix - Langsames Buch", {})] } }).catch(() => undefined); });
+  await page.route("**/api/requests/2/releases", (r) => r.fulfill({ json: { query: "Fix Schnelles", queries: ["Fix Schnelles"], errors: [],
+    editions: [{ title: "Schnelles Buch", narrators: ["Nina Neben"], year: 2009 }], results: [release("b", "Fia Fix - Schnelles Buch", {})] } }));
+  await page.route("**/api/requests/3/releases", (r) => r.fulfill({ status: 502, json: { error: "Indexer X: nicht erreichbar" } }));
+  const errors = await open(page, "/requests");
+  const card = (t: string) => page.locator("li.request", { hasText: t }).getByRole("button", { name: "Releases" });
+  const rows = page.locator("#releasesRows");
+  await card("Langsames Buch").click();
+  await expect(rows).toContainText("Suche …");
+  await page.keyboard.press("Escape");
+  await card("Schnelles Buch").click();
+  await expect(rows).toContainText("Fia Fix - Schnelles Buch");
+  slow();                                                                              // now the first answer arrives
+  await page.waitForTimeout(300);
+  await expect(rows).toContainText("Fia Fix - Schnelles Buch");
+  await expect(rows).not.toContainText("Langsames");
+  await expect(page.locator("#releasesEditions")).toContainText("Nina Neben");
+  await page.keyboard.press("Escape");
+  // the next book fails: the error, and nothing of the book before
+  await card("Kaputtes Buch").click();
+  await expect(rows).toContainText("Indexer X: nicht erreichbar");
+  await expect(page.locator("#releasesEditions")).toBeHidden();
+  await expect(page.locator("#releasesNote")).toHaveText("");
+  await expect(page.locator("#releasesQuery")).not.toHaveValue(/Schnelles/);
+  expect(errors.filter((e) => !/502/.test(e))).toEqual([]);
+});
+
+test("Releases-Fenster: Sperren kostet keine neue Suche, ein unsicheres Release sagt warum", async ({ page }) => {
+  await wishes(page, [wish(1, "Nachtzug", { found: 1, seen: 3, last_search: 1_700_000_000, history: [{ time: 1, text: "Angefragt" },
+    { time: 2, text: "1 mögliches Release, aber nicht eindeutig („Weihnachtsfolge“ im Namen) – bitte unter „Releases“ wählen" }] })]);
+  let searches = 0, blocks = 0;
+  await page.route("**/api/requests/1/releases", (r) => { searches++; return r.fulfill({ json: { query: "Fix Nachtzug", queries: ["Fix Nachtzug", "Nachtzug"], errors: [], editions: [],
+    results: [release("a", "Fia Fix - Nachtzug - Weihnachtsfolge", { doubt: "„Weihnachtsfolge“ im Namen", notes: ["nicht automatisch: „Weihnachtsfolge“ im Namen", "MP3"] }),
+      release("b", "Fia Fix - Nachtzug (gekürzt)", { ok: false, reason: "gekürzte Fassung" })] } }); });
+  await page.route("**/api/requests/1/block", (r) => { blocks++; return r.fulfill({ json: {} }); });
+  const errors = await open(page, "/requests");
+  const card = page.locator("li.request", { hasText: "Nachtzug" });
+  // the card says that there is something to choose – not "nothing suitable"
+  await expect(card).toContainText("1 mögliches Release, aber nicht eindeutig");
+  await expect(card).not.toContainText("nichts Passendes");
+  await card.getByRole("button", { name: "Release wählen" }).click();
+  const rows = page.locator("#releasesRows tr");
+  await expect(rows).toHaveCount(2);
+  await expect(rows.first().locator(".verdict")).toHaveClass(/maybe/);
+  await expect(rows.first()).toContainText("nicht automatisch: „Weihnachtsfolge“ im Namen");
+  await expect(page.locator("#releasesNote")).toContainText("2 Releases, davon 1 passend");
+  await rows.first().getByRole("button", { name: /Release sperren/ }).click();
+  await expect(rows.first()).toContainText("gesperrt");
+  await expect(rows).toHaveCount(2);
+  await expect(page.locator("#releasesNote")).toContainText("2 Releases, davon 0 passend");
+  expect([searches, blocks]).toEqual([1, 1]);
+  expect(errors).toEqual([]);
+});
