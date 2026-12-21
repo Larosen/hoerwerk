@@ -36,6 +36,7 @@ mod isbn;
 mod library;
 mod links;
 mod listening;
+mod matching;
 mod media;
 mod mediaservers;
 mod notify;

@@ -1,5 +1,5 @@
 {
- "description": "How Hörwerk judges releases (Python answers; see make_releases.py).",
+ "description": "How Hörwerk judges releases. First the answers of the Python version; the search terms and a few verdicts were improved since (see release_names.json).",
  "books": [
   {
    "title": "Der Schimmelreiter",
@@ -1104,17 +1104,21 @@
     "size": 4194304000
    },
    {
-    "ok": false,
-    "score": 0.0,
-    "reason": "Titel passt nicht (0 % der Wörter)",
-    "notes": [],
+    "ok": true,
+    "score": 10.0,
+    "reason": null,
+    "notes": [
+     "Paket – nur Band 5 wird übernommen"
+    ],
     "kbps": null
    },
    {
-    "ok": false,
-    "score": 0.0,
-    "reason": "Titel passt nicht (0 % der Wörter)",
-    "notes": [],
+    "ok": true,
+    "score": 10.0,
+    "reason": null,
+    "notes": [
+     "Paket – nur Band 5 wird übernommen"
+    ],
     "kbps": null
    }
   ],
@@ -2476,16 +2480,20 @@
    },
    {
     "ok": true,
-    "score": 10.0,
+    "score": 30.0,
     "reason": null,
-    "notes": [],
+    "notes": [
+     "Band 1 passt"
+    ],
     "kbps": null
    },
    {
     "ok": false,
     "score": 0.0,
     "reason": "vermutlich andere Sprache (de)",
-    "notes": [],
+    "notes": [
+     "Band 1 passt"
+    ],
     "kbps": null
    }
   ],
@@ -3329,7 +3337,8 @@
     "score": 10.0,
     "reason": null,
     "notes": [],
-    "kbps": null
+    "kbps": null,
+    "doubt": "„Kleine“ im Namen"
    },
    {
     "ok": false,
@@ -3405,11 +3414,10 @@
   ],
   [
    [
-    "Paolini Eragon - Der Auftrag des Ältesten"
+    "Paolini Eragon Der Auftrag"
    ],
    [
-    "Eragon - Der Auftrag des Ältesten",
-    "Paolini Eragon - Der",
+    "Eragon Der Auftrag",
     "Paolini Eragon"
    ],
    [
@@ -3437,11 +3445,10 @@
   ],
   [
    [
-    "Arthur Die drei Fragezeichen und der Super-Papagei"
+    "Arthur Die drei Fragezeichen und der Super Papagei"
    ],
    [
-    "Die drei Fragezeichen und der Super-Papagei",
-    "Arthur Die drei Fragezeichen",
+    "Die drei Fragezeichen und der Super Papagei",
     "drei Fragezeichen 001",
     "Arthur drei Fragezeichen"
    ],

@@ -92,19 +92,13 @@ pub fn release_info(title: &str) -> Value {
     let fmt = ["M4B", "M4A", "MP3", "FLAC", "AAC", "OPUS", "OGG"]
         .into_iter()
         .find(|f| fancy_regex::Regex::new(&format!(r"(?i)\b{f}\b")).is_ok_and(|re| is_match(&re, &t)));
-    let lang = if is_match(rx!(r"(?i)\b(german|deutsch|ger)\b|(?<![a-z])DE(?![a-z])"), &t) {
-        json!("de")
-    } else if is_match(rx!(r"(?i)\b(english|eng)\b|(?<![a-z])EN(?![a-z])"), &t) {
-        json!("en")
-    } else {
-        Value::Null
-    };
+    let lang = Some(crate::matching::marked_language(title)).filter(|l| !l.is_empty());
     let br = search(rx!(r"(?i)\b(\d{2,3})\s*k(?:bps|bit)?\b"), &t).and_then(|c| c[1].parse::<i64>().ok());
     json!({
         "format": fmt,
         "language": lang,
         "bitrate": br,
-        "abridged": is_match(rx!(r"(?i)\bgek(ü|ue)rzt|\babridged"), &t) && !is_match(rx!(r"(?i)ungek(ü|ue)rzt|unabridged"), &t),
+        "abridged": is_match(rx!(r"(?i)\bgek(ü|ue|u)rzt|\babridged"), &t) && !is_match(rx!(r"(?i)ungek(ü|ue|u)rzt|unabridged"), &t),
         "drama": is_match(rx!(r"(?i)h(ö|oe)rspiel|dramati[sz]"), &t),
     })
 }
@@ -393,6 +387,12 @@ pub fn parse_results(xml: &[u8], indexer: &str) -> Result<Vec<Value>> {
         });
         if let (Some(o), Some(info)) = (r.as_object_mut(), release_info(&title).as_object()) {
             o.extend(info.clone());
+        }
+        // the name says nothing about the language, but the indexer files it under one
+        let filed = crate::matching::marked_language(&attr("language").unwrap_or_default());
+        if r["language"].is_null() && !filed.is_empty() {
+            r["language"] = json!(filed);
+            r["indexer_language"] = json!(filed);
         }
         out.push(r);
     }
