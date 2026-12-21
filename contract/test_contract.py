@@ -1066,6 +1066,54 @@ class Requests(ContractTest):
             fake.close()
 
 
+    def usenet(self, *releases, size=300 * 60 * 128000 // 8) -> FakeUsenet:
+        """An indexer that finds like a real one, and a SABnzbd, set up until the end of the test."""
+        fake = FakeUsenet([{"title": r, "size": size} for r in releases], strict=True)
+        self.addCleanup(fake.close)
+        self.addCleanup(self.admin.call, "PUT", "/api/sources", {"indexers": [], "sab": {}})
+        self.admin.call("PUT", "/api/sources", {
+            "indexers": [{"name": "Fake", "url": fake.url, "apikey": "indexerkey123"}],
+            "sab": {"url": fake.url, "apikey": "sabkey123456", "category": "hoerbuecher"}})
+        return fake
+
+    def searched(self, book: dict) -> dict:
+        """Asks for the book and waits for the end of its first search."""
+        item = self.admin.call("POST", "/api/requests", {"book": {**self.BOOK, **book}})
+
+        def done():
+            r = self.admin.get(f'/api/requests/{item["id"]}')
+            return r if r.get("last_search") and len(r["history"]) > len(item["history"]) else None
+        return self.admin.wait(done, 30, what="first search")
+
+    def test_the_release_is_found_by_the_title_proper(self):
+        """The shop's title is a whole sentence, the release carries only its beginning."""
+        fake = self.usenet("James Clear - Atomic Habits English", "James Clear - Die 1% Methode (ungekuerzt) MP3")
+        r = self.searched({"asin": "B0METHODE1", "authors": ["James Clear"],
+                           "title": "Die 1%-Methode – Minimale Veränderung, maximale Wirkung"})
+        self.assertEqual((r["status"], r["release"]), ("downloading", "James Clear - Die 1% Methode (ungekuerzt) MP3"))
+        self.assertEqual(len(fake.searches()), 1, fake.searches())             # and with the first search
+
+    def test_a_release_that_may_be_another_book_waits_for_a_person(self):
+        fake = self.usenet("Anna Autorin - Nachtzug - Weihnachtsfolge")
+        r = self.searched({"asin": "B0NACHTZUG", "title": "Nachtzug"})
+        self.assertEqual((r["status"], fake.added), ("searching", []))
+        self.assertIn("1 mögliches Release", r["history"][-1]["text"])
+        self.assertIn("„Weihnachtsfolge“ im Namen", r["history"][-1]["text"])
+        found = self.admin.call("POST", f'/api/requests/{r["id"]}/releases', {})
+        verdict = found["results"][0]["verdict"]
+        self.assertEqual((verdict["ok"], verdict["doubt"]), (True, "„Weihnachtsfolge“ im Namen"))
+        self.assertIsInstance(found["editions"], list)                          # the window shows the other recordings
+        # picked by hand it is loaded
+        got = self.admin.call("POST", f'/api/requests/{r["id"]}/grab', {"release_id": found["results"][0]["id"],
+                                                                         "title": found["results"][0]["title"]})
+        self.assertEqual(got["status"], "downloading")
+
+    def test_the_search_goes_on_until_a_release_is_certain(self):
+        """The first round finds only a doubtful one – the next round finds the right one, under the second author."""
+        self.usenet("Anna Autorin - Nachtfahrt - Weihnachtsfolge", "Bert Beispiel - Nachtfahrt - German - MP3")
+        r = self.searched({"asin": "B0NACHTFA1", "title": "Nachtfahrt", "authors": ["Anna Autorin", "Bert Beispiel"]})
+        self.assertEqual((r["status"], r.get("release")), ("downloading", "Bert Beispiel - Nachtfahrt - German - MP3"))
+
     def test_an_uploaded_nzb_is_sent_for_the_request(self):
         """An NZB file found by hand: uploaded for the request, it goes to SABnzbd and the request follows it."""
         fake = FakeUsenet([])

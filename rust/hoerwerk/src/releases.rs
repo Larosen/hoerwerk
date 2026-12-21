@@ -6,12 +6,10 @@ use std::collections::BTreeSet;
 use serde_json::{Value, json};
 
 use crate::matching::{self, Reading};
-use crate::packs;
 use crate::quality;
 use crate::rx;
 use crate::rx::{findall, is_match, sub};
 use crate::text::t;
-use crate::usenet::release_info;
 use crate::words::match_words;
 
 const STOP: [&str; 14] = [
@@ -352,19 +350,33 @@ fn search_term(text: &str) -> String {
     let words: Vec<&str> = text.split_whitespace().collect();
     let words_before = words.len();
     let telling = |w: &str| w.chars().count() >= 3 && !match_words(w).iter().any(|x| STOP.contains(&x.as_str()));
-    let plain: Vec<&str> = words.iter().copied().filter(|w| w.is_ascii() && !w.contains('\'')).collect();
-    let mut kept = if plain.iter().filter(|w| telling(w)).count() >= 2 { plain } else { words };
+    let plain: Vec<&str> = words
+        .iter()
+        .copied()
+        .filter(|w| w.is_ascii() && !w.contains('\''))
+        .collect();
+    let mut kept = if plain.iter().filter(|w| telling(w)).count() >= 2 {
+        plain
+    } else {
+        words
+    };
     // more than six telling words only narrow the search
     if let Some((i, _)) = kept.iter().enumerate().filter(|(_, w)| telling(w)).nth(6) {
         kept.truncate(i);
     }
     // "Der Auftrag des" at the end of a shortened title
     let small = |w: &str| {
-        !telling(w) || matches!(w.to_lowercase().as_str(), "des" | "den" | "dem" | "für" | "fuer" | "mit" | "aus" | "auf" | "for")
+        !telling(w)
+            || matches!(
+                w.to_lowercase().as_str(),
+                "des" | "den" | "dem" | "für" | "fuer" | "mit" | "aus" | "auf" | "for"
+            )
     };
     while kept.len() < words_before
         && kept.len() > 1
-        && kept.last().is_some_and(|w| small(w) && !w.chars().any(|c| c.is_ascii_digit()))
+        && kept
+            .last()
+            .is_some_and(|w| small(w) && !w.chars().any(|c| c.is_ascii_digit()))
     {
         kept.pop();
     }
@@ -701,7 +713,11 @@ pub fn evaluate(
             return no(
                 t(
                     "nur Band {found} – gesucht sind {first}–{last}",
-                    &[("found", &list(&stated)), ("first", &a.to_string()), ("last", &b.to_string())],
+                    &[
+                        ("found", &list(&stated)),
+                        ("first", &a.to_string()),
+                        ("last", &b.to_string()),
+                    ],
                 ),
                 &notes,
             );
@@ -737,7 +753,11 @@ pub fn evaluate(
         named = guess_language(name);
     }
     // a name that says nothing: what the indexer files it under
-    let lang = if marked { named.clone() } else { s(release, "indexer_language").to_string() };
+    let lang = if marked {
+        named.clone()
+    } else {
+        s(release, "indexer_language").to_string()
+    };
     if !prefer_language.is_empty() && !lang.is_empty() && lang != prefer_language {
         return no(t("andere Sprache ({lang})", &[("lang", &lang)]), &notes);
     }
@@ -788,7 +808,12 @@ pub fn evaluate(
         && (k as f64) < said as f64 * 0.6
     {
         let part = py_round(k as f64 / said as f64 * 100.0).to_string();
-        doubt.get_or_insert_with(|| t("nur etwa {n} % der Länge – gekürzt oder unvollständig?", &[("n", &part)]));
+        doubt.get_or_insert_with(|| {
+            t(
+                "nur etwa {n} % der Länge – gekürzt oder unvollständig?",
+                &[("n", &part)],
+            )
+        });
     }
     let mut score = match format.as_str() {
         "M4B" => 30.0,
@@ -851,7 +876,11 @@ pub fn evaluate(
 
 /// A release that may be loaded without asking: it fits, and nothing about it is open.
 pub fn certain(judged: &Value) -> bool {
-    let v = if judged["verdict"].is_object() { &judged["verdict"] } else { judged };
+    let v = if judged["verdict"].is_object() {
+        &judged["verdict"]
+    } else {
+        judged
+    };
     v["ok"] == true && v["doubt"].is_null()
 }
 
@@ -1064,7 +1093,7 @@ pub fn rank(
     unabridged: bool,
     blocked: &[String],
 ) -> Vec<Value> {
-    let mut out: Vec<Value> = results
+    let mut out: Vec<(u8, Value)> = results
         .iter()
         .map(|r| {
             let mut r = r.clone();
@@ -1074,25 +1103,36 @@ pub fn rank(
             if marked || r["indexer_language"].is_null() {
                 r["language"] = if marked { json!(lang) } else { Value::Null };
             }
-            r
+            // the ones turned down: this very book first ("abridged"), then the author's others
+            let far = if r["verdict"]["ok"] == true {
+                0
+            } else {
+                matching::distance(s(&r, "title"), book)
+            };
+            (far, r)
         })
         .collect();
     out.sort_by(|a, b| {
-        let key = |r: &Value| {
+        let key = |(far, r): &(u8, Value)| {
             (
                 !r["verdict"]["ok"].as_bool().unwrap_or(false),
+                *far,
                 -r["verdict"]["score"].as_f64().unwrap_or(0.0),
             )
         };
         let (ka, kb) = (key(a), key(b));
-        ka.0.cmp(&kb.0)
-            .then(ka.1.partial_cmp(&kb.1).unwrap_or(std::cmp::Ordering::Equal))
+        (ka.0, ka.1)
+            .cmp(&(kb.0, kb.1))
+            .then(ka.2.partial_cmp(&kb.2).unwrap_or(std::cmp::Ordering::Equal))
     });
-    out
+    out.into_iter().map(|x| x.1).collect()
 }
 
 #[cfg(test)]
 mod tests {
+    use crate::packs;
+    use crate::usenet::release_info;
+
     #[test]
     fn numbers_that_count_something_are_no_volume() {
         let part = |title: &str| json!({"title": title, "series": null, "series_position": null, "authors": ["Hans Sarkowicz"]});
@@ -1396,31 +1436,105 @@ mod tests {
         assert!(wrong.is_empty(), "{} falsch:\n{}", wrong.len(), wrong.join("\n"));
     }
 
+    /// Among the releases that were turned down the ones of this very book come first – they are what a person who
+    /// opens the list is looking for ("abridged", "another volume" …), not the author's other books.
+    #[test]
+    fn the_turned_down_releases_of_the_book_come_before_other_books() {
+        let book =
+            json!({"title": "Todesmal", "authors": ["Andreas Gruber"], "language": "german", "runtime_min": 859});
+        let list: Vec<Value> = [
+            "Andreas Gruber - Todesreigen",
+            "Bert Andere - Irgendwas",
+            "Andreas Gruber - Todesmal (gekürzt)",
+            "Andreas Gruber - Todesmal",
+        ]
+        .iter()
+        .map(|n| {
+            let mut r = release_info(n);
+            r["title"] = json!(n);
+            r
+        })
+        .collect();
+        let ranked: Vec<String> = rank(&list, &book, "de", true, &[])
+            .iter()
+            .map(|r| r["title"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(ranked[0], "Andreas Gruber - Todesmal");
+        assert_eq!(ranked[1], "Andreas Gruber - Todesmal (gekürzt)");
+        assert_eq!(ranked[3], "Bert Andere - Irgendwas");
+    }
+
     /// The search terms: every word that a release may spell differently costs an extra search or finds nothing.
     #[test]
     fn search_terms_are_what_release_names_carry() {
         let ask = |title: &str, authors: &[&str], series: &str, pos: &str, subtitle: &str| {
-            search_stages(&json!({"title": title, "authors": authors, "series": series, "series_position": pos, "subtitle": subtitle}))
+            search_stages(
+                &json!({"title": title, "authors": authors, "series": series, "series_position": pos, "subtitle": subtitle}),
+            )
         };
         let all = |s: &[Vec<String>]| s.concat();
         // the title proper, not the shop's whole sentence; no signs an indexer reads as "not"
-        let s = ask("Rich Dad Poor Dad - Was die Reichen ihren Kindern über Geld beibringen", &["Robert T. Kiyosaki"], "", "", "");
+        let s = ask(
+            "Rich Dad Poor Dad - Was die Reichen ihren Kindern über Geld beibringen",
+            &["Robert T. Kiyosaki"],
+            "",
+            "",
+            "",
+        );
         assert_eq!(s[0], ["Kiyosaki Rich Dad Poor Dad"]);
-        let s = ask("Die 1%-Methode – Minimale Veränderung, maximale Wirkung", &["James Clear"], "", "", "");
+        let s = ask(
+            "Die 1%-Methode – Minimale Veränderung, maximale Wirkung",
+            &["James Clear"],
+            "",
+            "",
+            "",
+        );
         assert_eq!(s[0], ["Clear Die 1 Methode"]);
-        assert!(all(&s).iter().all(|q| !q.contains(['-', '–', '%', ',', ':', '!', '?', '(', '\''])), "{s:?}");
+        assert!(
+            all(&s)
+                .iter()
+                .all(|q| !q.contains(['-', '–', '%', ',', ':', '!', '?', '(', '\''])),
+            "{s:?}"
+        );
         // a word with an umlaut has three spellings: left out when the others are enough
-        let s = ask("Achtsam morden durch bewusste Ernährung", &["Karsten Dusse"], "Achtsam morden", "5", "");
+        let s = ask(
+            "Achtsam morden durch bewusste Ernährung",
+            &["Karsten Dusse"],
+            "Achtsam morden",
+            "5",
+            "",
+        );
         assert_eq!(s[0], ["Dusse Achtsam morden durch bewusste"]);
         let s = ask("Der Schwarm", &["Frank Schätzing"], "", "", "");
         assert_eq!(s[0], ["Schätzing Der Schwarm"]);
-        let s = ask("Gibt's Probleme?", &["Jeff Kinney"], "Gregs Tagebuch", "2", "Gregs Tagebuch 2");
+        let s = ask(
+            "Gibt's Probleme?",
+            &["Jeff Kinney"],
+            "Gregs Tagebuch",
+            "2",
+            "Gregs Tagebuch 2",
+        );
         assert_eq!(s[0], ["Kinney Probleme"]);
         assert!(all(&s).contains(&"Kinney Gregs Tagebuch".to_string()), "{s:?}");
         // the series is the title: the subtitle is what the releases are called
-        let s = ask("Das Lied von Eis und Feuer 01", &["George R.R. Martin"], "Das Lied von Eis und Feuer", "1", "Die Herren von Winterfell");
-        assert!(all(&s).contains(&"Martin Die Herren von Winterfell".to_string()), "{s:?}");
-        let s = ask("Eragon - Das Vermächtnis der Drachenreiter", &["Christopher Paolini"], "Eragon", "1", "Eragon 1");
+        let s = ask(
+            "Das Lied von Eis und Feuer 01",
+            &["George R.R. Martin"],
+            "Das Lied von Eis und Feuer",
+            "1",
+            "Die Herren von Winterfell",
+        );
+        assert!(
+            all(&s).contains(&"Martin Die Herren von Winterfell".to_string()),
+            "{s:?}"
+        );
+        let s = ask(
+            "Eragon - Das Vermächtnis der Drachenreiter",
+            &["Christopher Paolini"],
+            "Eragon",
+            "1",
+            "Eragon 1",
+        );
         assert!(all(&s).contains(&"Paolini Eragon".to_string()), "{s:?}");
         // written as two words
         let s = ask("AchtNacht", &["Sebastian Fitzek"], "", "", "");

@@ -120,12 +120,16 @@ impl Name {
         while i < title.len() {
             if self.has(&title[i]) {
                 hits += 1;
-            } else if let Some(n) = (2..=3).find(|n| i + n <= title.len() && self.set.contains(&title[i..i + n].concat()))
+            } else if let Some(n) =
+                (2..=3).find(|n| i + n <= title.len() && self.set.contains(&title[i..i + n].concat()))
             {
                 hits += n;
                 i += n;
                 continue;
-            } else if slips == 0 && title.len() > 1 && !number(&title[i]) && self.words.iter().any(|w| nearly(w, &title[i]))
+            } else if slips == 0
+                && title.len() > 1
+                && !number(&title[i])
+                && self.words.iter().any(|w| nearly(w, &title[i]))
             {
                 // "Schneewitchen muss sterben": one slip, when the rest is right
                 slips += 1;
@@ -299,7 +303,8 @@ fn strays(name: &str, book: &Value, title: &[String]) -> Vec<Stray> {
     let name = without_counts(&sub(rx!(r"-[A-Za-z0-9]{2,14}$"), name.trim(), ""));
     // two words of the title written as one ("AchtNaechte")
     let two_known = |w: &str| {
-        w.is_char_boundary(3) && (3..w.len().saturating_sub(2)).any(|i| known.contains(&w[..i]) && known.contains(&w[i..]))
+        w.is_char_boundary(3)
+            && (3..w.len().saturating_sub(2)).any(|i| known.contains(&w[..i]) && known.contains(&w[i..]))
     };
     let mut out = Vec::new();
     for piece in rx::split(rx!(r"[\s._]+[-–—][\s._]+|[()\[\]{}:]"), &name) {
@@ -355,7 +360,10 @@ struct Found {
 /// "Die 1%-Methode – Minimale Veränderung …" → the title proper and what follows it.
 pub fn main_title(title: &str) -> Option<(String, String)> {
     let title = clean_title(title);
-    let c = rx::search(rx!(r"^(.*?\w.*?)(?:\s*:\s+|\s+[-–—]\s+|(?<=\p{L}{4})\.\s+(?=\p{Lu}))(.*\w.*)$"), &title)?;
+    let c = rx::search(
+        rx!(r"^(.*?\w.*?)(?:\s*:\s+|\s+[-–—]\s+|(?<=\p{L}{4})\.\s+(?=\p{Lu}))(.*\w.*)$"),
+        &title,
+    )?;
     Some((c[1].trim().to_string(), c[2].trim().to_string()))
 }
 
@@ -400,7 +408,8 @@ fn find_title(name: &Name, raw: &str, book: &Value, pack: Option<&Value>) -> Res
     }
     // "Gregs Tagebuch 1": series and number, and nothing else that could be a title
     if name.all(&series)
-        && let Some(vol) = releases::volumes(book).filter(|v| *v > 0 && !s(book, "series_position").contains(['.', ',']))
+        && let Some(vol) =
+            releases::volumes(book).filter(|v| *v > 0 && !s(book, "series_position").contains(['.', ',']))
         && match pack {
             Some(p) => pack_volumes(p).contains(&vol),
             None => releases::release_volumes(raw, book) == BTreeSet::from([vol]),
@@ -424,7 +433,9 @@ fn numbered_episode(name: &Name, raw: &str, book: &Value, found: &Found) -> bool
     if found.words.contains(&vol) && found.words.len() > 1 {
         return true;
     }
-    let first = title(&series_core(s(book, "series"))).into_iter().find(|w| w.chars().count() >= 4);
+    let first = title(&series_core(s(book, "series")))
+        .into_iter()
+        .find(|w| w.chars().count() >= 4);
     first.is_some_and(|w| name.has(&w)) && Name::new(&without_counts(raw)).has(&vol)
 }
 
@@ -446,9 +457,9 @@ pub fn read(raw: &str, book: &Value) -> Reading {
     let mut doubt = None;
     if who != Author::Named && !by_episode {
         let certain = found.as_ref().is_ok_and(|f| numbered_episode(&name, raw, book, f));
-        let whole = found.as_ref().is_ok_and(|f| {
-            !f.part && f.words.len() >= 3 && f.share >= 1.0 && strays(raw, book, &f.words).is_empty()
-        });
+        let whole = found
+            .as_ref()
+            .is_ok_and(|f| !f.part && f.words.len() >= 3 && f.share >= 1.0 && strays(raw, book, &f.words).is_empty());
         if !certain && !whole && who == Author::Missing {
             return Reading::Other(t("Autor „{name}“ fehlt im Namen", &[("name", &first_author)]));
         }
@@ -478,7 +489,10 @@ pub fn read(raw: &str, book: &Value) -> Reading {
         return Reading::Other(t("anderer Titel („{word}“ im Namen)", &[("word", &stray.word)]));
     }
     let only_series = found.part && found.words == series_words(book);
-    if only_series && pack.is_none() && let Some(stray) = strays.first() {
+    if only_series
+        && pack.is_none()
+        && let Some(stray) = strays.first()
+    {
         return Reading::Other(t("anderer Titel („{word}“ im Namen)", &[("word", &stray.word)]));
     }
     // series, number, author and title all fit: a word more is no other work
@@ -500,12 +514,24 @@ pub fn read(raw: &str, book: &Value) -> Reading {
     }
 }
 
+/// How far a name is from the book: 0 it names it, 1 only its author, 2 not even that.
+pub fn distance(raw: &str, book: &Value) -> u8 {
+    match read(raw, book) {
+        Reading::Book { .. } => 0,
+        Reading::Other(_) if author(&Name::new(raw), book) == Author::Named => 1,
+        Reading::Other(_) => 2,
+    }
+}
+
 /// For titles of three words and more only a word right before the title counts ("Wiedersehen im Café am Rande der
 /// Welt" for "Das Café am Rande der Welt"): behind it there may stand anything.
 fn leading_stray<'a>(raw: &str, book: &Value, title: &[String], strays: &'a [Stray]) -> Option<&'a Stray> {
     let authors: BTreeSet<String> = strs(&book["authors"]).iter().flat_map(|a| folded(a)).collect();
     for piece in rx::split(rx!(r"[\s._]+[-–—][\s._]+|[()\[\]{}:]"), raw) {
-        let words: Vec<&str> = piece.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+        let words: Vec<&str> = piece
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .collect();
         let here = Name::new(&piece);
         if !here.carries(title) {
             continue;
@@ -584,7 +610,11 @@ pub fn language(name: &str, book: &Value) -> (String, bool) {
         .into_iter()
         .map(|p| {
             let w = folded(&p);
-            if !w.is_empty() && !matches!(p.as_str(), "DE" | "EN") && w.iter().all(|x| known.contains(x)) { " ".to_string() } else { p }
+            if !w.is_empty() && !matches!(p.as_str(), "DE" | "EN") && w.iter().all(|x| known.contains(x)) {
+                " ".to_string()
+            } else {
+                p
+            }
         })
         .collect::<String>();
     let marked = marked_language(&rest);
@@ -600,7 +630,8 @@ pub fn language_open(name: &str, book: &Value, want: &str) -> bool {
     let of_title = if is_match(rx!(r"^The\s"), s(book, "title")) {
         "en".to_string()
     } else {
-        releases::guess_language(s(book, "title"))
+        // without the original title some shops add: "Das Café … [The Cafe on the Edge of the World]"
+        releases::guess_language(&clean_title(s(book, "title")))
     };
     if want.is_empty() || of_title.is_empty() || of_title == want {
         return false;
@@ -629,11 +660,26 @@ mod tests {
 
     #[test]
     fn numbers_that_count_are_taken_out() {
-        for name in ["CD 01-12", "2 MP3-CDs", "128 kbps", "44.1 KHZ", "14 Std. 19 Min.", "Kapitel 1-20", "2004-03-08", "3 Teile"] {
+        for name in [
+            "CD 01-12",
+            "2 MP3-CDs",
+            "128 kbps",
+            "44.1 KHZ",
+            "14 Std. 19 Min.",
+            "Kapitel 1-20",
+            "2004-03-08",
+            "3 Teile",
+        ] {
             let left = without_counts(name);
             assert!(!left.chars().any(|c| c.is_ascii_digit()), "{name} → {left}");
         }
-        for name in ["Band 5", "Todesmal 5 MP3", "Folge 012", "Sneijder 05 - Todesmal", "Teil 2 (2019)"] {
+        for name in [
+            "Band 5",
+            "Todesmal 5 MP3",
+            "Folge 012",
+            "Sneijder 05 - Todesmal",
+            "Teil 2 (2019)",
+        ] {
             assert_eq!(without_counts(name), name);
         }
     }
@@ -641,8 +687,14 @@ mod tests {
     #[test]
     fn the_title_proper() {
         let m = |x: &str| main_title(x).map(|m| m.0).unwrap_or_default();
-        assert_eq!(m("Die 1%-Methode – Minimale Veränderung, maximale Wirkung"), "Die 1%-Methode");
-        assert_eq!(m("Rich Dad Poor Dad - Was die Reichen - und die Mittelschicht"), "Rich Dad Poor Dad");
+        assert_eq!(
+            m("Die 1%-Methode – Minimale Veränderung, maximale Wirkung"),
+            "Die 1%-Methode"
+        );
+        assert_eq!(
+            m("Rich Dad Poor Dad - Was die Reichen - und die Mittelschicht"),
+            "Rich Dad Poor Dad"
+        );
         assert_eq!(m("Die Woche danach. Ein Stundenbuch der Hoffnung"), "Die Woche danach");
         assert_eq!(m("Dr. Jekyll und Mr. Hyde"), "");
         assert_eq!(m("Die Känguru-Chroniken"), "");

@@ -117,7 +117,7 @@ pub async fn indexers(app: Arc<App>, req: Req, _: Params) -> Reply {
             let fits = |found: &[Value]| {
                 found
                     .iter()
-                    .any(|r| releases::evaluate(r, b, &lang, true, &[], true)["ok"] == true)
+                    .any(|r| releases::certain(&releases::evaluate(r, b, &lang, true, &[], true)))
             };
             a.usenet
                 .search_stages(
