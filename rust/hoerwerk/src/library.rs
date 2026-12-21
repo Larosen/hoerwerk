@@ -147,13 +147,17 @@ fn strs(v: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// When the picture file of the book was last changed (whole seconds): part of the cover's address, so a new cover is
-/// fetched instead of the one the browser kept.
+/// The version of the book's picture file – when it was last changed (in milliseconds: two covers chosen within one
+/// second are two) plus its size (for file systems that keep whole seconds only): part of the cover's address, so a
+/// new cover is fetched instead of the one the browser kept.
 fn cover_version(folder: &Path) -> u64 {
     COVER_FILES
         .iter()
-        .find_map(|n| media::mtime(&folder.join(n)))
-        .map_or(0, |m| m as u64)
+        .find_map(|n| {
+            let p = folder.join(n);
+            Some((media::mtime(&p)?, std::fs::metadata(&p).ok()?.len()))
+        })
+        .map_or(0, |(m, len)| (m * 1000.0) as u64 + len)
 }
 
 fn has_cover_file(folder: &Path) -> bool {
@@ -1332,6 +1336,31 @@ fn entry(folder: &Path, rel: &str, audio: &[String], mtime: f64) -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_new_picture_within_the_same_second_gets_a_new_version() {
+        // two covers chosen one after the other: the address of the picture must change, else the old one stays
+        let dir = std::env::temp_dir().join(format!("hw-cover-v-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let at = |secs: f64| {
+            let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs_f64(secs);
+            let f = std::fs::File::options()
+                .write(true)
+                .open(dir.join("cover.png"))
+                .unwrap();
+            f.set_times(std::fs::FileTimes::new().set_modified(t).set_accessed(t))
+                .unwrap();
+        };
+        std::fs::write(dir.join("cover.png"), b"rot").unwrap();
+        at(1_600_000_000.2);
+        let first = cover_version(&dir);
+        std::fs::write(dir.join("cover.png"), b"blau").unwrap();
+        at(1_600_000_000.7);
+        assert_ne!(cover_version(&dir), first);
+        assert_eq!(cover_version(&dir.join("nichtda")), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     use super::*;
 
     #[test]

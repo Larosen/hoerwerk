@@ -1688,8 +1688,8 @@ class Processing(ContractTest):
         self.assertTrue(book["cover"])
         self.assertAlmostEqual(book["mtime"], old, delta=1)
         # the cover's address changes with the picture although the book keeps its date: the browser keeps covers
-        # for a day, so a new picture under the old address would not show
-        self.assertGreater(book["cover_v"], old + 86400, book)
+        # for a day, so a new picture under the old address would not show (milliseconds: two pictures in one second differ)
+        self.assertGreater(book["cover_v"], (old + 86400) * 1000, book)
 
     def test_select_all_and_delete_several_books(self):
         """"Select all" gets the paths of every match (not only the shown ones); several books go in one call."""
