@@ -409,12 +409,20 @@ pub fn search_stages(book: &Value) -> Vec<Vec<String>> {
     };
     let with = |name: &str, text: &str| search_term(format!("{name} {text}").trim());
     let telling = |q: &str| title_words(q).len();
-    let mut stages: Vec<Vec<String>> = vec![vec![with(&sur, &title)]];
-    let mut second = Vec::new();
     let alone = search_term(&title);
     let enough = alone.split_whitespace().count() >= 2 || alone.chars().count() >= 8;
-    if enough {
-        second.push(alone);
+    let mut stages: Vec<Vec<String>> = Vec::new();
+    let mut second = Vec::new();
+    let both = with(&sur, &title);
+    if enough && alone.is_ascii() && !both.is_ascii() {
+        // "Schätzing" costs a search for each of its three spellings, "Der Schwarm" finds them all at once
+        stages.push(vec![alone]);
+        second.push(both);
+    } else {
+        stages.push(vec![both]);
+        if enough {
+            second.push(alone);
+        }
     }
     // the title is a series and a number: the subtitle is what the book is called
     if only_series(&whole) {
@@ -1505,8 +1513,10 @@ mod tests {
             "",
         );
         assert_eq!(s[0], ["Dusse Achtsam morden durch bewusste"]);
+        // the author has three spellings, the title one: the title alone finds them all with a single search
         let s = ask("Der Schwarm", &["Frank Schätzing"], "", "", "");
-        assert_eq!(s[0], ["Schätzing Der Schwarm"]);
+        assert_eq!(s[0], ["Der Schwarm"]);
+        assert_eq!(s[1][0], "Schätzing Der Schwarm");
         let s = ask(
             "Gibt's Probleme?",
             &["Jeff Kinney"],

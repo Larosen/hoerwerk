@@ -355,6 +355,8 @@ struct Found {
     words: Vec<String>,
     /// only a part of the shop's title, or only series and number: anything else in the name speaks against it
     part: bool,
+    /// what the name leaves out may be what makes this book another one ("Die 1%-Methode – das Workbook")
+    missing: Option<String>,
 }
 
 /// "Die 1%-Methode – Minimale Veränderung …" → the title proper and what follows it.
@@ -383,16 +385,22 @@ fn find_title(name: &Name, raw: &str, book: &Value, pack: Option<&Value>) -> Res
         share: name.share(&words),
         words,
         part,
+        missing: None,
     };
     if name.carries(&full) {
         return Ok(found(full, false));
     }
     let series = series_words(book);
     let only_series = |words: &[String]| words.iter().all(|w| number(w) || series.contains(w));
-    if let Some((main, rest)) = main_title(s(book, "title")) {
-        let (main, rest) = (title(&main), title(&rest));
+    if let Some((main, tail)) = main_title(s(book, "title")) {
+        let (main, rest) = (title(&main), title(&tail));
         if !only_series(&main) && name.all(&main) {
-            return Ok(found(main, true));
+            // a sentence explains the title, one or two words belong to it
+            let own = rest.len() <= 2 && !name.all(&rest);
+            return Ok(Found {
+                missing: own.then_some(tail),
+                ..found(main, true)
+            });
         }
         // "Eragon - Das Vermächtnis der Drachenreiter": the title proper comes after the series
         if only_series(&main) && name.all(&rest) && (rest.len() > 1 || name.all(&main)) {
@@ -499,6 +507,11 @@ pub fn read(raw: &str, book: &Value) -> Reading {
     let confirmed = !found.part
         && pack.is_none()
         && volume.is_some_and(|v| releases::release_volumes(raw, book) == BTreeSet::from([v]));
+    if doubt.is_none()
+        && let Some(rest) = &found.missing
+    {
+        doubt = Some(t("„{word}“ fehlt im Namen", &[("word", rest)]));
+    }
     if doubt.is_none() && !confirmed {
         let short = found.words.len() <= 2 || found.part;
         let stray = if short {

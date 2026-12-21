@@ -388,10 +388,12 @@ pub fn sibling_verdict(name: &str, book: &Value, others: &[Value]) -> (Option<St
             .iter()
             .any(|w| w == n || (n.chars().count() >= 5 && jaro_winkler(w, n) >= SAME_NAME))
     };
+    // an author who reads a book himself stands in the name of every release of it: that says nothing about who reads
+    let authors = surnames(&strs(&book["authors"]));
     if let Some(n) = own.iter().find(|n| {
         surnames(std::slice::from_ref(n))
             .first()
-            .is_some_and(|s| s.chars().count() >= 4 && named(s))
+            .is_some_and(|s| s.chars().count() >= 4 && !authors.contains(s) && named(s))
     }) {
         return (None, Some(t("Sprecher passt: {name}", &[("name", n)])));
     }
@@ -401,7 +403,7 @@ pub fn sibling_verdict(name: &str, book: &Value, others: &[Value]) -> (Option<St
             .map(|n| (n.clone(), surnames(std::slice::from_ref(n))))
         {
             let Some(sur) = sur.first() else { continue };
-            if sur.chars().count() >= 4 && !own_names.contains(sur) && named(sur) {
+            if sur.chars().count() >= 4 && !own_names.contains(sur) && !authors.contains(sur) && named(sur) {
                 return (
                     Some(
                         t("Andere Fassung: gelesen von {name}", &[("name", &full)])
@@ -605,6 +607,12 @@ mod tests {
         let (no, yes) = sibling_verdict("Homer - Odyssee (Manfred Schradi) 2013", &book, &others);
         assert!(no.is_none() && yes.unwrap().contains("Manfred Schradi"));
         assert_eq!(sibling_verdict("Homer - Odyssee - MP3", &book, &others), (None, None)); // nothing says: no veto
+        // an author who read an edition of his own book stands in the name of every release of it
+        let swarm = json!({"title": "Der Schwarm", "authors": ["Frank Schätzing"], "narrators": ["Stefan Kaminski"]});
+        let read = [json!({"title": "Der Schwarm", "narrators": ["Manfred Zapatka", "Frank Schätzing"], "year": 2007})];
+        let say = |name: &str| sibling_verdict(name, &swarm, &read).0;
+        assert_eq!(say("Frank Schaetzing - Der Schwarm (Ungekuerzt)"), None);
+        assert!(say("Frank Schaetzing - Der Schwarm - Manfred Zapatka").is_some());
         // downloads: 16 h 54 is Brückner's length, not the 12 h 15 asked for
         assert!(
             runtime_sibling(1014.0 * 60.0, &book, &others)

@@ -2258,5 +2258,6 @@
  "nur Band {found} – gesucht sind {first}–{last}": "only volume {found} – wanted are {first}–{last}",
  "nur etwa {n} % der Länge – gekürzt oder unvollständig?": "only about {n} % of the length – abridged or incomplete?",
  "{n} mögliche Releases, keines eindeutig ({why}) – bitte unter „Releases“ wählen": "{n} possible releases, none certain ({why}) – please choose under “Releases”",
- "„{word}“ im Namen": "“{word}” in the name"
+ "„{word}“ im Namen": "“{word}” in the name",
+ "„{word}“ fehlt im Namen": "“{word}” is missing in the name"
 }

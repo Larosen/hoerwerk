@@ -388,5 +388,9 @@
             "Kerstin Gier - Liebe geht durch alle Zeiten 1 - Rubinrot",
             "Kerstin Gier - Edelstein-Trilogie 01 - Rubinrot"],
    "no": ["Kerstin Gier - Saphirblau - Liebe geht durch alle Zeiten",
-          "Kerstin Gier - Liebe geht durch alle Zeiten 3 - Smaragdgrün"]}
+          "Kerstin Gier - Liebe geht durch alle Zeiten 3 - Smaragdgrün"]},
+
+  {"book": {"title": "Die 1%-Methode – das Workbook", "authors": ["James Clear"], "narrators": ["Oliver Brod"], "runtime_min": 218, "language": "german"},
+   "auto": ["James Clear - Die 1%-Methode - Das Workbook"],
+   "choose": ["James Clear - Die 1% Methode (2020)"]}
 ]
