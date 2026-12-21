@@ -106,3 +106,47 @@ test("Ergänzen-Stapel: ein verschwundenes Buch wird beim Namen genannt, bleibt 
   await expect.poll(() => page.evaluate(() => [...books.libPicked])).toEqual(["A/Buch 2"]);
   expect(errors).toEqual([]);
 });
+
+test("Eigenes Cover: nach dem Hochladen zeigt die Bibliothek das neue Bild, nicht das alte aus dem Browser-Cache", async ({ page }) => {
+  // a real book on the real server: an M4B with a picture in its folder, read in with old dates
+  const { execFileSync } = await import("node:child_process");
+  const { mkdirSync, utimesSync, writeFileSync } = await import("node:fs");
+  const { join } = await import("node:path");
+  const folder = join(process.env.E2E_ROOT || "e2e/.run", "library", "Cora Cover", "Neues Bild");
+  mkdirSync(folder, { recursive: true });
+  const picture = (color: string, size: number) => execFileSync("ffmpeg", ["-nostdin", "-v", "error", "-f", "lavfi",
+    "-i", `color=c=${color}:s=${size}x${size}`, "-frames:v", "1", "-f", "image2", "-c:v", "png", "-"]);
+  execFileSync("ffmpeg", ["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=f=440:d=1", "-c:a", "aac",
+    "-metadata", "album=Neues Bild", "-metadata", "artist=Cora Cover", "-f", "mp4", join(folder, "Neues Bild.m4b")]);
+  writeFileSync(join(folder, "cover.png"), picture("red", 8));
+  for (const f of ["Neues Bild.m4b", "cover.png"]) utimesSync(join(folder, f), 1_600_000_000, 1_600_000_000);
+  const errors = await open(page);
+  await page.request.post("/api/library/scan", { headers: OWN });
+  await expect.poll(async () => (await (await page.request.get("/api/library/books?q=Neues%20Bild")).json()).total, { timeout: 30_000 }).toBe(1);
+
+  await page.locator("nav.tabs").getByRole("link", { name: /Hörbücher/ }).click();
+  await page.locator("#bookFilter").getByRole("button", { name: /Bibliothek/ }).click();
+  const row = page.locator(".lib-row", { hasText: "Neues Bild" });
+  const shown = () => row.locator("img.thumb").evaluate((i: HTMLImageElement) => i.complete ? i.naturalWidth : 0);
+  await expect.poll(shown).toBe(8);                                           // the old picture, now in the browser's cache
+
+  await row.locator(".lib-actions").getByRole("button", { name: "Weitere Aktionen" }).click();
+  const [chooser] = await Promise.all([page.waitForEvent("filechooser"), page.getByRole("menuitem", { name: "Eigenes Cover …" }).click()]);
+  await chooser.setFiles({ name: "neu.png", mimeType: "image/png", buffer: picture("blue", 16) });
+  await expect(page.locator("#toast")).toContainText("Cover gespeichert");
+  await expect.poll(shown).toBe(16);                                          // the new one, not the cached old one
+  // the details show it too
+  await row.locator(".lib-open").click();
+  await expect.poll(() => page.locator("#bookDetail img").first().evaluate((i: HTMLImageElement) => i.complete ? i.naturalWidth : 0)).toBe(16);
+  // once more on a phone, on the shelf: the next picture replaces this one as well
+  await page.evaluate(() => localStorage.setItem("br:libraryView", JSON.stringify("regal")));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/books");
+  await page.locator("#bookFilter").getByRole("button", { name: /Bibliothek/ }).click();
+  await expect.poll(shown).toBe(16);
+  await row.getByRole("button", { name: "Weitere Aktionen" }).click();
+  const [again] = await Promise.all([page.waitForEvent("filechooser"), page.getByRole("menuitem", { name: "Eigenes Cover …" }).click()]);
+  await again.setFiles({ name: "neuer.png", mimeType: "image/png", buffer: picture("green", 24) });
+  await expect.poll(shown).toBe(24);
+  expect(errors).toEqual([]);
+});
