@@ -21,7 +21,7 @@ pub struct Renamed {
 /// Renames the chapters of the library book in `folder` (one M4B) by the rules for new books and keeps the dates of
 /// its files. `None`: nothing to rename. With `scan` the media servers are asked to read the book again. Blocking.
 pub fn rename(app: &Arc<App>, rel: &str, folder: &Path, scan: bool) -> Result<Option<Renamed>, PipeError> {
-    let audio = crate::media::collect_audio(folder);
+    let audio = crate::library::own_audio(folder);
     let [file] = audio.as_slice() else {
         return Err(PipeError::Refused(t(
             "Kapitel aufräumen geht nur bei einer einzelnen M4B",
