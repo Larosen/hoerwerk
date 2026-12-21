@@ -35,7 +35,9 @@ fn sized(url: &str, width: u32) -> String {
             if amazon
                 && matches!(ext, "jpg" | "png")
                 && !id.is_empty()
-                && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '%' || c == '-') =>
+                && id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '%' | '-' | '+')) =>
         {
             format!("{head}/images/I/{id}._SL{width}_.{ext}")
         }
@@ -168,7 +170,18 @@ fn cached_or_fetch(dir: &Path, url: &str) -> Option<Vec<u8>> {
         }
         return std::fs::read(&path).ok().filter(|d| media::image_type(d).is_some());
     }
-    let fetched = audible::fetch_image(url).ok().flatten();
+    let fetched = match audible::fetch_image(url) {
+        Ok(data) => {
+            if data.is_none() {
+                crate::text::warn("Cover", &format!("{url}: kein Bild oder keine öffentliche Adresse"));
+            }
+            data
+        }
+        Err(e) => {
+            crate::text::warn("Cover", &format!("{url}: {}", e.0));
+            None
+        }
+    };
     if let Some(data) = &fetched
         && std::fs::create_dir_all(dir).is_ok()
     {
