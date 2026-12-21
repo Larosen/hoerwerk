@@ -25,11 +25,20 @@ pub enum Kind {
 pub struct Item {
     pub path: String,
     pub pick: String,
+    /// how often work on it was begun (a restart in between begins it again)
+    pub tries: u64,
 }
+
+/// A book whose work was cut off by a restart this often is left out: it may be what ends the server.
+const MAX_TRIES: u64 = 3;
 
 pub struct Batch {
     kind: Kind,
     queue: Mutex<VecDeque<Item>>,
+    /// the book being worked on (it is part of what is left until it is done)
+    current: Mutex<Option<Item>>,
+    /// one writer at a time: what is stored is never older than what was stored before
+    saving: Mutex<()>,
     running: AtomicBool,
     stop: AtomicBool,
     /// (books done, books in this run, names or details changed, books that failed)
@@ -41,10 +50,63 @@ impl Batch {
         Batch {
             kind,
             queue: Mutex::default(),
+            current: Mutex::default(),
+            saving: Mutex::default(),
             running: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             progress: Mutex::default(),
         }
+    }
+
+    fn key(&self) -> &'static str {
+        match self.kind {
+            Kind::Chapters => "library_batch_chapters",
+            Kind::Enrich => "library_batch_enrich",
+        }
+    }
+
+    /// Keeps what is left in the database: a restart (an update) in the middle loses nothing.
+    fn save(&self, app: &App) {
+        let _one = self.saving.lock().unwrap_or_else(|p| p.into_inner());
+        let left: Vec<Value> = {
+            let q = self.queue.lock().unwrap_or_else(|p| p.into_inner());
+            let current = self.current.lock().unwrap_or_else(|p| p.into_inner());
+            current
+                .iter()
+                .chain(q.iter())
+                .map(|i| json!([i.path, i.pick, i.tries]))
+                .collect()
+        };
+        let _ = app.db.put(self.key(), &json!(left));
+    }
+
+    /// After a start: goes on with what the last run did not get to.
+    pub fn resume(self: &Arc<Self>, app: &Arc<App>) {
+        let stored = app.db.get(self.key()).unwrap_or(Value::Null);
+        let items: Vec<Item> = stored
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| {
+                Some(Item {
+                    path: v[0].as_str()?.to_string(),
+                    pick: v[1].as_str().unwrap_or("").to_string(),
+                    tries: v[2].as_u64().unwrap_or(0),
+                })
+            })
+            .filter(|i| i.tries < MAX_TRIES)
+            .collect();
+        if items.is_empty() {
+            return;
+        }
+        text::info(
+            "Bibliothek",
+            &t(
+                "Nach dem Neustart geht es weiter: {n} Hörbücher stehen noch aus",
+                &[("n", &items.len().to_string())],
+            ),
+        );
+        self.add(app, items);
     }
 
     /// Adds books to the queue (each once) and starts working through it. Returns how many were added.
@@ -68,6 +130,7 @@ impl Batch {
             pr.1 += added;
         }
         if added > 0 {
+            self.save(app);
             // asked again after "Anhalten": this is a new run
             self.stop.store(false, Ordering::SeqCst);
             if !self.running.swap(true, Ordering::SeqCst) {
@@ -93,9 +156,10 @@ impl Batch {
     }
 
     /// Stops after the book being worked on; the rest of the queue is dropped.
-    pub fn stop(&self) {
+    pub fn stop(&self, app: &App) {
         self.stop.store(true, Ordering::SeqCst);
         self.queue.lock().unwrap_or_else(|p| p.into_inner()).clear();
+        self.save(app);
     }
 
     pub fn status(&self) -> Value {
@@ -121,11 +185,26 @@ impl Batch {
 
     fn work(&self, app: &Arc<App>) {
         loop {
-            let next = self.queue.lock().unwrap_or_else(|p| p.into_inner()).pop_front();
-            let Some(it) = next.filter(|_| !self.stop.load(Ordering::SeqCst)) else {
-                break;
+            // the server is ending: what is left stays stored for the next start
+            if *app.shutdown.borrow() {
+                return;
+            }
+            let it = {
+                let mut q = self.queue.lock().unwrap_or_else(|p| p.into_inner());
+                let Some(mut it) = q.pop_front().filter(|_| !self.stop.load(Ordering::SeqCst)) else {
+                    break;
+                };
+                it.tries += 1;
+                *self.current.lock().unwrap_or_else(|p| p.into_inner()) = Some(it.clone());
+                it
             };
+            self.save(app);
             let outcome = self.one(app, &it);
+            if outcome.is_err() && *app.shutdown.borrow() {
+                return; // cut off by the end of the server, not by the book
+            }
+            *self.current.lock().unwrap_or_else(|p| p.into_inner()) = None;
+            self.save(app);
             let mut pr = self.progress.lock().unwrap_or_else(|p| p.into_inner());
             pr.0 += 1;
             match outcome {

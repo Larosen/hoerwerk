@@ -63,6 +63,9 @@ pub fn rename(app: &Arc<App>, rel: &str, folder: &Path, scan: bool) -> Result<Op
                         .count()
                 });
             if stale == 0 || !crate::tagger::rename_abs_chapters(folder, &chapters).unwrap_or(false) {
+                // nothing to rename: the last look may be out of date (the names were set another way since) –
+                // look again, or the book stays under "Kapitel" for good
+                app.health.recheck(app, rel);
                 return Ok(None);
             }
             let (first, last) = (chapters[0].title.clone(), chapters[chapters.len() - 1].title.clone());

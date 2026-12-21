@@ -303,6 +303,7 @@ pub async fn tidy_chapters_batch(app: Arc<App>, req: Req, _: Params) -> Reply {
         .map(|(path, _)| crate::batch::Item {
             path,
             pick: String::new(),
+            tries: 0,
         })
         .collect();
     let n = app.renamer.add(&app, items);
