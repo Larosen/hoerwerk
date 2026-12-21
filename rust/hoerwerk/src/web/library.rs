@@ -643,35 +643,43 @@ pub async fn delete_books(app: Arc<App>, req: Req, _: HashMap<String, String>) -
         return error(400, t("Kein Hörbuch angegeben", &[]));
     }
     let a = app.clone();
-    let (deleted, failed) = tokio::task::spawn_blocking(move || {
-        let (mut deleted, mut failed) = (Vec::new(), Vec::new());
+    let (deleted, failed, gone) = tokio::task::spawn_blocking(move || {
+        let (mut deleted, mut failed, mut gone) = (Vec::new(), Vec::new(), Vec::new());
         for rel in paths {
             match a.pipeline.delete_from_library(&a, &rel) {
                 Ok(shown) => deleted.push(shown),
+                // not there any more (removed by hand, by another tool, by an earlier click): nothing to delete – the
+                // list was only out of date, which is put right below
+                Err(_) if std::fs::symlink_metadata(a.library.root.join(rel.trim_start_matches('/'))).is_err() => {
+                    gone.push(rel);
+                }
                 Err(e) => failed.push(json!({"path": rel, "error": e.to_string()})),
             }
         }
-        if !deleted.is_empty() {
+        if !deleted.is_empty() || !gone.is_empty() {
             let _ = a.library.scan();
-            // files out of a book's folder (a copy, leftovers): the book is looked at again at once
+            // files out of a book's folder (a copy, leftovers): the book is looked at again at once – also when the
+            // files were gone already, or the old result would stay in the list
             let mut folders: Vec<String> = deleted
                 .iter()
+                .chain(&gone)
                 .filter_map(|d: &String| d.rsplit_once('/').map(|(f, _)| f.to_string()))
                 .filter(|f| a.library.entry(f).is_some())
                 .collect();
+            folders.sort();
             folders.dedup();
             for f in folders {
                 a.health.recheck(&a, &f);
             }
         }
-        (deleted, failed)
+        (deleted, failed, gone.len())
     })
     .await
     .unwrap_or_default();
     for shown in &deleted {
         app.audit(&req.user_name(), &req.ip, "library_deleted", shown);
     }
-    json_reply(json!({"deleted": deleted.len(), "failed": failed}))
+    json_reply(json!({"deleted": deleted.len(), "failed": failed, "gone": gone}))
 }
 
 /// The reconciliation with Audiobookshelf: its entries whose folder is gone (shown as "missing" there), each with

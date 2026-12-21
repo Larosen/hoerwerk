@@ -1432,8 +1432,8 @@ async function deleteSelected(): Promise<void> {
   const sure = paths.length > 10 ? await confirmTyped(question, t("Löschen")) : await confirmBox(question, t("Löschen"));
   if (!sure) return;
   try {
-    const res = await api<{ deleted: number; failed: { path: string; error: string }[] }>("POST", "/api/library/delete", { paths });
-    toast(plural(res.deleted, t("1 Hörbuch gelöscht"), t("{n} Hörbücher gelöscht", { n: res.deleted })), res.failed.length ? true : undefined);
+    const res = await api<{ deleted: number; gone?: number; failed: { path: string; error: string }[] }>("POST", "/api/library/delete", { paths });
+    toast(res.deleted || !res.gone ? plural(res.deleted, t("1 Hörbuch gelöscht"), t("{n} Hörbücher gelöscht", { n: res.deleted })) : t("Schon nicht mehr da – die Liste ist aktualisiert"), res.failed.length ? true : undefined);
     if (res.failed.length) toast(`${res.failed[0].path}: ${res.failed[0].error}`, true);
     books.libPicked.clear();
     updateLibBar();
@@ -1454,8 +1454,8 @@ async function tidyFolders(paths: string[], title = ""): Promise<void> {
   const question = `${head}\n${shown}\n\n${t("Das Hörbuch selbst bleibt, wie es ist – es sind nur doppelte Dateien und Reste von Programmen. Je nach Einstellung kommen sie nach _ersetzt im Eingang oder in den Papierkorb.")}`;
   if (!(await confirmBox(question, plural(paths.length, t("1 Datei entfernen"), t("{n} Dateien entfernen", { n: paths.length }))))) return;
   try {
-    const res = await api<{ deleted: number; failed: { path: string; error: string }[] }>("POST", "/api/library/delete", { paths });
-    toast(plural(res.deleted, t("1 Datei entfernt"), t("{n} Dateien entfernt", { n: res.deleted })), res.failed.length ? true : undefined);
+    const res = await api<{ deleted: number; gone?: number; failed: { path: string; error: string }[] }>("POST", "/api/library/delete", { paths });
+    toast(res.deleted || !res.gone ? plural(res.deleted, t("1 Datei entfernt"), t("{n} Dateien entfernt", { n: res.deleted })) : t("Schon nicht mehr da – die Liste ist aktualisiert"), res.failed.length ? true : undefined);
     if (res.failed.length) toast(`${res.failed[0].path}: ${res.failed[0].error}`, true);
     loadLibraryBooks();
     loadCheck();

@@ -1643,6 +1643,28 @@ class Processing(ContractTest):
         self.assertNotIn("spares", plain)
         self.assertNotIn("cleanup", plain)
 
+    def test_tidying_up_what_is_gone_already_clears_the_list(self):
+        """A leftover that was removed behind the app's back (by hand, by another tool) is no failure to tidy up: the
+        list forgets it at once instead of offering the same click again and again."""
+        old_rel = os.path.join("Alte Sammlung", "Ella Echo - Das Verschwundene")
+        old = os.path.join(self.server.library, old_rel)
+        tone(os.path.join(old, "01.mp3"), tags={"artist": "Ella Echo", "album": "Das Verschwundene", "title": "Eins", "track": "1"})
+        open(os.path.join(old, "accessTest"), "w").close()
+        self.admin.call("POST", "/api/library/scan")
+        self.admin.wait(lambda: any(b["path"] == old_rel for b in self.admin.get("/api/library/books?limit=2000")["books"]),
+                        30, what="the folder in the library")
+        self.admin.call("POST", "/api/library/check", {"on": True})
+        gone = os.path.join(old_rel, "accessTest")
+        self.admin.wait(lambda: gone in self.admin.get("/api/library/books?issue=duplicates&limit=2000").get("cleanup", []),
+                        90, what="the leftover found by the library check")
+        os.remove(os.path.join(self.server.library, gone))
+        out = self.admin.call("POST", "/api/library/delete", {"paths": [gone]})
+        self.assertEqual((out["deleted"], out["failed"]), (0, []))
+        self.assertEqual(out.get("gone"), 1)
+        res = self.admin.get("/api/library/books?issue=duplicates&limit=2000")
+        self.assertNotIn(gone, res.get("cleanup", []))
+        self.assertNotIn(old_rel, [b["path"] for b in res["books"]])
+
     def test_own_cover_for_a_library_book(self):
         """A cover uploaded for a book lands as cover.png beside it and inside the M4B; the book keeps its folder and
         file name, a non-image is refused, and only admins may."""
@@ -1707,7 +1729,7 @@ class Processing(ContractTest):
         self.admin.call("POST", "/api/library/delete", {"paths": []}, expect=400)
         res = self.admin.call("POST", "/api/library/delete", {"paths": [*rels, "gibt/es/nicht"]})
         self.assertEqual(res["deleted"], 2)
-        self.assertEqual([f["path"] for f in res["failed"]], ["gibt/es/nicht"])
+        self.assertEqual((res["failed"], res["gone"]), ([], 1))        # not there: nothing to delete, no failure
         self.assertEqual(self.admin.get("/api/library/books?q=Loeschtest&ids=1")["paths"], [])
         for rel in rels:
             self.assertFalse(os.path.exists(os.path.join(self.server.library, rel)))

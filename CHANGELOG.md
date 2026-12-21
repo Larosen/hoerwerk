@@ -5,6 +5,9 @@ What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`)
 
 ## Unreleased
 
+### Fixed
+- **Tidying up what is gone already:** a leftover or second file that was removed another way (by hand, by an earlier click) no longer ends in "0 files removed – not in the library" while the book stays under *Duplicates*: the book is looked at again at once and leaves the list. Likewise a chapter rename that finds nothing to change looks at the book again, so it does not stay under *Chapters* on an out-of-date result.
+
 ### Changed
 - **The selection bar follows the open task:** under *Chapters* it offers only *Chapters* (and *Fine as it is*), under *Details* only *Complete*, under *Matching* only *Match again*, and under *Duplicates* only *Delete* – the action the task is about comes first as the main button, and what belongs elsewhere is left out. Without an open task the bar offers everything as before.
 - **Your own library first:** admins now start on *Audiobooks* (inbox and library), which is also the first tab. The README leads with tidying the books you already have – CD rips, DRM-free purchases, LibriVox, your own recordings – and names CD rippers whose output the inbox is made for.

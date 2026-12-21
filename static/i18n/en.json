@@ -2246,5 +2246,6 @@
  "Die Anfrage gibt es nicht mehr – die Liste ist neu geladen": "This request is gone – the list has been reloaded",
  "Die Kritikseiten sind gerade nicht erreichbar": "The review sites cannot be reached right now",
  "Ungültige Laufzeit": "Invalid running time",
- "Cover übernommen: {path}": "Cover taken over: {path}"
+ "Cover übernommen: {path}": "Cover taken over: {path}",
+ "Schon nicht mehr da – die Liste ist aktualisiert": "Already gone – the list has been updated"
 }
