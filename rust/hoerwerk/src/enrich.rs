@@ -467,7 +467,11 @@ fn fill_from(
     tagger::write_tags(file, &book, &settings, cover.clone())?;
     if let Some(c) = &cover {
         let settings = app.settings();
-        let _ = tagger::write_sidecars(folder, &book, &settings, Some(c));
+        if let Ok(written) = tagger::write_sidecars(folder, &book, &settings, Some(c))
+            && let Some(name) = written.iter().find(|w| w.starts_with("cover."))
+        {
+            app.abs.cover_changed(rel, name);
+        }
     }
     if folder.join(tagger::METADATA_FILE).is_file() {
         let dur = media::probe_cached(file)["duration"].as_f64().unwrap_or(0.0);

@@ -102,7 +102,15 @@ impl Debounce {
 // -- Audiobookshelf ------------------------------------------------------------------------------------
 
 fn abs_call(method: &str, url: &str, token: &str, timeout: u64) -> Res<Value> {
-    let r = http::Call::new(method, url)
+    abs_send(method, url, token, timeout, None)
+}
+
+fn abs_send(method: &str, url: &str, token: &str, timeout: u64, body: Option<&Value>) -> Res<Value> {
+    let mut call = http::Call::new(method, url);
+    if let Some(b) = body {
+        call = call.json(b);
+    }
+    let r = call
         .header("Authorization", &format!("Bearer {token}"))
         .header("Accept", "application/json")
         .timeout(timeout)
@@ -144,6 +152,10 @@ pub struct Abs {
     /// book folders (relative to the library) Hörwerk took out, with when: their Audiobookshelf entries go too,
     /// instead of staying behind as "missing" – once Audiobookshelf itself finds them missing
     gone: Mutex<BTreeMap<String, f64>>,
+    /// book folders Hörwerk gave a new picture (with its file name and since when): Audiobookshelf keeps resized
+    /// copies of a cover until the cover is set anew through its API, a cover.jpg rewritten in place goes unnoticed –
+    /// so after its scan the cover is set again
+    covers: Mutex<BTreeMap<String, (String, f64)>>,
     /// a later look at the entries still waiting is planned
     rechecking: AtomicBool,
 }
@@ -160,6 +172,7 @@ impl Abs {
             last: Arc::new(Mutex::new(None)),
             items: Mutex::new(None),
             gone: Mutex::new(BTreeMap::new()),
+            covers: Mutex::new(BTreeMap::new()),
             rechecking: AtomicBool::new(false),
         }
     }
@@ -176,9 +189,106 @@ impl Abs {
         }
     }
 
-    /// Entries of folders Hörwerk took out are still waiting for Audiobookshelf to call them missing.
+    /// Hörwerk put a new picture (`name`: cover.jpg or cover.png) into this book folder.
+    pub fn cover_changed(&self, rel: &str, name: &str) {
+        let rel = rel.trim_matches('/');
+        if self.configured() && !rel.is_empty() && rel != "." {
+            self.covers
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(rel.to_string(), (name.to_string(), now()));
+        }
+    }
+
+    /// Entries of folders Hörwerk took out are still waiting for Audiobookshelf to call them missing, or new
+    /// pictures for it to read in.
     pub fn waiting(&self) -> bool {
         !self.gone.lock().unwrap_or_else(|p| p.into_inner()).is_empty()
+            || !self.covers.lock().unwrap_or_else(|p| p.into_inner()).is_empty()
+    }
+
+    fn requeue_covers(&self, waiting: BTreeMap<String, (String, f64)>) {
+        let t = now();
+        let mut covers = self.covers.lock().unwrap_or_else(|p| p.into_inner());
+        for (rel, (name, since)) in waiting {
+            if t - since < GONE_PATIENCE {
+                // a newer picture of the same book, noted meanwhile, wins
+                covers.entry(rel).or_insert((name, since));
+            }
+        }
+    }
+
+    /// The new pictures become the covers of their Audiobookshelf entries: once it has read the file in (until then
+    /// it is looked at again later), the cover is taken off first where it is the same path – only that drops the
+    /// resized copies of the old picture – and set again. Returns how many were set. Blocking.
+    pub fn refresh_covers(&self) -> Res<usize> {
+        let pending: BTreeMap<String, (String, f64)> =
+            std::mem::take(&mut *self.covers.lock().unwrap_or_else(|p| p.into_inner()));
+        if pending.is_empty() || !self.configured() {
+            return Ok(0);
+        }
+        let items = match self.all_items() {
+            Ok(i) => i,
+            Err(e) => {
+                self.requeue_covers(pending);
+                return Err(e);
+            }
+        };
+        let c = self.load();
+        let (url, token) = (base(&text_of(&c["url"])), text_of(&c["token"]));
+        let mut later = BTreeMap::new();
+        let mut n = 0;
+        for (rel, (name, since)) in pending {
+            let item = items.iter().find(|item| {
+                let path = text_of(&item["path"]).replace('\\', "/");
+                text_of(&item["relPath"]).replace('\\', "/").trim_matches('/') == rel
+                    || path.ends_with(&format!("/{rel}"))
+            });
+            let Some(id) = item.map(|i| text_of(&i["id"])).filter(|id| !id.is_empty()) else {
+                later.insert(rel, (name, since)); // not read in yet
+                continue;
+            };
+            match Self::set_cover(&url, &token, &id, &name) {
+                Ok(true) => {
+                    n += 1;
+                    text::info("Audiobookshelf", &t("Cover übernommen: {path}", &[("path", &rel)]));
+                }
+                Ok(false) => {
+                    later.insert(rel, (name, since));
+                }
+                Err(e) => {
+                    text::warn("Audiobookshelf", &e.message);
+                    later.insert(rel, (name, since));
+                }
+            }
+        }
+        self.requeue_covers(later);
+        Ok(n)
+    }
+
+    /// The picture `name` in the folder of item `id` as its cover; false while Audiobookshelf has not read it in.
+    fn set_cover(url: &str, token: &str, id: &str, name: &str) -> Res<bool> {
+        let at = format!("{url}/api/items/{}", quote(id));
+        let item = abs_call("GET", &at, token, 15)?;
+        let folder = text_of(&item["path"]).replace('\\', "/");
+        if folder.is_empty() {
+            return Ok(false);
+        }
+        let cover = format!("{}/{name}", folder.trim_end_matches('/'));
+        let read_in = item["libraryFiles"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|f| text_of(&f["metadata"]["path"]).replace('\\', "/") == cover);
+        if !read_in {
+            return Ok(false);
+        }
+        let at = format!("{at}/cover");
+        if text_of(&item["media"]["coverPath"]).replace('\\', "/") == cover {
+            abs_call("DELETE", &at, token, 15)?;
+        }
+        abs_send("PATCH", &at, token, 15, Some(&json!({"cover": cover})))?;
+        Ok(true)
     }
 
     fn requeue(&self, waiting: impl IntoIterator<Item = (String, f64)>) {
@@ -1229,6 +1339,10 @@ pub fn request_scans(app: &Arc<crate::app::App>) {
             if let Err(e) = a.abs.drop_gone(&a.library.root) {
                 text::warn("Audiobookshelf", &e.message);
             }
+            // new pictures Hörwerk put in show instead of its copies of the old ones
+            if let Err(e) = a.abs.refresh_covers() {
+                text::warn("Audiobookshelf", &e.message);
+            }
             recheck_gone(&a);
             // and what was left behind before (a restart before the scan, a failed call): replaced books' entries
             if let Err(e) = a.abs.drop_replaced(&a.library.root, &a.library.entries()) {
@@ -1262,8 +1376,8 @@ pub fn request_scans(app: &Arc<crate::app::App>) {
     }
 }
 
-/// Entries still waiting for Audiobookshelf to call them missing (its scan was not done yet) are looked at again
-/// every few minutes, at most for `GONE_PATIENCE`.
+/// Entries still waiting for Audiobookshelf to call them missing, and new pictures it has not read in yet (its scan
+/// was not done yet), are looked at again every few minutes, at most for `GONE_PATIENCE`.
 fn recheck_gone(app: &Arc<crate::app::App>) {
     if !app.abs.waiting() || app.abs.rechecking.swap(true, Ordering::SeqCst) {
         return;
@@ -1273,6 +1387,9 @@ fn recheck_gone(app: &Arc<crate::app::App>) {
         while a.abs.waiting() {
             std::thread::sleep(scan_delay() * 4);
             if let Err(e) = a.abs.drop_gone(&a.library.root) {
+                text::warn("Audiobookshelf", &e.message);
+            }
+            if let Err(e) = a.abs.refresh_covers() {
                 text::warn("Audiobookshelf", &e.message);
             }
         }
