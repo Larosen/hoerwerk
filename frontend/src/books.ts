@@ -459,7 +459,7 @@ function libraryRow(b: LibraryBook): HTMLLIElement {
   tick?.addEventListener("change", () => { if (tick.checked) books.libPicked.add(b.path); else books.libPicked.delete(b.path); updateLibBar(); });
   const row = el("li", { class: "lib-row", "data-asin": b.asin || "" },
     tick ? el("label", { class: "lib-check" }, tick) : null,
-    libraryCover(b.path, b.title || b.path, author, b.format !== "m4b" ? (b.format || "").toUpperCase() : "", b.mtime || "", !!b.cover),
+    libraryCover(b.path, b.title || b.path, author, b.format !== "m4b" ? (b.format || "").toUpperCase() : "", coverVersion(b), !!b.cover),
     el("div", { class: "lib-main" },
       el("div", { class: "lib-title" }, el("button", { type: "button", class: "lib-open", title: t("Details"), onclick: () => showDetail(libraryAsBook(b)) }, b.title || b.path),
         b.series ? el("span", { class: "muted" }, ` · ${b.series}${b.series_position ? " " + b.series_position : ""}`) : null),
@@ -492,11 +492,17 @@ function libraryRow(b: LibraryBook): HTMLLIElement {
   return row;
 }
 
+/** What a book's cover address changes with: the audio file (an embedded picture) and the picture file – the audio
+ *  file gets its old date back after a new cover, so its date alone would keep the browser's copy of the old one. */
+function coverVersion(b: LibraryBook): string {
+  return `${b.mtime || 0}-${b.cover_v || 0}`;
+}
+
 /** A library book as the detail column knows books: title, author, series, the cover from its folder – and, with an ASIN, the shop's details. */
 function libraryAsBook(b: LibraryBook): Book {
   return {
     asin: b.asin, title: b.title || b.path, authors: b.authors || [], series: b.series, series_position: b.series_position,
-    cover_url: b.cover ? `/api/library/cover?path=${encodeURIComponent(b.path)}${b.mtime ? "&v=" + b.mtime : ""}${b.cover_v ? "&c=" + b.cover_v : ""}` : null,
+    cover_url: b.cover ? `/api/library/cover?path=${encodeURIComponent(b.path)}&v=${encodeURIComponent(coverVersion(b))}` : null,
     source: b.asin ? "audible" : "library", owned: { path: b.path, title: b.title, authors: b.authors || [], why: "", count: 1 },
   };
 }
