@@ -247,6 +247,10 @@ impl Autofix {
                 Ok(o) => {
                     fails = 0;
                     let missed = matches!(o, Outcome::Unsure | Outcome::Skipped);
+                    if o.nothing_more() {
+                        // the edition has nothing more to give: year and narrator that are missing stay missing
+                        app.health.settle(&app.db, rel, &["no_year", "no_narrator"], "auto");
+                    }
                     let mut now_mtime = *mtime;
                     match o {
                         Outcome::Added {
@@ -284,8 +288,6 @@ impl Autofix {
                             if !had_asin && !matches!(source.as_str(), "audible" | "audnexus") {
                                 app.health.mark_other(app, rel);
                             }
-                            // the edition has nothing more to give: year and narrator that are missing stay missing
-                            app.health.settle(&app.db, rel, &["no_year", "no_narrator"], "auto");
                         }
                         // nothing sure enough (a niche work, a recording of one's own, an edition the shop does not
                         // know) or not one M4B: the book is left alone and does not nag as a finding – looked at

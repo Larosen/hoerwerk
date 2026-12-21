@@ -342,7 +342,11 @@ fn s<'a>(v: &'a Value, k: &str) -> &'a str {
 /// Write what `plan` found into the book's M4B (tags, cover) and `metadata.json`; returns how many things were added.
 /// With `scan` the media servers are asked to read the book again (a batch asks once, at the end).
 pub fn apply(app: &Arc<App>, rel: &str, scan: bool) -> Result<usize, String> {
-    match apply_inner(app, rel, false)? {
+    let outcome = apply_inner(app, rel, false)?;
+    if outcome.nothing_more() {
+        app.health.settle(&app.db, rel, &["no_year", "no_narrator"], "auto");
+    }
+    match outcome {
         Outcome::Added { n, .. } => {
             if scan {
                 crate::mediaservers::request_scans(app);
@@ -368,6 +372,19 @@ pub enum Outcome {
         asin: bool,
         title: String,
     },
+}
+
+impl Outcome {
+    /// The edition is known and gave all it has: a year or a narrator still missing (a feature made of historical
+    /// recordings has none) cannot be added from it, so it is no finding that asks to be tidied up again and again.
+    pub fn nothing_more(&self) -> bool {
+        match self {
+            Outcome::Complete { .. } => true,
+            // "tags": only the reader was split out of the author tag, no edition was found
+            Outcome::Added { source, .. } => source != "tags",
+            Outcome::Skipped | Outcome::Unsure => false,
+        }
+    }
 }
 
 /// The same by itself, in the background: only editions beyond doubt (a higher bar for a book without an ASIN), and no
@@ -612,6 +629,25 @@ pub fn apply_pick(app: &Arc<App>, rel: &str, pick: &str, scan: bool) -> Result<u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_edition_without_a_narrator_settles_the_finding() {
+        let added = |source: &str| Outcome::Added {
+            n: 1,
+            source: source.into(),
+            asin: false,
+            title: "Jahrhundertstimmen".into(),
+        };
+        assert!(added("penguin").nothing_more());
+        assert!(
+            Outcome::Complete {
+                source: "penguin".into()
+            }
+            .nothing_more()
+        );
+        assert!(!added("tags").nothing_more());
+        assert!(!Outcome::Unsure.nothing_more() && !Outcome::Skipped.nothing_more());
+    }
 
     #[test]
     fn the_reader_in_the_author_tag_becomes_the_narrator() {
