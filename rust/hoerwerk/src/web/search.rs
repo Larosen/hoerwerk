@@ -219,6 +219,40 @@ pub fn for_browser(app: &App, req: &Req, books: &[Value]) -> Vec<Value> {
         .collect()
 }
 
+/// The hits of a typed search by how many of the typed words they carry (in title, series, volume, author, narrator);
+/// ones that carry none are left out when others do. Equal ones keep the order the shops' answers were ranked in.
+fn by_words(books: &[Value], query: &str) -> Vec<Value> {
+    let wanted = crate::words::title_words(query);
+    let share = |b: &Value| -> usize {
+        let names = |k: &str| {
+            b[k].as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let text = ["title", "subtitle", "series", "series_position"]
+            .iter()
+            .filter_map(|k| b[*k].as_str())
+            .chain([names("authors").as_str(), names("narrators").as_str()])
+            .collect::<Vec<_>>()
+            .join(" ");
+        let have = match_words(&text);
+        let hits = wanted
+            .iter()
+            .filter(|w| have.iter().any(|h| crate::matching::similar(h, w)))
+            .count();
+        hits * 100 / wanted.len().max(1)
+    };
+    let mut out: Vec<(usize, &Value)> = books.iter().map(|b| (share(b), b)).collect();
+    if out.iter().any(|(n, _)| *n > 0) {
+        out.retain(|(n, _)| *n > 0);
+    }
+    out.sort_by_key(|(n, _)| std::cmp::Reverse(*n));
+    out.into_iter().map(|(_, b)| b.clone()).collect()
+}
+
 /// Look the book up at Audible first (German title and author as the shop lists them), BookBeat second.
 pub async fn books(app: Arc<App>, req: Req, _: Params) -> Reply {
     let query: String = req.str("query").trim().chars().take(300).collect(); // a search term, not a novel
@@ -243,14 +277,27 @@ pub async fn books(app: Arc<App>, req: Req, _: Params) -> Reply {
         .unwrap_or(true);
     let (a, r, lang) = (app.clone(), region.clone(), language.clone());
     let found = blocking(move || {
+        // a number or a link names the book itself, there are no words to compare
+        let by_number = !hints["asin"].is_null() || !hints["isbn"].is_null();
+        let typed = |list: Vec<Value>| {
+            if by_number {
+                list
+            } else {
+                by_words(&list, s(&hints, "query"))
+            }
+        };
         let (mut books, err) = match a.providers.search(&hints, &r, fallback) {
             // podcast seasons are candidates for files, not books to ask for; editions in other languages must not
             // take the places of the ones looked for
             Ok(b) => (
-                b.into_iter()
-                    .filter(|x| x["podcast_season"] != true && releases::in_language(x, &lang))
-                    .take(8)
-                    .collect::<Vec<_>>(),
+                typed(
+                    b.into_iter()
+                        .filter(|x| x["podcast_season"] != true && releases::in_language(x, &lang))
+                        .collect::<Vec<_>>(),
+                )
+                .into_iter()
+                .take(8)
+                .collect::<Vec<_>>(),
                 None,
             ),
             Err(e) => (Vec::new(), Some(e.0)),
@@ -272,6 +319,7 @@ pub async fn books(app: Arc<App>, req: Req, _: Params) -> Reply {
             })
             .collect();
         books.extend(audible::rank(&extra, &hints).into_iter().take(6));
+        books = typed(books);
         if !lang.is_empty() {
             let mut wanted: Vec<Value> = books
                 .iter()
@@ -501,5 +549,59 @@ pub async fn free_get(app: Arc<App>, req: Req, _: Params) -> Reply {
             json_reply(res)
         }
         Err(e) => error(400, e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn titles(list: &[Value]) -> Vec<&str> {
+        list.iter().map(|b| b["title"].as_str().unwrap()).collect()
+    }
+
+    /// Audible's search is fuzzy: "Der Schwarm" brings "Harry Potter und der Stein der Weisen" on place three.
+    #[test]
+    fn hits_that_carry_the_typed_words_come_first() {
+        let b = |t: &str, a: &str| json!({"title": t, "authors": [a]});
+        let hits = [
+            b("Der Schwarm", "Frank Schätzing"),
+            b("Harry Potter und der Stein der Weisen", "J.K. Rowling"),
+            b("Herrscher des Schwarms", "William Voltz"),
+        ];
+        assert_eq!(
+            titles(&by_words(&hits, "Der Schwarm")),
+            ["Der Schwarm", "Herrscher des Schwarms"]
+        );
+        let hits = [
+            b("Achtsam morden", "Karsten Dusse"),
+            b("Richter morden besser", "Thorsten Schleif"),
+            b("Das Kind in mir will achtsam morden", "Karsten Dusse"),
+        ];
+        assert_eq!(
+            titles(&by_words(&hits, "achtsam morden")),
+            [
+                "Achtsam morden",
+                "Das Kind in mir will achtsam morden",
+                "Richter morden besser"
+            ]
+        );
+        // the number is the volume
+        let vol = |t: &str, n: &str| json!({"title": t, "authors": ["J.K. Rowling"], "series": "Harry Potter", "series_position": n});
+        let hits = [
+            vol("Harry Potter und der Feuerkelch", "4"),
+            vol("Harry Potter und der Gefangene von Askaban", "3"),
+        ];
+        assert_eq!(
+            titles(&by_words(&hits, "harry potter 3"))[0],
+            "Harry Potter und der Gefangene von Askaban"
+        );
+        // a slip of the pen, umlauts spelled out: still the book
+        let hits = [b("Helden", "Simon Muster"), b("Der Schwarm", "Frank Schätzing")];
+        assert_eq!(titles(&by_words(&hits, "schaetzin schwarm")), ["Der Schwarm"]);
+        // nothing fits word for word: the shop's own order stays, nothing is thrown away
+        let hits = [b("Eins", "A"), b("Zwei", "B")];
+        assert_eq!(titles(&by_words(&hits, "xyz")), ["Eins", "Zwei"]);
+        assert_eq!(titles(&by_words(&hits, "???")), ["Eins", "Zwei"]);
     }
 }

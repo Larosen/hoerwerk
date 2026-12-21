@@ -86,6 +86,12 @@ fn nearly(a: &str, b: &str) -> bool {
     a.len() == b.len() && left(a.len()) == 2 && a[start] == b[start + 1] && a[start + 1] == b[start]
 }
 
+/// The same word for somebody who types it: a slip of the pen, or one with an ending ("Schwarm", "Schwarms").
+pub fn similar(a: &str, b: &str) -> bool {
+    let (short, long) = if a.len() <= b.len() { (a, b) } else { (b, a) };
+    nearly(a, b) || (short.len() >= 5 && !number(short) && long.starts_with(short))
+}
+
 /// A release name as words to compare.
 pub struct Name {
     words: Vec<String>,
