@@ -2579,6 +2579,60 @@ class Lifecycle(unittest.TestCase):
             s.stop()
             s.cleanup()
 
+    def test_fine_as_it_is_settles_the_chapters_for_good(self):
+        """"Passt so" under "Kapitel" takes a book off that list – and only there: also after a restart, after a new check
+        and when the rules change (a new version of the check). An own cover says nothing about the chapters."""
+        s = Server()
+        try:
+            meta = os.path.join(s.dir, "kapitel.txt")
+            with open(meta, "w", encoding="utf-8") as fh:
+                fh.write(";FFMETADATA1\nartist=Anna Autorin\n" + "".join(
+                    f"[CHAPTER]\nTIMEBASE=1/1000\nSTART={i * 1000}\nEND={(i + 1) * 1000}\ntitle=Track {i + 1:02d}\n" for i in range(3)))
+            for name in ("Eins", "Zwei"):
+                folder = os.path.join(s.library, "Anna Autorin", name)
+                os.makedirs(folder)
+                subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=f=440:d=3", "-i", meta, "-map", "0:a",
+                                "-map_metadata", "1", "-map_chapters", "1", "-metadata", f"album={name}", "-c:a", "aac", "-f", "mp4",
+                                os.path.join(folder, name + ".m4b")], check=True)
+            s.start()
+            admin = Client(s, ADMIN["name"], ADMIN["password"])
+            one, two = "Anna Autorin/Eins", "Anna Autorin/Zwei"
+            on = lambda task: {b["path"] for b in admin.get(f"/api/library/books?issue={task}&limit=100")["books"]}     # noqa: E731
+
+            def again():
+                admin.call("POST", "/api/library/check", {"on": True})
+                admin.wait(lambda: not admin.get("/api/library/check")["running"], 60, what="the check")
+            admin.wait(lambda: on("chapters") == {one, two}, 60, what="both books under chapters")
+            self.assertEqual(admin.call("POST", "/api/library/settle", {"paths": [one], "task": "chapters"})["changed"], 1)
+            self.assertEqual(on("chapters"), {two})
+            self.assertIn(one, on("match"))                                    # nothing was said about the match
+            png = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=red:s=64x64", "-frames:v", "1", "-f",
+                                  "image2pipe", "-c:v", "png", "-"], capture_output=True, check=True).stdout
+            status, _, body = s.request("PUT", "/api/library/cover?path=" + quote(two), raw=png,
+                                        headers={**OWN, "Content-Type": "image/png"}, cookie=admin.cookie)
+            self.assertEqual(status, 200, body)
+            self.assertNotIn(two, on("match"))                                 # an own cover settles the match …
+            self.assertEqual(on("chapters"), {two})                            # … but not the chapters
+            again()
+            self.assertEqual(on("chapters"), {two})
+            # a restart, and an update whose check starts over
+            self.assertEqual(s.stop(signal.SIGTERM), 0, s.output())
+            for db in pathlib.Path(s.config).glob("*.db"):
+                with sqlite3.connect(db) as c:
+                    c.execute("UPDATE kv SET value=json_set(value,'$.v',1) WHERE key='library_check'")
+            s.start()
+            admin = Client(s, ADMIN["name"], ADMIN["password"])
+            admin.wait(lambda: on("chapters") == {two}, 60, what="the list after the update")
+            # taken back: looked at like any other book
+            admin.call("POST", "/api/library/settle", {"paths": [one], "undo": True})
+            self.assertEqual(on("chapters"), {one, two})
+            # said without a task open (the menu of a book): everything is fine
+            admin.call("POST", "/api/library/settle", {"paths": [one]})
+            self.assertEqual((on("chapters"), one in on("match")), ({two}, False))
+        finally:
+            s.stop()
+            s.cleanup()
+
     def test_the_check_notices_files_that_are_gone(self):
         """MP3s beside a newer M4B are found as its second copy. Moved away by something else than the button, the date
         of the book stays the same – the next check must notice all the same, also for a leftover (no audio file)."""

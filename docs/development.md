@@ -60,6 +60,8 @@ must never reach a release.
    - `contract/golden/release_names.json` holds books with the names of their releases (loaded by itself, left to a
      person, another book), `contract/golden/chapter_names.json` lists of chapter names with what they become. A name
      that was judged or cleaned wrongly goes in there first, then the rule is changed.
+   - Other results of the chapter rules need a new `VERSION` of the library check (`health.rs`), or the lists show old
+     findings until something else raises it; the test `other_chapter_rules_need_a_new_version_of_the_check` says so.
    - `e2e/sweep.spec.ts` opens every page and view (`ADMIN_PAGES`, `FAMILY_PAGES`, `SETTINGS`, `VIEWS`): console
      errors, failed requests, horizontal overflow, "undefined"/"NaN"/unfilled `{placeholders}`, German on English
      pages, duplicate ids, unnamed fields and buttons, broken pictures; every bookmark survives the sign-in; every

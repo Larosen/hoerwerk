@@ -46,6 +46,10 @@ static AND_MORE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^(?:[&+/]|und\b|and\b|bis\b|to\b|u\.)\s*\d").expect("valid regex"));
 static AUDIO_FILE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^(.*\S)\.(?:mp3|m4a|m4b|flac|ogg|opus|aac|wav|wma)$").expect("valid regex"));
+static ALL_IN_BRACKETS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\([^()]*\)$").expect("valid regex"));
+/// A name that ends in its part ("Die Teilung, Teil 1", "Der Weg (Teil 2)"): it gets no second part number.
+static ENDS_IN_PART: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\b(?:teil|part|partie|parte|deel)\s*\d{1,4}\s*\)?$").expect("valid regex"));
 /// "Teil 2" / "Part 2" and nothing else.
 static ONLY_PART: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)^\s*(teil|part)\s*0*(\d{1,4})\s*$").expect("valid regex"));
@@ -234,6 +238,30 @@ pub struct Cleaned {
     pub repetitive: bool,
     /// Per chapter, what was done to its name (codes, see `reason_text`); empty = left as it was.
     pub reasons: Vec<Vec<&'static str>>,
+}
+
+/// How many chapter names have something wrong with them: they repeat the book's title or a text every chapter has,
+/// carry a catalogue id, or are only a track number. Not how today's rules would write them – "1. Kapitel",
+/// "Kap. 6 Der Garten" or "Chapter 1" read well, the preview may offer another form, but they are no finding: else
+/// every better rule puts books on the list again that were fine.
+pub fn faults<S: AsRef<str>>(names: &[S], known: &[String], lang: &str) -> usize {
+    let cleaned = clean_titles(names, known, lang);
+    names
+        .iter()
+        .zip(cleaned.names.iter().zip(&cleaned.reasons))
+        .filter(|(old, (new, why))| {
+            let old = old.as_ref();
+            old != new.as_str()
+                && (why.iter().any(|c| matches!(*c, "book" | "shared" | "id"))
+                    || (why.iter().any(|c| matches!(*c, "numbered" | "all_numbered")) && !names_a_chapter(old)))
+        })
+        .count()
+}
+
+/// A plain chapter number, however it is written: "Kapitel 3", "3. Kapitel", "Kap. 3", "Chapter Three", "Teil 2".
+fn names_a_chapter(name: &str) -> bool {
+    let form = chapter_form(&raw(name));
+    CHAPTER_START.is_match(&form) && is_generic(&form)
 }
 
 /// The decision codes in words – for the log and the preview.
@@ -1208,8 +1236,8 @@ fn chapter_form(name: &str) -> String {
         let rest = rest_of(&OF_TOTAL.replace(after, ""));
         if rest.is_empty() || chapter_form(&rest) == head {
             head
-        } else if rest.starts_with('(') {
-            format!("{head} {rest}")
+        } else if ALL_IN_BRACKETS.is_match(&rest) {
+            format!("{head} {rest}") // "Kapitel 2 (Teil 1)" – but "Kapitel 13: (Alp)Traumjob"
         } else {
             format!("{head}: {rest}")
         }
@@ -1324,17 +1352,13 @@ fn settle(
     let number = |i: usize| if counted { nums[i].unwrap_or(0) as usize } else { i + 1 };
     let empty: Vec<bool> = names.iter().map(|x| says_nothing(x)).collect();
     let rubbish: Vec<bool> = names.iter().map(|x| junk(x)).collect();
-    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    for (name, e) in names.iter().zip(&empty) {
-        if !e {
-            *seen.entry(name.to_lowercase()).or_default() += 1;
-        }
-    }
-    let double: Vec<bool> = names
-        .iter()
-        .zip(&empty)
-        .map(|(x, e)| !e && seen.get(&x.to_lowercase()).is_some_and(|c| *c > 1))
-        .collect();
+    // the same name one after the other says nothing about the single chapter (or the chapter came in several files);
+    // far apart it is a name of its own: "7 Uhr" on two days, "Der Junge" and "Bible John" taking turns
+    let neighbours = |list: &[String], i: usize| {
+        let same = |j: usize| list.get(j).is_some_and(|x| x.to_lowercase() == list[i].to_lowercase());
+        (i > 0 && same(i - 1)) || same(i + 1)
+    };
+    let double: Vec<bool> = (0..n).map(|i| !empty[i] && neighbours(&names, i)).collect();
     let bad = (0..n).filter(|i| rubbish[*i] || double[*i]).count();
     if bad * 2 > n {
         let all = (0..n).map(|i| crate::encoder::chapter_name(number(i), lang)).collect();
@@ -1362,6 +1386,25 @@ fn settle(
             *taken.entry(name.to_lowercase()).or_default() += 1;
         }
     }
+    // names that are the same only because they were cut are told apart wherever they stand
+    let mut full: std::collections::HashMap<String, std::collections::HashSet<String>> =
+        std::collections::HashMap::new();
+    for (cut, name) in short.iter().zip(&names) {
+        full.entry(cut.to_lowercase()).or_default().insert(name.to_lowercase());
+    }
+    let cut_alike: Vec<bool> = short
+        .iter()
+        .map(|cut| cut.chars().count() > 1 && full[&cut.to_lowercase()].len() > 1)
+        .collect();
+    let numbered: Vec<bool> = (0..n)
+        .map(|i| {
+            !empty[i] && !numbers_stay && !ENDS_IN_PART.is_match(&short[i]) && (cut_alike[i] || neighbours(&short, i))
+        })
+        .collect();
+    // every run of one name counts on its own
+    let starts: Vec<bool> = (0..n)
+        .map(|i| !cut_alike[i] && (i == 0 || short[i - 1].to_lowercase() != short[i].to_lowercase()))
+        .collect();
     let mut why = vec![None; n];
     let mut ordinal: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let out = names
@@ -1387,9 +1430,12 @@ fn settle(
                     why[i] = Some("numbered");
                     crate::encoder::chapter_name(own.unwrap_or_else(|| number(i)), lang)
                 }
-            } else if !numbers_stay && taken.get(&short[i].to_lowercase()).is_some_and(|c| *c > 1) {
+            } else if numbered[i] {
                 why[i] = Some("double");
                 let k = ordinal.entry(short[i].to_lowercase()).or_default();
+                if starts[i] {
+                    *k = 0;
+                }
                 loop {
                     *k += 1;
                     let numbered = with_suffix(&short[i], &format!(" ({} {k})", part_word(lang)));
@@ -1762,7 +1808,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod rule_fixes {
+pub(crate) mod rule_fixes {
     use super::*;
     fn clean(names: &[&str], known: &[&str], lang: &str) -> Vec<String> {
         let known: Vec<String> = known.iter().map(|k| k.to_string()).collect();
@@ -2021,8 +2067,8 @@ mod rule_fixes {
         settled(&refs);
     }
 
-    #[test]
-    fn cleaning_twice_changes_nothing_whatever_the_names() {
+    /// 400 lists of names in every form that files and tags have, always the same ones, with what the book is called.
+    pub(crate) fn corpus() -> (Vec<Vec<String>>, [String; 2]) {
         let words = [
             "Der Anruf",
             "Wien, 1848",
@@ -2056,6 +2102,7 @@ mod rule_fixes {
             seed ^= seed << 17;
             (seed % n as u64) as usize
         };
+        let mut out = Vec::new();
         for _ in 0..FUZZ {
             let (count, form, mixed) = (3 + pick(12), pick(12), pick(3) == 0);
             let names: Vec<String> = (1..=count)
@@ -2077,8 +2124,19 @@ mod rule_fixes {
                     }
                 })
                 .collect();
+            out.push(names);
+        }
+        (out, known)
+    }
+
+    #[test]
+    fn cleaning_twice_changes_nothing_whatever_the_names() {
+        let (lists, known) = corpus();
+        for names in lists {
             let once = clean_titles(&names, &known, "de").names;
             assert_eq!(clean_titles(&once, &known, "de").names, once, "from {names:?}");
+            // and what came out is no finding any more
+            assert_eq!(faults(&once, &known, "de"), 0, "from {names:?}: {once:?}");
         }
     }
 

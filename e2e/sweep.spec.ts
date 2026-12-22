@@ -120,6 +120,21 @@ function inspect(page: Page): Promise<string[]> {
 /** The views inside a page (status filters): each shows other parts, so each is looked at too. */
 const VIEWS: Record<string, string> = { "/books": "#bookFilter .chip", "/requests": "#requestFilter .chip" };
 
+/** The views on show, by name ("Bibliothek 2" → "Bibliothek") – not by position: an empty one goes as soon as another
+ *  is open, and the ones after it move up. */
+async function viewsOf(page: Page, path: string): Promise<string[]> {
+  if (!VIEWS[path]) return [];
+  return (await page.locator(`${VIEWS[path]}:visible`).allTextContents()).map((s) => s.replace(/[\s\d.,]+$/, "").trim());
+}
+
+/** Opens a view; false when it is empty and no longer on show. */
+async function openView(page: Page, path: string, view: string): Promise<boolean> {
+  const at = (await viewsOf(page, path)).indexOf(view);
+  if (at < 0) return false;
+  await page.locator(`${VIEWS[path]}:visible`).nth(at).click();
+  return true;
+}
+
 async function sweep(page: Page, pages: string[], seen: { problems: string[]; quiet: () => Promise<void> }, label: string): Promise<string[]> {
   const found: string[] = [];
   const look = async (where: string): Promise<void> => {
@@ -133,11 +148,8 @@ async function sweep(page: Page, pages: string[], seen: { problems: string[]; qu
     seen.problems.length = 0;
     await page.goto(path);
     await look(path);
-    const views = VIEWS[path] ? page.locator(`${VIEWS[path]}:visible`) : null;
-    for (let i = 0; views && i < await views.count(); i++) {
-      const name = ((await views.nth(i).textContent()) || "").trim();
-      await views.nth(i).click();
-      await look(`${path} [${name}]`);
+    for (const view of await viewsOf(page, path)) {
+      if (await openView(page, path, view)) await look(`${path} [${view}]`);
     }
   }
   return found;
@@ -323,22 +335,23 @@ test("Sofort gespeicherte Schalter: schlägt das Speichern fehl, zeigen sie wied
   });
   const found: string[] = [];
   let instant = 0;
-  // a page, or one of its views (the n-th status filter)
-  const open = async (path: string, view: number): Promise<void> => {
+  // a page, or one of its views (a status filter); false when that view is empty by now
+  const open = async (path: string, view: string): Promise<boolean> => {
     await page.goto(path);
     await quiet();
-    if (view >= 0) { await page.locator(`${VIEWS[path]}:visible`).nth(view).click(); await quiet(); }
+    if (view && !(await openView(page, path, view))) return false;
+    await quiet();
+    return true;
   };
-  const places: [string, number][] = [];
+  const places: [string, string][] = [];
   for (const path of ADMIN_PAGES) {
-    places.push([path, -1]);
+    places.push([path, ""]);
     if (!VIEWS[path]) continue;
-    await open(path, -1);
-    const n = await page.locator(`${VIEWS[path]}:visible`).count();
-    for (let v = 0; v < n; v++) places.push([path, v]);
+    await open(path, "");
+    for (const view of await viewsOf(page, path)) places.push([path, view]);
   }
   for (const [path, view] of places) {
-    await open(path, view);
+    if (!(await open(path, view))) continue;
     // where each switch and choice sits, so it is found again after the page drew itself anew
     const spots = await page.evaluate(() => {
       const spot = (el: Element): string => {
@@ -355,7 +368,7 @@ test("Sofort gespeicherte Schalter: schlägt das Speichern fehl, zeigen sie wied
         .slice(0, 40).map(spot);
     });
     for (const spot of spots) {
-      await open(path, view);
+      if (!(await open(path, view))) break;
       const ctl = page.locator(spot).first();
       if (!(await ctl.isVisible().catch(() => false)) || !(await ctl.isEnabled())) continue;
       const isBox = (await ctl.getAttribute("type")) === "checkbox";
@@ -373,7 +386,7 @@ test("Sofort gespeicherte Schalter: schlägt das Speichern fehl, zeigen sie wied
       await quiet();
       if (sent === before) continue;            // a part of a form, a filter, a view: saved later or not at all
       instant++;
-      const where = `${path}${view >= 0 ? ` [view ${view + 1}]` : ""} ${spot}`;
+      const where = `${path}${view ? ` [${view}]` : ""} ${spot}`;
       const now = page.locator(spot).first();
       const shows = !(await now.count()) ? "(gone)" : isBox ? String(await now.isChecked()) : await now.inputValue();
       if (shows !== was) found.push(`${where}: shows "${shows}" although saving failed (stored: "${was}")`);
@@ -426,26 +439,25 @@ test("Server scheitert beim Laden: keine Seite lädt ewig, behauptet Falsches od
   });
   const found: string[] = [];
   // each page as it opens, and each of its views as it is switched to
-  const places: [string, number][] = [];
+  const places: [string, string][] = [];
   for (const path of ADMIN_PAGES) {
-    places.push([path, -1]);
+    places.push([path, ""]);
     if (!VIEWS[path]) continue;
     await page.goto(path);
     await quiet();
-    const n = await page.locator(`${VIEWS[path]}:visible`).count();
-    for (let v = 0; v < n; v++) places.push([path, v]);
+    for (const view of await viewsOf(page, path)) places.push([path, view]);
   }
   for (const [path, view] of places) {
     failing = false;
-    await page.goto(view >= 0 ? path : "/discover");
+    await page.goto(view ? path : "/discover");
     await quiet();
     failing = true;
     const before = failed;
-    if (view >= 0) await page.locator(`${VIEWS[path]}:visible`).nth(view).click();
-    else await page.goto(path);
+    if (!view) await page.goto(path);
+    else if (!(await openView(page, path, view))) continue;
     await quiet();
     await page.waitForTimeout(1500);               // what shows "loading" has had its chance to end
-    const where = view >= 0 ? `${path} [view ${view + 1}]` : path;
+    const where = view ? `${path} [${view}]` : path;
     const shown = await page.evaluate(() => {
       const visible = (el: Element): boolean => el.getClientRects().length > 0 && !el.closest("[hidden], dialog:not([open])");
       return {
