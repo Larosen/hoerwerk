@@ -233,6 +233,9 @@ function volumeLabel(b: Book): string {
   return b.series_position ? t("Band {n}", { n: b.series_position }) : "";
 }
 
+/** The series asked for last: the answer for one opened before must not fill the window when it arrives later. */
+let seriesRun = 0;
+
 /** The volumes of a series to tick: what is in the library or asked for already can't be ticked. */
 async function openSeries(b: Book): Promise<void> {
   const d = $<HTMLDialogElement>("#seriesDialog");
@@ -244,10 +247,12 @@ async function openSeries(b: Book): Promise<void> {
   ok.textContent = t("Anfragen|Verb");
   d.returnValue = "";
   if (!d.open) d.showModal();
+  const mine = ++seriesRun;
   let res: SeriesAnswer;
   try {
     res = await api<SeriesAnswer>("POST", "/api/search/series", { asin: b.series_asin, region: b.region || "", language: bookLangCode(b) });
-  } catch (e) { $("#seriesInfo").textContent = errMsg(e); return; }
+  } catch (e) { if (mine === seriesRun) $("#seriesInfo").textContent = errMsg(e); return; }
+  if (mine !== seriesRun) return;
   $("#seriesTitle").replaceChildren(el("span", {}, t("Reihe „{series}“", { series: res.series.title || b.series || "" })), " ", langTag(b) || "");
   const rows = res.books.map((v) => {
     const state = (v.requested || requests.keys[requestKey(v)]) as RequestStatus | undefined;

@@ -31,6 +31,9 @@ function personLinks(names: string[] | undefined, kind: PersonKind, b?: Book, ma
   return out;
 }
 
+/** Which person was opened (or language asked for) last: an earlier answer that arrives later is dropped. */
+let personRun = 0;
+
 /** The person window: follow (or not), and tick books to request. */
 async function openPerson(kind: PersonKind, name: string, language: string): Promise<void> {
   const d = $<HTMLDialogElement>("#personDialog");
@@ -63,8 +66,12 @@ async function openPerson(kind: PersonKind, name: string, language: string): Pro
     $("#personInfo").textContent = t("Lade die Hörbücher …");
     $("#personBooks").replaceChildren();
     ok.disabled = true;
-    try { res = await api<WorksAnswer>("POST", "/api/follows/works", { kind, name, language: lang }); }
-    catch (e) { $("#personInfo").textContent = errMsg(e); return; }
+    const mine = ++personRun;
+    let answer: WorksAnswer;
+    try { answer = await api<WorksAnswer>("POST", "/api/follows/works", { kind, name, language: lang }); }
+    catch (e) { if (mine === personRun) $("#personInfo").textContent = errMsg(e); return; }
+    if (mine !== personRun) return;
+    res = answer;
     showFollow();
     if (res.follow?.fresh.length) void api("PUT", `/api/follows/${res.follow.id}`, {}).catch(() => undefined);
     rows = res.books.map((v) => {

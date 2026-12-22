@@ -330,3 +330,51 @@ test("Entdecken: eine späte Antwort ersetzt nicht die Liste eines anderen Reite
   await expect(page.locator(".follow-add")).toHaveCount(0);
   expect(errors).toEqual([]);
 });
+
+test("Reihe und Person: eine späte Antwort ersetzt nicht das, was inzwischen geöffnet wurde", async ({ page }) => {
+  await discoverMocks(page);
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((r) => { release = r; });
+  await page.route("**/api/follows/works", async (r) => {
+    const language = (r.request().postDataJSON() as { language: string }).language;
+    if (language === "de") await gate;                               // the German list takes long
+    await r.fulfill({ json: { books: [{ ...book(1), title: language === "de" ? "Deutsches Buch" : "English Book" }], follow: null, language } });
+  });
+  await page.route("**/api/search/series", async (r) => {
+    const asin = (r.request().postDataJSON() as { asin: string }).asin;
+    if (asin === "SLOW") await gate;
+    await r.fulfill({ json: { series: { asin, title: `Reihe ${asin}`, region: "de" }, books: [{ ...book(1), title: `Band aus ${asin}` }] } });
+  });
+  const errors = await open(page, "/discover");
+  await page.locator("#discoverList .suggestion").first().getByRole("button", { name: "Fia Fix" }).click();
+  await page.locator("#personDialog").getByText("Englisch").click();
+  await expect(page.locator("#personBooks b")).toHaveText("English Book");
+  const late = page.waitForResponse((r) => r.url().includes("/api/follows/works"));
+  release();
+  await late;
+  await page.waitForTimeout(300);
+  await expect(page.locator("#personBooks b")).toHaveText("English Book");
+
+  // a series: opened, closed again, another one opened – the first answers only now
+  await page.locator("#personDialog").getByRole("button", { name: "Schließen" }).first().click();
+  let releaseSeries: () => void = () => undefined;
+  const slow = new Promise<void>((r) => { releaseSeries = r; });
+  await page.route("**/api/search/series", async (r) => {
+    const asin = (r.request().postDataJSON() as { asin: string }).asin;
+    if (asin === "SLOW") await slow;
+    await r.fulfill({ json: { series: { asin, title: `Reihe ${asin}`, region: "de" }, books: [{ ...book(1), title: `Band aus ${asin}` }] } });
+  });
+  const openOne = (asin: string) => page.evaluate((a) => { void (window as unknown as { openSeries: (b: unknown) => Promise<void> })
+    .openSeries({ series_asin: a, series: a, title: a, authors: [] }); }, asin);
+  await openOne("SLOW");
+  await page.locator("#seriesDialog").getByRole("button", { name: "Abbrechen" }).click();
+  await openOne("FAST");
+  await expect(page.locator("#seriesVolumes b")).toContainText("Band aus FAST");
+  const lateSeries = page.waitForResponse((r) => r.url().includes("/api/search/series"));
+  releaseSeries();
+  await lateSeries;
+  await page.waitForTimeout(300);
+  await expect(page.locator("#seriesVolumes b")).toContainText("Band aus FAST");
+  await expect(page.locator("#seriesTitle")).toContainText("Reihe FAST");
+  expect(errors).toEqual([]);
+});
