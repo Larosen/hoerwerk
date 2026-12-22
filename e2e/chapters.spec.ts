@@ -56,8 +56,13 @@ test("Kapitel neu benennen: lange gleiche Namen und ein Buch im Ordner eines and
     await expect.poll(() => page.evaluate(() => live.ok), { message: "Live-Verbindung" }).toBe(true);
     await page.locator("#bookFilter").getByRole("button", { name: /Bibliothek/ }).click();
     await page.locator("#libTiles").getByRole("button", { name: /Kapitel/ }).click();
-    await expect(page.locator(".lib-row")).toHaveCount(2);
-    for (const box of await page.locator(".lib-row input[type=checkbox]").all()) await box.check();
+    // the task lists what is wrong (the title repeated), not a name that would only be written differently
+    await expect(page.locator(".lib-row")).toHaveCount(1);
+    await expect(page.locator(".lib-row")).toContainText("Band Eins");
+    // out of the task any book can be picked: the preview offers the tidier form for the long names as well
+    await page.goto("/books");
+    await page.locator("#bookFilter").getByRole("button", { name: /Bibliothek/ }).click();
+    for (const name of ["Lange Namen", "Band Eins"]) await page.getByRole("checkbox", { name: `Auswählen: ${name}`, exact: true }).check();
     await page.locator("#libBar").getByRole("button", { name: "Kapitel", exact: true }).click();
     const dialog = page.locator("#chaptersDialog");
     await expect(dialog).toContainText("2 Hörbücher geprüft.");

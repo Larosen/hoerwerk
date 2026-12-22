@@ -123,6 +123,7 @@ struct Key {
     asin: String,
     names: BTreeSet<String>,
     words: Vec<String>,
+    letter: String,
     series: String,
     pos: String,
 }
@@ -821,6 +822,9 @@ impl LibraryIndex {
                     {
                         continue;
                     }
+                    if why == "title" && ka.letter != kb.letter {
+                        continue; // "Vitamin C" and "Vitamin D"
+                    }
                     // the same ASIN is the same book; otherwise another reading is another edition, not a copy
                     // (asked both ways: only the entry side looks at the folder name, "… – Das Hörspiel")
                     if why != "asin" && (other_edition(ea, eb) || other_edition(eb, ea)) {
@@ -856,6 +860,7 @@ impl LibraryIndex {
             asin: s(e, "asin").to_uppercase(),
             names: Self::names(e),
             words: title_words(s(e, "title")),
+            letter: crate::words::last_letter(s(e, "title")),
             series: s(e, "series").trim().to_lowercase(),
             pos: py_str(&e["series_position"]),
         });
@@ -871,6 +876,7 @@ impl LibraryIndex {
         let authors = strs(&book["authors"]);
         let want = surnames(&names_of(&authors.iter().map(String::as_str).collect::<Vec<_>>()));
         let words = title_words(s(book, "title"));
+        let letter = crate::words::last_letter(s(book, "title"));
         let series = s(book, "series").trim().to_lowercase();
         let pos = py_str(&book["series_position"]);
         let st = self.lock();
@@ -883,7 +889,7 @@ impl LibraryIndex {
                 continue;
             }
             let shared = !want.is_disjoint(&k.names);
-            let why = if !words.is_empty() && shared && k.words == words {
+            let why = if !words.is_empty() && shared && k.words == words && k.letter == letter {
                 "title"
             } else if !series.is_empty() && !pos.is_empty() && shared && k.series == series && k.pos == pos {
                 "series"
@@ -1647,6 +1653,46 @@ mod tests {
         assert!(!d.contains_key("Fitzek/Der Heimweg"));
         assert!(!d.contains_key("Fitzek/Das Kind"));
         assert_eq!(d.len(), 4);
+    }
+
+    /// "Vitamin C" and "Vitamin D" are two books: the single letter at the end is all that tells them apart.
+    #[test]
+    fn a_single_letter_at_the_end_is_another_title() {
+        let idx = LibraryIndex::new(Path::new(""), Db::memory());
+        let book = |path: &str, title: &str| {
+            (
+                path.to_string(),
+                json!({"path": path, "title": title, "authors": ["Ada Autor"], "names": ["autor"]}),
+            )
+        };
+        idx.lock().entries = [
+            book("A/C", "Vitamin C"),
+            book("A/D", "Vitamin D (Ungekürzt)"),
+            book("A/D2", "Vitamin D"),
+            book("A/0", "Vitamin"),
+            book("A/K1", "Kain's Kind"),
+            book("A/K2", "Kains Kind"),
+        ]
+        .into_iter()
+        .collect();
+        let copies = idx.duplicates();
+        let of = |p: &str| {
+            copies
+                .get(p)
+                .map_or(Vec::new(), |v| v.iter().map(|(p, _)| p.clone()).collect::<Vec<_>>())
+        };
+        assert_eq!(of("A/D"), ["A/D2"]);
+        assert!(of("A/C").is_empty() && of("A/0").is_empty(), "{copies:?}");
+        // nor is a new one "already in the library"
+        let have = |title: &str| {
+            idx.matches(&json!({"title": title, "authors": ["Ada Autor"]}))
+                .iter()
+                .map(|e| e["path"].as_str().unwrap().to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(have("Vitamin C"), ["A/C"]);
+        assert!(have("Vitamin E").is_empty());
+        assert_eq!(have("Vitamin"), ["A/0"]);
     }
 
     #[test]

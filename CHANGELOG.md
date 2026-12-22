@@ -11,6 +11,7 @@ What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`)
 - **Equal chapter names are only numbered when they follow each other:** "7 Uhr" on two days, "Der Junge" and "Bible John" taking turns or the same name for the first and the last chapter are names of their own and stay. When more than half of a book's names came up more than once, all of them were even replaced by "Kapitel 1, 2, 3 …". A name that ends in "Teil 1" gets no second part number.
 - "Kapitel 13: (Alp)Traumjob" keeps its colon.
 - The language for "Kapitel"/"Chapter" is no longer read from the words of a book's own title ("The German Wife").
+- **"Vitamin C" and "Vitamin D" are two books:** titles by the same author that differ only in a single letter at the end were shown as *Duplicates* (with the suggestion to delete one), and a new one was taken for "already in the library".
 
 ## 1.4.0 – 2026-12-21
 

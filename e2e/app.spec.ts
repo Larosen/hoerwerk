@@ -364,7 +364,7 @@ test("Zuordnung: die Liste sagt, warum ein Buch drinsteht, und „So belassen“
   await expect(dialog.locator(".enrich-why")).toContainText("In der Liste, weil:");
   await dialog.getByRole("button", { name: "So belassen (1)" }).click();
   await expect.poll(() => settled.length).toBe(1);
-  expect(settled[0]).toEqual({ paths: ["Orwell/1984"], undo: false });
+  expect(settled[0]).toEqual({ paths: ["Orwell/1984"], undo: false, task: "details" });
   expect(errors).toEqual([]);
 });
 
@@ -465,7 +465,7 @@ test("Bibliothek: „Passt so“ unter „Kapitel“ gilt nur für die Kapitel, 
   const errors = await open(page);
   const book = { path: "A/Klasse", title: "Klasse", authors: ["A"], series: null, series_position: null, asin: null, format: "m4b", files: 1, findings: ["chapters"], settled: "chapters" };
   await page.route("**/api/library/check", (r) => r.fulfill({ json: { running: false, done: 1, total: 1, checked: 1, books: 1,
-    tiles: [{ key: "chapters", count: 1 }, { key: "details", count: 0 }, { key: "match", count: 0 }, { key: "lowrated", count: 0 }], chapters: null, enrich: null } }));
+    tiles: [{ key: "chapters", count: 1 }, { key: "details", count: 0 }, { key: "match", count: 0 }, { key: "lowrated", count: 0 }], autofix: { running: false, done: 0, total: 0, settled: 0 } } }));
   await page.route("**/api/library/books?*", (r) => r.fulfill({ json: { total: 1, books: [book] } }));
   const posted: unknown[] = [];
   await page.route("**/api/library/settle", async (r) => { posted.push(r.request().postDataJSON()); await r.fulfill({ json: { ok: true, changed: 1 } }); });

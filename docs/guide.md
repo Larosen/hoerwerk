@@ -79,7 +79,10 @@ below 3.4 with at least 20 votes) and *Duplicates* (books that are in the librar
 and title, or same series and volume – another reading, such as a radio play next to the reading, does not count; each
 copy names the folders of the others and can be ticked and deleted, M4B or not). A tap shows only those books, a second tap all again. Every book in a tile says why it is there (for *Match* e.g. both lengths when the file is much
 shorter or longer than the linked Audible edition). What *Match all …* or *Complete all …* cannot settle stays until it is left as it is
-(*Leave as it is (N)* in that dialog, or *Fine as it is* in the book's "⋯" menu) or matched again. What Hörwerk can settle by itself it settles first: books without an Audible link are looked up in the background, and where
+(*Leave as it is (N)* in that dialog, or *Fine as it is* in the book's "⋯" menu) or matched again.
+Under *Chapters* only names with something wrong are listed (the title repeated, a bare track number, a catalogue id, no
+name); other spellings such as "1. Kapitel" are not, though the preview offers the tidier form for any book you tick.
+*Fine as it is* there is about the chapters only, and an own cover does not settle them. What Hörwerk can settle by itself it settles first: books without an Audible link are looked up in the background, and where
 the edition is sure (runtime within about 4 % and a fitting title) the ASIN and the missing details including the cover
 are written into the M4B. From a match rate set in the settings (*Take over uncertain suggestions by itself from … %*, `LIBRARY_AUTOFIX_MIN`, `0` = never) it also
 takes over a suggestion whose length fits. The tiles show only what stayed open. Switch off with `LIBRARY_AUTOFIX=false`. The check and

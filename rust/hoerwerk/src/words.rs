@@ -99,8 +99,8 @@ pub fn match_words(text: &str) -> Vec<String> {
     out
 }
 
-/// Significant words of a title (no articles, no "Band"/"Teil", no series cruft in brackets).
-pub fn title_words(title: &str) -> Vec<String> {
+/// A title without what stands in brackets.
+fn without_brackets(title: &str) -> String {
     // re.sub(r"\([^)]*\)|\[[^\]]*\]", " ", title): a bracket up to the next closing one goes
     let c: Vec<char> = title.chars().collect();
     let mut cleaned = String::new();
@@ -119,7 +119,21 @@ pub fn title_words(title: &str) -> Vec<String> {
         cleaned.push(c[i]);
         i += 1;
     }
-    let words = match_words(&cleaned);
+    cleaned
+}
+
+/// The single letter a title ends with ("Vitamin C", "Plan B", "Teil V"), else "": no significant word, but two titles
+/// that differ in it are two books.
+pub fn last_letter(title: &str) -> String {
+    match_words(&without_brackets(title))
+        .pop()
+        .filter(|w| w.chars().count() == 1 && w.chars().all(char::is_alphabetic))
+        .unwrap_or_default()
+}
+
+/// Significant words of a title (no articles, no "Band"/"Teil", no series cruft in brackets).
+pub fn title_words(title: &str) -> Vec<String> {
+    let words = match_words(&without_brackets(title));
     let significant: Vec<String> = words
         .iter()
         .filter(|w| !is_stop(w) && (w.chars().count() > 1 || w.chars().all(|c| c.is_ascii_digit())))
