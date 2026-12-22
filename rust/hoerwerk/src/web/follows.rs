@@ -88,6 +88,7 @@ pub async fn works(app: Arc<App>, req: Req, _: Params) -> Reply {
     let (a, k, n, l) = (app.clone(), kind.clone(), name.clone(), language.clone());
     match blocking(move || follows::works(&a, &k, &n, &l, &region)).await {
         Ok(books) => {
+            let name = follows::shop_spelling(&books, &kind, &name).unwrap_or(name);
             let follow = follows::find(&app, uid(&req), &kind, &name).map(|f| follows::public(&f));
             json_reply(
                 json!({"kind": kind, "name": name, "language": language, "follow": follow,

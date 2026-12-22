@@ -159,7 +159,7 @@ function liveInfo(r: BookRequest, prefix = ""): HTMLElement | null {
 const REQ_FILTERS: Record<string, [() => string, RequestStatus[]]> = {
   open: [() => t("Offen"), ["pending", "searching", "downloading", "processing"]],
   available: [() => t("Verfügbar"), ["available"]],
-  problems: [() => t("Abgelehnt / Fehlgeschlagen"), ["declined", "failed"]],
+  problems: [() => t("Probleme"), ["declined", "failed"]],       // declined or failed – short enough for the phone
   all: [() => t("Alle"), []],
 };
 

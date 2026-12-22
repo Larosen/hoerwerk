@@ -478,7 +478,7 @@ function libraryRow(b: LibraryBook): HTMLLIElement {
         b.series ? el("span", { class: "muted" }, ` · ${b.series}${b.series_position ? " " + b.series_position : ""}`) : null),
       el("div", { class: "book-sub" }, author || t("Autor unbekannt"),
  b.rating ? el("span", { class: "rating", title: t("Bewertung bei Audible: {n} Stimmen", { n: b.ratings || 0 }) },
-          `★ ${b.rating.toFixed(1).replace(".", ",")} (${b.ratings})`) : null,
+          `★ ${fmtNum(b.rating, 1)} (${fmtCount(b.ratings || 0)})`) : null,
         other.length ? el("span", { class: "faint", title: t("Weitere Namen aus Tags und Ordnern – zählen beim Abgleich mit") },
           " · " + other.slice(0, 4).join(" / ")) : null),
       el("code", { class: "lib-path" }, b.path),
@@ -748,8 +748,8 @@ function isTrouble(j: AudiobookJob): boolean {
 function renderFilter(jobs: AudiobookJob[]): void {
   // null = not loaded yet: no number (a "0" would claim an empty library)
   const counts: Record<BookFilter, number | null> = {
-    // what the list shows: with the finished ones hidden, they do not count here ("Fertig" holds them)
-    all: books.hideDone ? jobs.filter((j) => j.status !== "done").length : jobs.length,
+    // what is still open: finished and discarded ones are on the list, but they are nothing to count
+    all: jobs.filter((j) => isActive(j.status) || j.status === "review" || j.status === "failed").length,
     review: jobs.filter((j) => j.status === "review").length,
     active: jobs.filter((j) => isActive(j.status)).length,
     done: jobs.filter((j) => j.status === "done").length,
@@ -759,8 +759,11 @@ function renderFilter(jobs: AudiobookJob[]): void {
   };
   // these only show while there is something in them (the one that is open stays, so the view keeps its chip)
   // "Fertig" says nothing new while every job is done – then "Aufträge" shows the same list
+  const listed = books.hideDone ? jobs.filter((j) => j.status !== "done").length : jobs.length;     // on "Aufträge"
   const shown = BOOK_FILTERS.filter(([k]) => books.filter === k
-    || (!HIDE_WHEN_EMPTY.includes(k) || !!counts[k]) && !(k === "done" && !books.hideDone && counts.done === counts.all));
+    || (!HIDE_WHEN_EMPTY.includes(k) || !!(k === "all" ? listed : counts[k])) && !(k === "done" && !books.hideDone && counts.done === listed));
+  // what waits for a decision stands first – on the phone it would be cut off at the edge
+  if (counts.review) shown.sort(([a], [b]) => Number(b === "review") - Number(a === "review"));
   $("#bookFilter").replaceChildren(...shown.map(([k, label]) => el("button", {
     type: "button", class: "chip" + (books.filter === k ? " on" : "") + (k === "review" && counts.review ? " attention" : ""),
     "aria-pressed": String(books.filter === k),
@@ -1056,10 +1059,10 @@ function candidate(j: AudiobookJob, c: Book, best = false): HTMLLIElement {
         c.request_id ? el("span", { class: "rtag req-pending", title: t("Dieses Hörbuch wurde angefragt – Übernehmen erfüllt die Anfrage") }, t("Anfrage von {name}", { name: c.request_user || "–" })) : null,
         c.series ? el("span", { class: "tag" }, `${c.series}${c.series_position ? " #" + c.series_position : ""}`) : null,
         c.format_type && c.format_type !== "unabridged" ? el("span", { class: "tag soft" }, c.format_type === "abridged" ? t("Gekürzt") : c.format_type) : null,
-        el("span", { class: diff === null ? "" : diff <= 0.03 ? "ok" : diff > 0.15 ? "err" : "" },
-          `${fmtDuration(runtime)}${diff === null ? "" : diff <= 0.03 ? " ✓" : " " + t("(Dateien: {duration})", { duration: fmtDuration(j.duration) })}`),
+        runtime ? el("span", { class: diff === null ? "" : diff <= 0.03 ? "ok" : diff > 0.15 ? "err" : "" },
+          `${fmtDuration(runtime)}${diff === null ? "" : diff <= 0.03 ? " ✓" : " " + t("(Dateien: {duration})", { duration: fmtDuration(j.duration) })}`) : null,
         c.release_date ? el("span", {}, c.release_date.slice(0, 4)) : null,
-        c.publisher ? el("span", { class: "muted" }, c.publisher) : null,
+        c.publisher && c.publisher !== SOURCE_NAMES[c.source || "audible"] ? el("span", { class: "muted" }, c.publisher) : null,
         el("span", { class: "tag soft" }, SOURCE_NAMES[c.source || "audible"] || "Audible"),
         c.url ? el("a", { href: c.url, target: "_blank", rel: "noopener" }, c.asin || t("Seite")) : null,
       ),

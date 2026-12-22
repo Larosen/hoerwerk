@@ -1232,6 +1232,7 @@ a.person-card:hover { border-color: var(--accent); background: var(--panel-2); }
 .lib-rows.regal .lib-title .muted { display: none; }
 .lib-rows.regal .lib-path, .lib-rows.regal .lib-side, .lib-rows.regal .book-sub .faint { display: none; }
 .lib-rows.regal .book-sub { font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.lib-rows.regal .book-sub .rating { display: block; margin-left: 0; }      /* its own line: a long name must not cut it off */
 /* the "⋯" sits on the cover's corner: shown on pointing or focus (always on touch screens), so under the cover there is
    only title and author */
 .lib-rows.regal .lib-row > .lib-actions { grid-row: 1; grid-column: 1; align-self: start; justify-self: end; margin: 6px 6px 0 0; z-index: 2;
@@ -1655,3 +1656,5 @@ input[aria-invalid="true"]:focus, textarea[aria-invalid="true"]:focus { box-shad
 .sso-check { display: flex; align-items: center; gap: 6px; margin-top: -4px; color: var(--muted); }
 .sso-check.ok { color: var(--ok); }
 .sso-check .ico { width: 15px; height: 15px; flex: none; }
+/* phone: the four tabs of the requests (and most of the others) side by side without cutting the last one */
+@media (max-width: 440px) { .filter-tabs { gap: 14px; } }

@@ -48,7 +48,9 @@ function renderDownloads(): void {
   const hide = $<HTMLInputElement>("#dlHideDone").checked;
   const list = $("#dlList");
   list.replaceChildren();
-  $("#dlSpeed").textContent = data.speed && data.speed !== "0 " ? `${data.speed}B/s${data.paused ? " · " + t("Pausiert") : ""}` : data.paused ? t("Pausiert") : "";
+  // SABnzbd says "0 " (or "0.0 K") while nothing loads – no speed to show then
+  $("#dlSpeed").textContent = [parseFloat(data.speed || "") > 0 ? `${localNum(data.speed!.trim())}${/[KMGT]$/.test(data.speed!.trim()) ? "" : " "}B/s` : "",
+    data.paused ? t("Pausiert") : ""].filter(Boolean).join(" · ");
   const items = (data.items || []).filter((d) => !(hide && d.done));
   const finished = (data.items || []).filter((d) => d.done).length;
   $<HTMLButtonElement>("#dlClear").disabled = !data.configured || !finished;
@@ -76,7 +78,7 @@ function renderDownloads(): void {
             d.done ? (failed ? t("Fehlgeschlagen") : t("Fertig → Eingang")) : `${sabStatus(d.status)} ${pct}%`),
           remove)),
       d.error ? el("div", { class: "job-msg" }, d.error)
-        : el("div", { class: "job-msg" }, [d.size, d.left && !d.done && !/^[0:\s]*$/.test(d.left) ? t("Noch {time}", { time: fmtLeft(d.left) }) : "", d.finished ? fmtAgo(d.finished) : ""].filter(Boolean).join(" · ")),
+        : el("div", { class: "job-msg" }, [localNum(d.size || ""), d.left && !d.done && !/^[0:\s]*$/.test(d.left) ? t("Noch {time}", { time: fmtLeft(d.left) }) : "", d.finished ? fmtAgo(d.finished) : ""].filter(Boolean).join(" · ")),
       !d.done ? el("div", { class: "bar" }, el("i", { style: `width:${pct}%` })) : null));
   }
 }
