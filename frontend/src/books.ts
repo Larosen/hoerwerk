@@ -52,6 +52,7 @@ const books = {
   queries: {} as Record<string, string>,     // search box contents per job (survive re-renders)
   timer: undefined as number | undefined,
   lastJson: "",
+  held: false,                               // a redraw waits for an open card menu to close
   unconverted: null as UnconvertedBook[] | null,   // library books that are not one M4B yet
   unconvertedError: "",                             // why that list could not be loaded (shown in its place)
   picked: new Set<string>(),                  // selected paths in that list
@@ -162,6 +163,13 @@ function renderBooks(): void {
     books.lastJson = "";   // render on the next update instead
     return;
   }
+  // nor while a card's menu is open: it would vanish under the pointer
+  if (document.querySelector("#bookList .book .row-menu:not([hidden])")) {
+    books.lastJson = "";
+    books.held = true;     // drawn when the menu closes
+    return;
+  }
+  books.held = false;
   const wanted = books.focus ? d.jobs.find((j) => j.id === books.focus) : undefined;
   if (wanted) books.focus = "";                   // not there yet (the list is older than the job): the next draw
   if (wanted?.status === "review") books.filter = "review";         // a check belongs to "Zu prüfen", not among 200 finished
@@ -408,6 +416,11 @@ function rowMenu(b: LibraryBook): HTMLElement {
     ...(b.settled ? [[t("Wieder prüfen lassen"), "refresh", () => { void settleBooks([b.path], true); }] as [string, string, () => void]] : []),
     ...(b.settled !== true ? [[t("Passt so – nichts vorschlagen"), "check", () => { void settleBooks([b.path], false); }] as [string, string, () => void]] : []),
   ];
+  return actionMenu(items);
+}
+
+/** A "⋯" button with a menu of actions in words. */
+function actionMenu(items: [string, string, () => void][]): HTMLElement {
   const menu = el("div", { class: "row-menu", role: "menu", hidden: true }, items.map(([label, ico, run]) =>
     el("button", { type: "button", role: "menuitem", class: "row-menu-item", onclick: () => { closeRowMenus(); run(); } }, icon(ico), label)));
   const btn = el("button", { type: "button", class: "btn small ghost more", "aria-haspopup": "menu", "aria-expanded": "false",
@@ -780,6 +793,12 @@ function otherTitle(a: string, b: string): boolean {
   return wa.length > 0 && wb.length > 0 && !wa.some((w) => wb.includes(w));
 }
 
+/** A match that fits on paper but not quite: the reason stands on the card, nothing is suggested. */
+function inDoubt(j: AudiobookJob): boolean { return j.status === "review" && !!j.hints?.doubt; }
+
+/** The runtime of a hit is off by more than this share of its own: not the one to suggest (releases.rs RUNTIME_DOUBT). */
+const RUNTIME_DOUBT = 0.08;
+
 function bookCard(j: AudiobookJob): HTMLLIElement {
   const pct = Math.round((j.progress || 0) * 100);
   const isOpen = books.open.has(j.id) || j.status === "review";
@@ -797,7 +816,8 @@ function bookCard(j: AudiobookJob): HTMLLIElement {
         m.series ? `${m.series}${m.series_position ? " " + m.series_position : ""}` : "",
         m.narrators?.length ? t("gelesen von {names}", { names: m.narrators.join(", ") }) : "",
       ].filter(Boolean).join(" · ")) : null,
-      el("div", { class: "book-msg" }, recorded(j.status === "failed" ? j.error || j.message : j.message)),
+      el("div", { class: "book-msg" + (inDoubt(j) ? " doubt" : "") }, inDoubt(j) ? icon("alert") : null,
+        recorded(j.status === "failed" ? j.error || j.message : j.message)),
       isActive(j.status) ? el("div", { class: "bar" }, el("i", { style: `width:${pct}%` })) : null,
       // where it went – unless the message says so already ("Abgelegt: Autor/Titel/Titel.m4b")
       j.status === "done" && j.dest && !(j.message || "").includes(j.dest.split("/").pop() || j.dest)
@@ -808,7 +828,10 @@ function bookCard(j: AudiobookJob): HTMLLIElement {
   li.append(head);
 
   const tools = el("div", { class: "book-tools" });
-  if (isActive(j.status) || j.status === "review") {
+  // a download for a request: cancelling it would block the release and search on without saying so –
+  // "Falsches Release" says it, and it is the only thing offered up front
+  const forRequest = !!j.hints?.request_id && j.origin === "inbox" && j.status !== "done";
+  if ((isActive(j.status) || j.status === "review") && !forRequest) {
     tools.append(el("button", { class: "btn small ghost", onclick: () => bookAction(j, "cancel") }, t("Abbrechen")));
   }
   if (isTrouble(j)) {
@@ -851,7 +874,10 @@ function bookCard(j: AudiobookJob): HTMLLIElement {
     }, t("Falsche Fassung")));
   }
   if (!isActive(j.status)) {
-    if (j.origin === "inbox" && j.status !== "done") {
+    if (forRequest && j.status === "review") {
+      tools.append(actionMenu([[t("Aus Eingang löschen"), "x", () => { void deleteFromInbox(j); }],
+        [t("Ignorieren"), "inbox", () => { void ignoreInInbox(j); }]]));
+    } else if (j.origin === "inbox" && j.status !== "done") {
       // still in the inbox: really delete it – or leave it there and never pick it up again
       tools.append(el("button", { class: "btn small ghost danger", onclick: () => deleteFromInbox(j) }, t("Aus Eingang löschen")),
         el("button", { class: "btn small ghost", onclick: () => ignoreInInbox(j) }, t("Ignorieren")));
@@ -1014,6 +1040,8 @@ function candidate(j: AudiobookJob, c: Book, best = false): HTMLLIElement {
   const diff = runtime && j.duration ? Math.abs(j.duration - runtime) / runtime : null;
   const score = Math.round((c.match?.score || 0) * 100);
   const narrators = c.narrators || [];
+  // the main button only where nothing speaks against this hit
+  const suggested = best && !c.mismatch && !inDoubt(j) && !j.hints?.request_conflict && (diff === null || diff <= RUNTIME_DOUBT);
   return el("li", { class: "cand" },
     coverFor(c.cover_url, c.title, (c.authors || [])[0]),
     el("div", { class: "cand-main" },
@@ -1040,7 +1068,7 @@ function candidate(j: AudiobookJob, c: Book, best = false): HTMLLIElement {
       el("span", { class: "score " + (score >= 80 ? "hi" : score >= 60 ? "mid" : "lo"), style: `--p:${score}%`, title: t("Übereinstimmung mit den Dateien") }, score + " %"),
       el("div", { class: "row gap" },
         el("button", { class: "btn small ghost", title: t("Angaben vor dem Übernehmen ändern"), onclick: () => manualBook(j, c) }, t("Bearbeiten …")),
-        el("button", { class: best && !c.mismatch ? "btn small primary" : "btn small accent", onclick: () => chooseBook(j, c) }, t("Übernehmen")))));
+        el("button", { class: suggested ? "btn small primary" : "btn small accent", onclick: () => chooseBook(j, c) }, t("Übernehmen")))));
 }
 
 async function decideConflict(j: AudiobookJob, what: "wrong-release" | "keep"): Promise<void> {
@@ -1742,7 +1770,7 @@ async function removeBook(j: AudiobookJob): Promise<void> {
 
 /** Delete the download itself (folder and files) from the inbox – it can't come back. */
 async function deleteFromInbox(j: AudiobookJob): Promise<void> {
-  if (!(await confirmBox(t("„{name}“ endgültig aus dem Eingang löschen? Die Dateien sind danach weg.", { name: j.name }), t("Löschen")))) return;
+  if (!(await confirmBox(t("„{name}“ endgültig aus dem Eingang löschen? Die Dateien sind danach weg.", { name: j.name }) + requestFollows(j), t("Löschen")))) return;
   try {
     await api("POST", `/api/audiobooks/${j.id}/delete-source`);
     books.open.delete(j.id);
@@ -1751,8 +1779,14 @@ async function deleteFromInbox(j: AudiobookJob): Promise<void> {
   } catch (e) { toast(errMsg(e), true); }
 }
 
+/** What throwing a download for a request out of the inbox does beyond the inbox. */
+function requestFollows(j: AudiobookJob): string {
+  return j.status === "review" && j.hints?.request_id ? " " + t("Die Anfrage dazu sperrt dieses Release und sucht weiter.") : "";
+}
+
 /** Leave the download in the inbox, but Hörwerk won't pick it up again. */
 async function ignoreInInbox(j: AudiobookJob): Promise<void> {
+  if (requestFollows(j) && !(await confirmBox(t("„{name}“ im Eingang liegen lassen und nicht mehr beachten?", { name: j.name }) + requestFollows(j), t("Ignorieren")))) return;
   try {
     await api("POST", `/api/audiobooks/${j.id}/ignore`);
     books.open.delete(j.id);
@@ -1820,8 +1854,8 @@ function initBooks(): void {
     books.libIssue = issue;
     history.replaceState(history.state, "", location.pathname + location.hash);
   }
-  document.addEventListener("click", closeRowMenus);
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeRowMenus(); });
+  document.addEventListener("click", () => { closeRowMenus(); if (books.held) renderBooks(); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeRowMenus(); if (books.held) renderBooks(); } });
   $("#scanBtn").addEventListener("click", async () => {
     try { await api("POST", "/api/audiobooks/scan"); toast(t("Eingang wird geprüft")); setTimeout(() => pollBooks(true), 800); }
     catch (e) { toast(errMsg(e), true); }

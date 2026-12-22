@@ -1493,11 +1493,20 @@ impl Requests {
 
     /// The inbox found that a download for this request is another book: block it, search on.
     pub fn wrong_download(&self, app: &Arc<App>, rid: i64, release_name: &str, why: &str) {
+        self.reject_download(
+            app,
+            rid,
+            release_name,
+            &t("Falscher Inhalt geladen: {why}", &[("why", why)]),
+        );
+    }
+
+    /// The download of an open request is not wanted: its release is blocked and the request searches on.
+    pub fn reject_download(&self, app: &Arc<App>, rid: i64, release_name: &str, why: &str) {
         let Some(mut req) = self.get(app, rid) else { return };
         if !OPEN.contains(&req["status"].as_str().unwrap_or("")) {
             return;
         }
-        let why = t("Falscher Inhalt geladen: {why}", &[("why", why)]);
         let current = text_of(&req["release"]);
         if !current.is_empty() && !release_name.is_empty() && release_name != current {
             // an old download turned up again: block it, but leave the current download alone
@@ -1513,7 +1522,7 @@ impl Requests {
                     None,
                     &t(
                         "{why} – Release gesperrt: {release}",
-                        &[("why", &why), ("release", release_name)],
+                        &[("why", why), ("release", release_name)],
                     ),
                 );
             }
@@ -1524,7 +1533,7 @@ impl Requests {
         } else {
             current
         });
-        self.failed_release(app, req, &why);
+        self.failed_release(app, req, why);
     }
 
     /// A filed book was the wrong recording (marked by hand): also an available request blocks the release

@@ -2028,6 +2028,84 @@ for (const [label, size] of [["Desktop", { width: 1440, height: 900 }], ["Handy"
   });
 }
 
+test("Prüfkarte: was an einem Treffer nicht passt, steht oben – und „Übernehmen“ ist dann nicht hervorgehoben", async ({ page }) => {
+  const cand = (title: string, runtime_min: number) => ({ id: "c1", asin: "B0UNRUHE01", title, authors: ["Fernando Pessoa"], region: "de",
+    source: "audible", runtime_min, match: { score: 0.83 } });
+  const job = (id: string, name: string, extra: object) => ({ id, source: `/inbox/${name}`, rel: name, name, origin: "inbox", status: "review",
+    stage: "convert", progress: 0, files: ["01.mp3"], duration: 258 * 60, hints: {}, match: null, region: "de", dest: null, error: null,
+    converted_info: {}, duplicate: null, ...extra });
+  const jobs = [
+    job("jobA", "Abweichend", { message: "Bitte prüfen: Laufzeit weicht 18 % ab (258 statt 313 min)",
+      hints: { doubt: "Laufzeit weicht 18 % ab (258 statt 313 min)" }, candidates: [cand("Das Buch der Unruhe", 313)] }),
+    job("jobB", "Kürzer als der Treffer", { message: "2 mögliche Treffer, keiner eindeutig", candidates: [cand("Lang", 313)] }),
+    job("jobC", "Passt", { message: "2 mögliche Treffer, keiner eindeutig", candidates: [cand("Passend", 260)] }),
+  ];
+  await page.route(/\/api\/audiobooks(\?.*)?$/, (r) => r.fulfill({ json: { enabled: true, inbox: "/inbox", library: "/library", inbox_ok: true,
+    library_ok: true, last_scan: 1, scan_note: "", waiting: [], jobs, review: 3 } }));
+  await page.route("**/api/events*", (r) => r.abort());                            // no live updates over the mocked list
+  const errors = watchErrors(page);
+  expect((await page.request.post("/api/auth/login", { headers: OWN, data: { ...ADMIN, remember: false } })).status()).toBe(200);
+  await page.goto("/books");
+  const card = (id: string) => page.locator(`#bookList .book[data-job="${id}"]`);
+  const take = (id: string) => card(id).getByRole("button", { name: "Übernehmen" });
+  await expect(card("jobA").locator(".book-msg")).toHaveText("Bitte prüfen: Laufzeit weicht 18 % ab (258 statt 313 min)");
+  await expect(card("jobA").locator(".book-msg")).toHaveClass(/doubt/);
+  await expect(take("jobA")).not.toHaveClass(/primary/);
+  await expect(take("jobB")).not.toHaveClass(/primary/);                              // 18 % shorter, whatever the message says
+  await expect(take("jobC")).toHaveClass(/primary/);
+  await expect(card("jobC").locator(".book-msg")).not.toHaveClass(/doubt/);
+  // the match rate: a bar with its number, on one line – on a phone too
+  for (const size of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(size);
+    const gauge = card("jobA").locator(".cand .score").first();
+    await expect.poll(() => gauge.evaluate((e) => getComputedStyle(e, "::before").width)).toBe("44px");
+    expect((await gauge.boundingBox())!.height).toBeLessThan(24);
+  }
+  expect(errors.filter((e) => !e.includes("ERR_FAILED"))).toEqual([]);
+});
+
+for (const [label, size] of [["Desktop", { width: 1440, height: 900 }], ["Handy", { width: 390, height: 844 }]] as const) {
+  test(`Prüfkarte eines Downloads für eine Anfrage: nur „Falsches Release“ liegt offen, der Rest sagt seine Folge – ${label}`, async ({ page }) => {
+    const job = (id: string, name: string, hints: object) => ({ id, source: `/inbox/${name}`, rel: name, name, origin: "inbox", status: "review",
+      stage: "convert", message: "Kein sicherer Treffer", progress: 0, files: ["01.mp3"], duration: 3600, hints, candidates: [], match: null,
+      region: "de", dest: null, error: null, converted_info: {}, duplicate: null });
+    const jobs = [job("req", "Angefragt", { request_id: 7 }), job("own", "Selbst abgelegt", {})];
+    const sent: string[] = [];
+    await page.route(/\/api\/audiobooks(\?.*)?$/, (r) => r.fulfill({ json: { enabled: true, inbox: "/inbox", library: "/library", inbox_ok: true,
+      library_ok: true, last_scan: 1, scan_note: "", waiting: [], jobs, review: 2 } }));
+    await page.route(/\/api\/audiobooks\/\w+\/[a-z-]+$/, (r) => { sent.push(new URL(r.request().url()).pathname); return r.fulfill({ json: { ok: true } }); });
+    await page.route("**/api/events*", (r) => r.abort());                            // no live updates over the mocked list
+    await page.setViewportSize(size);
+    const errors = watchErrors(page);
+    expect((await page.request.post("/api/auth/login", { headers: OWN, data: { ...ADMIN, remember: false } })).status()).toBe(200);
+    await page.goto("/books");
+    const card = (id: string) => page.locator(`#bookList .book[data-job="${id}"]`);
+    const button = (id: string, name: string) => card(id).locator(".book-tools").getByRole("button", { name, exact: true });
+    // a book put there by hand: as before
+    for (const name of ["Abbrechen", "Aus Eingang löschen", "Ignorieren"]) await expect(button("own", name)).toBeVisible();
+    // a download for a request: cancelling would block the release without saying so – there is no such button
+    await expect(button("req", "Falsches Release")).toBeVisible();
+    for (const name of ["Abbrechen", "Aus Eingang löschen", "Ignorieren"]) await expect(button("req", name)).toHaveCount(0);
+    const more = card("req").getByRole("button", { name: "Weitere Aktionen" });
+    await more.click();
+    await card("req").getByRole("menuitem", { name: "Aus Eingang löschen" }).click();
+    await expect(page.locator("#confirmText")).toContainText("sperrt dieses Release und sucht weiter");
+    await page.locator("#confirmDialog").getByRole("button", { name: "Abbrechen" }).click();
+    expect(sent).toEqual([]);
+    await more.click();
+    await card("req").getByRole("menuitem", { name: "Ignorieren" }).click();
+    await expect(page.locator("#confirmText")).toContainText("sperrt dieses Release und sucht weiter");
+    await page.locator("#confirmOk").click();
+    await expect.poll(() => sent).toEqual(["/api/audiobooks/req/ignore"]);
+    // the menu stays inside the window
+    await more.click();
+    const box = (await card("req").locator(".row-menu").boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(size.width);
+    expect(errors.filter((e) => !e.includes("ERR_FAILED"))).toEqual([]);
+  });
+}
+
 test("Löschen: Anfrage mit laufendem Download abbrechen, fertiges Hörbuch auch aus der Bibliothek, Fertige nur ausblenden", async ({ page }) => {
   const req = (id: number, title: string, status: string, live: object | null) => ({ id, book: { title, authors: ["A"] }, status, created: 1, updated: 1, mine: true, live });
   const deleted: string[] = [];

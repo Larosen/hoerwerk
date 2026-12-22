@@ -610,6 +610,25 @@ pub fn title_volume(book: &Value) -> Option<i64> {
 
 /// Volume numbers a release name states – after a volume word, or right after the series name.
 pub fn release_volumes(name: &str, book: &Value) -> BTreeSet<i64> {
+    stated_numbers(name, book, &matching::series_name(book))
+}
+
+/// Bit rates a name states without "kbps" – no part of anything.
+const BARE_BITRATES: &[i64] = &[64, 96, 112, 128, 160, 192, 224, 256, 320];
+
+/// "Das Buch der Unruhe 1": the book has no volume, yet the name numbers its title or names a volume – one part of
+/// it, maybe. A number behind the series name of a book the shop gives no position is its volume and fine.
+fn part_of_the_book(name: &str, book: &Value) -> Option<i64> {
+    // "2. Auflage" is an edition
+    let name = sub(rx!(r"(?i)\b\d+\s*\.?\s*(?:auflage|ausgabe|edition)\b"), name, " ");
+    let own = match_words(&format!("{} {}", s(book, "title"), s(book, "subtitle")));
+    stated_numbers(&name, book, "")
+        .into_iter()
+        .find(|n| !BARE_BITRATES.contains(n) && !own.contains(&n.to_string()))
+}
+
+/// The numbers behind a volume word, behind the words of the title and behind those of `series`.
+fn stated_numbers(name: &str, book: &Value, series: &str) -> BTreeSet<i64> {
     // numbers that count something are no volume: "in über 200 Originalaufnahmen", "mehr als 50 Geschichten",
     // and a span of years is a period ("1900-1945")
     let name = sub(rx!(r"\b(?:1[5-9]|20)\d\d\s*[-–/]\s*(?:1[5-9]|20)\d\d\b"), name, " ");
@@ -650,7 +669,7 @@ pub fn release_volumes(name: &str, book: &Value) -> BTreeSet<i64> {
             .filter_map(|n| n.parse::<i64>().ok()),
     );
     let mut anchors: BTreeSet<String> = BTreeSet::new();
-    for w in match_words(&series_core(&matching::series_name(book)))
+    for w in match_words(&series_core(series))
         .into_iter()
         .chain(title_words(s(book, "title")))
     {
@@ -776,6 +795,10 @@ pub fn evaluate(
             if stated.contains(&v) {
                 notes.push(t("Band {n} passt", &[("n", &v.to_string())]));
             }
+        } else if whole.is_none()
+            && let Some(n) = part_of_the_book(name, book)
+        {
+            doubt.get_or_insert_with(|| t("Teil {n}? Bitte ansehen", &[("n", &n.to_string())]));
         }
     }
     // the same book, but another recording (another narrator, reading vs. radio play, older than this one)
@@ -897,6 +920,18 @@ pub fn evaluate(
         .unwrap_or(0);
     if year != 0 {
         score += ((year - 2005) as f64 / 2.0).clamp(0.0, 8.0).max(0.0);
+    }
+    // another year than the book's: perhaps another edition (not when the year is the title, "1984")
+    let own_year = s(book, "release_date")
+        .get(..4)
+        .and_then(|y| y.parse::<i64>().ok())
+        .unwrap_or(0);
+    let in_title = format!("{} {}", s(book, "title"), s(book, "subtitle")).contains(&year.to_string());
+    if year != 0 && own_year != 0 && year != own_year && !in_title {
+        notes.push(t(
+            "Jahr {year}, das Hörbuch ist von {own}",
+            &[("year", &year.to_string()), ("own", &own_year.to_string())],
+        ));
     }
     let grabs = release["grabs"].as_f64().map(|f| f as i64).unwrap_or(0);
     score += grabs.min(200) as f64 / 20.0;
@@ -1475,6 +1510,25 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{} falsch:\n{}", wrong.len(), wrong.join("\n"));
+    }
+
+    /// What a person who looks at the list is told: which part is named, and a year that is not the book's.
+    #[test]
+    fn a_numbered_part_and_another_year_are_said() {
+        crate::text::set_language("de");
+        let book = json!({"title": "Das Buch der Unruhe", "authors": ["Fernando Pessoa"], "language": "german",
+                          "runtime_min": 313, "release_date": "2008-03-01"});
+        let (got, why) = decision("Fernando Pessoa - Das Buch der Unruhe 1 (2006) MP3", &book);
+        assert_eq!((got, why.as_str()), ("choose", "Teil 1? Bitte ansehen"));
+        let notes = decision("Fernando Pessoa - Das Buch der Unruhe (2006) MP3", &book).1;
+        assert!(notes.contains("Jahr 2006, das Hörbuch ist von 2008"), "{notes}");
+        let notes = decision("Fernando Pessoa - Das Buch der Unruhe (2008) MP3", &book).1;
+        assert!(!notes.contains("Jahr"), "{notes}");
+        // a year that is the title
+        let orwell = json!({"title": "1984", "authors": ["George Orwell"], "language": "german",
+                            "release_date": "2021-01-01"});
+        let notes = decision("George Orwell - 1984 (2021) MP3", &orwell).1;
+        assert!(!notes.contains("Jahr"), "{notes}");
     }
 
     #[test]

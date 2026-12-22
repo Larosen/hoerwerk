@@ -393,6 +393,8 @@ details.how[open] > summary .ico { transform: rotate(90deg); }
 .book-msg { font-size: 13px; color: var(--muted); word-break: break-word; }
 .book.failed .book-msg { color: var(--err); }
 .book.done .book-msg { color: var(--ok); }
+.book.review .book-msg.doubt { color: var(--warn); font-weight: 600; display: flex; gap: 6px; align-items: flex-start; }
+.book-msg.doubt .ico { margin-top: 2px; }
 .book-dest code { word-break: break-all; }
 .book-dest { font-size: 12.5px; color: var(--muted); }
 .book-tools { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
@@ -420,7 +422,7 @@ details.how[open] > summary .ico { transform: rotate(90deg); }
 .cand-meta .tag { margin: 0; }
 .cand-meta a { color: var(--accent); font-family: var(--mono); font-size: 12px; }
 .cand-side { display: flex; flex-direction: column; align-items: flex-end; gap: 6px; flex: none; }
-.score { display: inline-flex; align-items: center; gap: 7px; font-weight: 600; font-variant-numeric: tabular-nums; font-size: 12.5px; color: var(--muted); }
+.score { display: inline-flex; align-items: center; gap: 7px; font-weight: 600; font-variant-numeric: tabular-nums; font-size: 12.5px; color: var(--muted); white-space: nowrap; }
 .score::before { content: ""; width: 44px; height: 4px; border-radius: 2px; background: linear-gradient(90deg, var(--c) var(--p), var(--border) var(--p)); }
 .score.hi { --c: var(--ok); } .score.mid { --c: var(--warn); } .score.lo { --c: var(--err); }
 details.log summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
@@ -1467,11 +1469,6 @@ a.person-card:hover { border-color: var(--accent); background: var(--panel-2); }
 .lib-check-bar .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .lib-check-bar .chip { border: 1px solid var(--border); background: var(--panel); color: var(--text); border-radius: 999px; padding: 4px 10px; font-size: 13px; cursor: pointer; }
 .lib-check-bar .chip.on { background: var(--accent); color: #fff; border-color: var(--accent); }
-.score { display: inline-block; margin-left: 8px; padding: 0 7px; border-radius: 999px; font-size: 12px; font-weight: 600; line-height: 18px; vertical-align: 1px; }
-.score.ok { background: var(--ok-soft); color: var(--ok); }
-.score.mid { background: #F4E7C8; color: var(--warn); }
-.score.bad { background: var(--err-soft); color: var(--err); }
-
 .rating { margin-left: 8px; font-size: 12px; color: var(--muted); white-space: nowrap; }
 
 /* chapter preview: what was above, what it will be below – readable on a phone */

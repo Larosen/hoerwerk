@@ -130,7 +130,7 @@ function editionNote(b: { other_edition?: OtherEdition | null; owned?: unknown }
       : t("Andere Fassung in der Bibliothek: „{title}“", { title: e.title }))
       : who ? t("Andere Fassung in der Bibliothek (gelesen von {names})", { names: who }) : t("Andere Fassung in der Bibliothek"));
 }
-interface Hints { query?: string; title?: string; author?: string; narrator?: string; folder?: string; request_id?: number; request_conflict?: string; keep_cover?: boolean }
+interface Hints { query?: string; title?: string; author?: string; narrator?: string; folder?: string; request_id?: number; request_conflict?: string; keep_cover?: boolean; doubt?: string }
 interface Quality { kbps: number; duration: number; size: number; files: number }
 interface Duplicate {
   path: string; title: string; authors: string[]; asin: string | null; format: string; why: string;

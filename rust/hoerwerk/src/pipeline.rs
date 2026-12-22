@@ -1499,6 +1499,9 @@ impl Pipeline {
         audible::share_covers(&mut cands);
         {
             let mut j = slot.lock();
+            if let Some(o) = j.hints.as_object_mut() {
+                o.remove("doubt"); // it was about the hits shown before
+            }
             j.candidates = cands.into_iter().take(12).collect();
             j.region = Some(region.into());
             let n = j.candidates.len().to_string();
@@ -2239,6 +2242,7 @@ impl Pipeline {
                 j.origin == "inbox" && real(Path::new(&j.source)) == path
             })
             .collect();
+        let asked: Vec<i64> = gone.iter().filter_map(waiting_request).collect();
         if path.is_dir() {
             std::fs::remove_dir_all(&path)?;
         } else if path.exists() {
@@ -2254,6 +2258,10 @@ impl Pipeline {
         self.save(app);
         let name = base_name(&path.display().to_string());
         text::info(&name, &t("Aus dem Eingang gelöscht", &[]));
+        for rid in asked {
+            app.requests
+                .reject_download(app, rid, &name, &t("Download von Hand aus dem Eingang gelöscht", &[]));
+        }
         Ok(name)
     }
 
@@ -2274,11 +2282,16 @@ impl Pipeline {
             }
             base_name(&self.inbox_entry(&j)?.display().to_string())
         };
+        let asked = waiting_request(&slot);
         let mut ig = self.ignored(app);
         ig.insert(name.clone(), json!(now()));
         let _ = app.db.put("inbox_ignored", &Value::Object(ig));
         self.remove(app, id)?;
         text::info(&name, &t("Wird im Eingang ignoriert", &[]));
+        if let Some(rid) = asked {
+            app.requests
+                .reject_download(app, rid, &name, &t("Download von Hand im Eingang ignoriert", &[]));
+        }
         Ok(name)
     }
 
@@ -3029,6 +3042,11 @@ impl Pipeline {
     fn do_match(&self, app: &Arc<App>, slot: &JobRef) {
         let s_ = app.settings();
         let mode = sval(&s_, "ab_match", "auto");
+        if let Some(o) = slot.lock().hints.as_object_mut() {
+            o.remove("doubt"); // what was in doubt is judged anew
+        }
+        // why a person should look, when a match is not taken by itself
+        let mut reason: Option<String> = None;
         let order = slot.lock().hints["order_doubt"].as_str().map(str::to_string);
         if mode == "off"
             && let Some(why) = &order
@@ -3191,7 +3209,7 @@ impl Pipeline {
         if let Some(why) = &order
             && best.is_some()
         {
-            slot.say(&t("Bitte prüfen: {why}", &[("why", why)]));
+            reason = Some(t("Bitte prüfen: {why}", &[("why", why)]));
             best = None;
         }
         let (review_first, auto_sure) = {
@@ -3223,7 +3241,7 @@ impl Pipeline {
         if review_first && !auto_sure {
             // taken back for a correction: the person who asked for it picks
             if best.is_some() {
-                slot.say(&t("Zur Korrektur: bitte den richtigen Treffer wählen", &[]));
+                reason = Some(t("Zur Korrektur: bitte den richtigen Treffer wählen", &[]));
             }
             best = None;
         }
@@ -3231,7 +3249,8 @@ impl Pipeline {
             && let Some(why) = self.doubt(app, slot, &b, &region)
         {
             // fits on paper, but something about the recording is off: a person decides
-            slot.say(&t("Bitte prüfen: {why}", &[("why", &why)]));
+            reason = Some(t("Bitte prüfen: {why}", &[("why", &why)]));
+            slot.lock().hints["doubt"] = json!(why);
             best = None;
         }
         if let Some(b) = best {
@@ -3249,22 +3268,8 @@ impl Pipeline {
                 ));
             }
             self.link_request(app, slot, &b);
-        } else if ranked.first().is_some_and(|r| {
-            !audible::AUTO_SOURCES.contains(&s(r, "source"))
-                && !matches!(s(r, "source"), "dnb" | "penguin")
-                && crate::publishers::by_key(s(r, "source")).is_none()
-        }) {
-            slot.say(&t(
-                "Nur Treffer außerhalb von Audible – bitte prüfen (ohne Laufzeit und Sprecher)",
-                &[],
-            ));
-        } else if !ranked.is_empty() {
-            slot.say(&t(
-                "{n} mögliche Treffer, keiner eindeutig",
-                &[("n", &ranked.len().to_string())],
-            ));
         } else {
-            slot.say(&t("Kein Treffer", &[]));
+            slot.say(&undecided(reason, &ranked));
         }
         self.save(app);
     }
@@ -4919,9 +4924,48 @@ pub fn renamed_note(renamed: &[String]) -> String {
     }
 }
 
+/// The request a download waits for a decision on (a failed or stopped one has told its request already).
+fn waiting_request(slot: &JobRef) -> Option<i64> {
+    let j = slot.lock();
+    (j.status == "review").then(|| j.hints["request_id"].as_i64()).flatten()
+}
+
+/// What a job says when no match is taken by itself: why a person should look, else what there is to choose from.
+fn undecided(reason: Option<String>, ranked: &[Value]) -> String {
+    if let Some(reason) = reason {
+        reason
+    } else if ranked.first().is_some_and(|r| {
+        !audible::AUTO_SOURCES.contains(&s(r, "source"))
+            && !matches!(s(r, "source"), "dnb" | "penguin")
+            && crate::publishers::by_key(s(r, "source")).is_none()
+    }) {
+        t(
+            "Nur Treffer außerhalb von Audible – bitte prüfen (ohne Laufzeit und Sprecher)",
+            &[],
+        )
+    } else if !ranked.is_empty() {
+        t(
+            "{n} mögliche Treffer, keiner eindeutig",
+            &[("n", &ranked.len().to_string())],
+        )
+    } else {
+        t("Kein Treffer", &[])
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_reason_for_a_look_is_not_overwritten_by_the_number_of_hits() {
+        crate::text::set_language("de");
+        let hits = [json!({"source": "audible"}), json!({"source": "audible"})];
+        let why = "Bitte prüfen: Laufzeit weicht 18 % ab (258 statt 313 min)";
+        assert_eq!(undecided(Some(why.into()), &hits), why);
+        assert_eq!(undecided(None, &hits), "2 mögliche Treffer, keiner eindeutig");
+        assert_eq!(undecided(None, &[]), "Kein Treffer");
+    }
 
     #[test]
     fn a_season_folder_with_one_episodes_tags_is_the_season() {

@@ -1085,6 +1085,29 @@ class Requests(ContractTest):
             return r if r.get("last_search") and len(r["history"]) > len(item["history"]) else None
         return self.admin.wait(done, 30, what="first search")
 
+    def test_a_reviewed_download_thrown_out_of_the_inbox_tells_its_request_at_once(self):
+        """Deleted or ignored while it waits for a decision: that release is blocked and the search goes on –
+        not six hours later with "never arrived in the inbox"."""
+        for action, title, said in (("delete-source", "Der Löschfall", "gelöscht"), ("ignore", "Der Ignorierfall", "ignoriert")):
+            with self.subTest(action):
+                release = f"Anna Autorin - {title}"
+                self.usenet(release)
+                r = self.searched({"asin": f"B0{action[:6].upper()}1", "title": title, "authors": ["Anna Autorin"]})
+                self.assertEqual((r["status"], r["release"]), ("downloading", release))
+                # track numbers against the order of the file names: a person looks first
+                deliver(self.server.inbox, release, {"01.mp3": {"track": "2"}, "02.mp3": {"track": "1"}})
+
+                def in_review():
+                    return next((j for j in self.admin.get("/api/audiobooks")["jobs"]
+                                 if j["name"] == release and j["status"] == "review"), None)
+                job = self.admin.wait(in_review, 60, what="the download waiting for a decision")
+                self.assertEqual(job["hints"]["request_id"], r["id"])
+                self.admin.call("POST", f'/api/audiobooks/{job["id"]}/{action}')
+                after = self.admin.get(f'/api/requests/{r["id"]}')
+                self.assertIn(after["status"], ("searching", "pending"), after["history"])
+                texts = " ".join(h["text"] for h in after["history"])
+                self.assertIn(f"Download von Hand {'aus dem' if action == 'delete-source' else 'im'} Eingang {said}", texts)
+
     def test_the_release_is_found_by_the_title_proper(self):
         """The shop's title is a whole sentence, the release carries only its beginning."""
         fake = self.usenet("James Clear - Atomic Habits English", "James Clear - Die 1% Methode (ungekuerzt) MP3")
