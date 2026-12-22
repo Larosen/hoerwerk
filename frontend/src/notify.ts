@@ -24,6 +24,7 @@ const NOTIFY_EVENTS: Record<string, string> = {
   library_duplicates: t("Doppelte Hörbücher in der Bibliothek"),
 };
 
+let notifyStored: NotifyConfig | null = null;
 let notifyLoaded = false;       // saved only after the form showed the stored values (else empty fields would overwrite them)
 
 /** The form's own control names of the notifications, and what the server calls them. */
@@ -55,7 +56,18 @@ function notifyChanges(): Record<string, unknown> | null {
   return Object.keys(out).length ? out : null;
 }
 
+/** Saved with the settings form: what it shows now is what is stored. */
+function notifySaved(): void {
+  if (notifyLoaded) notifyBaseline = readNotifyForm();
+}
+
+/** Back to what is stored (unsaved changes thrown away). */
+function resetNotify(): void {
+  if (notifyStored) renderNotify(notifyStored);
+}
+
 function renderNotify(c: NotifyConfig): void {
+  notifyStored = c;
   notifyLoaded = true;
   const f = $<HTMLFormElement>("#settingsForm");
   field(f, "ntfy_url").value = c.url;

@@ -186,6 +186,23 @@ async function loadSsoAdmin(): Promise<void> {
   }
 }
 
+/** What the provider fields showed when they were filled. */
+let ssoStored: SsoConfig | null = null;
+let ssoBaseline = "";
+
+function readSsoForm(): string {
+  return JSON.stringify([...$("#ssoAdmin").querySelectorAll<HTMLInputElement>("input")]
+    .map((i) => (i.type === "checkbox" ? i.checked : i.value)));
+}
+
+function ssoChanged(): boolean {
+  return !!ssoStored && readSsoForm() !== ssoBaseline;
+}
+
+function resetSso(): void {
+  if (ssoStored) fillSsoAdmin(ssoStored);
+}
+
 function fillSsoAdmin(c: SsoConfig): void {
   for (const input of $("#ssoAdmin").querySelectorAll<HTMLInputElement>("input")) clearFieldProblem(input);
   const val = (id: string, v: string): void => { ssoField(id).value = v; };
@@ -194,6 +211,8 @@ function fillSsoAdmin(c: SsoConfig): void {
   val("#ssoAllowed", c.allowed_group); val("#ssoAdminGroup", c.admin_group);
   box("#ssoCreate", c.create); box("#ssoMatchName", c.match_name); box("#ssoOnly", c.only);
   ssoField("#ssoSecret").placeholder = c.secret_set ? t("gespeichert") : "";
+  ssoStored = c;
+  ssoBaseline = readSsoForm();
   ssoLookedUp = c.issuer;
   $("#ssoCheck").hidden = true;
   $("#ssoRedirect").textContent = c.redirect_uri;

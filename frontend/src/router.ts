@@ -19,7 +19,14 @@ const VIEW_TITLES: Record<string, () => string> = {
   settings: () => t("Einstellungen"), account: () => t("Konto"), stats: () => t("Statistik"), more: () => t("Mehr"),
 };
 
-const router = { current: null as Route | null, ready: false };
+/** `at` counts the history entries (to step back to the page on show); `guard` answers for a page with unsaved
+ *  input with the question to ask before it is left (null: nothing to lose). */
+const router = {
+  current: null as Route | null, ready: false, at: (history.state as { at?: number } | null)?.at ?? 0,
+  guard: (_next: Route): (() => Promise<boolean>) | null => null,
+  asking: false,                        // the question is open: nothing else moves meanwhile
+  undone: null as (() => void) | null,  // to do once the address is back at the page on show
+};
 
 function settingsSections(): string[] {
   return [...document.querySelectorAll<HTMLElement>("#settingsNav [data-section]")].map((a) => a.dataset.section || "");
@@ -51,8 +58,10 @@ function routePath(r: Route): string {
 function showRoute(r: Route, push: boolean): void {
   const path = routePath(r);
   if (location.pathname !== path) {
-    if (push) history.pushState(null, "", path);
-    else history.replaceState(null, "", path);
+    if (push) history.pushState({ at: ++router.at }, "", path);
+    else history.replaceState({ at: router.at }, "", path);
+  } else if ((history.state as { at?: number } | null)?.at === undefined) {
+    history.replaceState({ at: router.at }, "");
   }
   const previous = router.current;
   router.current = r;
@@ -75,7 +84,31 @@ function showRoute(r: Route, push: boolean): void {
 }
 
 function navigate(path: string, push = true): void {
-  showRoute(parseRoute(path), push);
+  if (router.asking) return;
+  const next = parseRoute(path);
+  const ask = router.guard(next);
+  if (!ask) { showRoute(next, push); return; }
+  void asked(ask).then((ok) => { if (ok) showRoute(next, push); });
+}
+
+async function asked(ask: () => Promise<boolean>): Promise<boolean> {
+  router.asking = true;
+  try { return await ask(); } finally { router.asking = false; }
+}
+
+/** Back and forward: the address has changed already. With something to lose, step back to the page on show first,
+ *  ask there, and only then go where the browser wanted to. */
+function historyMoved(): void {
+  if (!router.ready) return;
+  const then = router.undone;
+  if (then) { router.undone = null; then(); return; }
+  const at = (history.state as { at?: number } | null)?.at ?? router.at - 1;
+  const next = parseRoute(location.pathname);
+  const ask = router.asking ? null : router.guard(next);
+  if (!ask && !router.asking) { router.at = at; showRoute(next, false); return; }
+  const delta = at - router.at || -1;
+  router.undone = () => { if (ask) void asked(ask).then((ok) => { if (ok) history.go(delta); }); };
+  history.go(-delta);
 }
 
 /** Switch the main tab (kept for the scripts that jump between pages, e.g. "Suchen" on a suggestion). */
@@ -101,7 +134,7 @@ function initRouter(): void {
     e.preventDefault();
     navigate(url.pathname);
   });
-  window.addEventListener("popstate", () => { if (router.ready) navigate(location.pathname, false); });
+  window.addEventListener("popstate", historyMoved);
   // after every script registered its listeners
   document.addEventListener("DOMContentLoaded", () => {
     router.ready = true;
