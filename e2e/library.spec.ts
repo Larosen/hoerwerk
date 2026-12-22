@@ -150,3 +150,16 @@ test("Eigenes Cover: nach dem Hochladen zeigt die Bibliothek das neue Bild, nich
   await expect.poll(shown).toBe(24);
   expect(errors).toEqual([]);
 });
+
+test("Für dich: die Liste nennt ihr Datum – und sagt während des Neuzusammenstellens, dass noch die alte dasteht", async ({ page }) => {
+  const errors = await open(page);
+  const answer = { items: [{ asin: "B0OLD", title: "Alter Vorschlag", authors: ["Anna Autorin"] }], updated: Date.UTC(2026, 11, 6, 12) / 1000, error: null, running: false, personal: true };
+  await page.route("**/api/discover?*", (r) => r.fulfill({ json: answer }));
+  await page.goto("/discover");
+  await expect(page.locator("#discoverState")).toHaveText("Stand: 06.12.2026");
+  answer.running = true;
+  await page.reload();
+  await expect(page.locator("#discoverState")).toHaveText("Wird neu zusammengestellt … Bis dahin siehst du noch die Vorschläge vom 06.12.2026.");
+  await expect(page.locator("#discoverList")).toContainText("Alter Vorschlag");
+  expect(errors).toEqual([]);
+});

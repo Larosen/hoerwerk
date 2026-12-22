@@ -100,8 +100,12 @@ function suggestionCard(b: Suggestion): HTMLLIElement {
 
 function renderDiscover(res: DiscoverAnswer): void {
   const list = $("#discoverList");
-  // only what needs a look: a running update or an error – no time stamps, no counts
-  $("#discoverState").textContent = res.running ? t("Wird zusammengestellt …") : res.error ? t("Fehler: {errors}", { errors: res.error }) : "";
+  // what needs a look: a running update or an error – and for "Für dich", which day the list is from (it changes daily)
+  const made = res.updated && res.items.length ? new Date(res.updated * 1000).toLocaleDateString(LANG, { dateStyle: "medium" }) : "";
+  const stamp = discover.section === "foryou" && made ? t("Stand: {date}", { date: made }) : "";
+  $("#discoverState").textContent = res.running
+    ? (made ? t("Wird neu zusammengestellt … Bis dahin siehst du noch die Vorschläge vom {date}.", { date: made }) : t("Wird zusammengestellt …"))
+    : [res.error ? t("Fehler: {errors}", { errors: res.error }) : "", stamp].filter(Boolean).join(" · ");
   $("#discoverNote").hidden = !(discover.section === "genre" && discover.nonfiction.has(discover.genre));
   // "Für dich": personal when the account's listening is known – otherwise say how it gets personal
   const personal = $("#discoverPersonal");

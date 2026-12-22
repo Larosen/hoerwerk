@@ -755,6 +755,21 @@ impl LibraryIndex {
             .collect()
     }
 
+    /// Whether the library has this book in any edition (also read by others): what Entdecken does not suggest.
+    pub fn owns(&self, book: &Value) -> bool {
+        if !self.matches(book).is_empty() {
+            return true;
+        }
+        // the shop keeps the subtitle apart, the title in the library's files often carries it
+        let subtitle = s(book, "subtitle");
+        if subtitle.is_empty() {
+            return false;
+        }
+        let mut full = book.clone();
+        full["title"] = json!(format!("{}: {subtitle}", s(book, "title")));
+        !self.matches(&full).is_empty()
+    }
+
     /// Other editions of the book in the library: same author and title, but read by other narrators – e.g. the
     /// classic reading next to a new full-cast production. Not a duplicate, only worth a hint.
     pub fn other_editions(&self, book: &Value) -> Vec<Value> {
@@ -1395,6 +1410,39 @@ mod tests {
         // a folder without files of its own: everything below it, as before
         put("Autor/Buch/1.mp3");
         assert_eq!(super::own_audio(&dir.join("Autor")), ["Buch/1.mp3"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_suggestion_in_another_edition_is_owned_but_another_work_is_not() {
+        let dir = std::env::temp_dir().join(format!("hw-owns-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let idx = super::LibraryIndex::new(&dir, crate::db::Db::memory());
+        for (rel, title, narrators) in [
+            (
+                "Brianna Wiest/The Mountain Is You",
+                "The Mountain Is You",
+                "Stacey Glemboski",
+            ),
+            ("Brianna Wiest/Pillow", "The Pivot Year: 365 Days", "Stacey Glemboski"),
+            ("Frank Herbert/Dune Messiah", "Dune: Messiah", "Scott Brick"),
+        ] {
+            let author = rel.split('/').next().unwrap();
+            idx.lock().entries.insert(
+                rel.to_string(),
+                serde_json::json!({"path": rel, "title": title, "authors": [author], "narrators": [narrators], "asin": "B0OWNED"}),
+            );
+        }
+        let book = |title: &str, subtitle: &str, author: &str| serde_json::json!({"title": title, "subtitle": subtitle, "authors": [author], "narrators": ["Someone Else"], "asin": "B0OTHER"});
+        // read by somebody else: still the same book
+        assert!(idx.owns(&book("The Mountain is You", "", "Brianna Wiest")));
+        // the shop keeps the subtitle apart, the library's title carries it
+        assert!(idx.owns(&book("The Pivot Year", "365 Days", "Brianna Wiest")));
+        // other works of the author
+        assert!(!idx.owns(&book("The Pivot Year", "A Workbook", "Brianna Wiest")));
+        assert!(!idx.owns(&book("101 Essays", "", "Brianna Wiest")));
+        assert!(!idx.owns(&book("Dune", "", "Frank Herbert")));
+        assert!(!idx.owns(&book("The Mountain Is You", "", "Anna Autorin")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
