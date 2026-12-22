@@ -122,12 +122,19 @@ pub async fn books(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply
         }
     };
     let runtimes = app.ratings.runtimes();
+    let moves = if issue == "folders" && req.is_admin() {
+        crate::folders::plan(&app)
+    } else {
+        Vec::new()
+    };
+    let folders: std::collections::HashSet<String> = moves.iter().map(|m| m.path.clone()).collect();
     let mut v = app.library.books(
         &q,
         offset,
         limit,
         sort,
         &crate::library::Extra {
+            folders: &folders,
             health: &app.health.snapshot(&runtimes),
             ratings: &app.ratings.snapshot(),
             issue,
@@ -146,6 +153,9 @@ pub async fn books(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply
             let why = app.health.why(b["path"].as_str().unwrap_or(""), &runtimes);
             b["findings"] = why["findings"].clone();
             b["runtime"] = why["runtime"].clone();
+            if let Some(m) = moves.iter().find(|m| Some(m.path.as_str()) == b["path"].as_str()) {
+                b["findings"] = json!(m.reasons.iter().map(|r| format!("folder_{r}")).collect::<Vec<_>>());
+            }
             if issue == "duplicates" {
                 b["file_copies"] = why["copies"].clone();
                 b["leftovers"] = why["leftovers"].clone();
@@ -153,6 +163,50 @@ pub async fn books(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply
         }
     }
     reply(v)
+}
+
+/// `GET /api/library/folders` – the preview of the tidy-up task "folders": where each book is, where it would go and
+/// what stands in the way. Nothing is moved. Admins.
+pub async fn folders(app: Arc<App>, _: Req, _: HashMap<String, String>) -> Reply {
+    let a = app.clone();
+    let lang = crate::text::language();
+    let items = tokio::task::spawn_blocking(move || {
+        crate::text::set_language(&lang);
+        crate::folders::plan(&a).iter().map(|m| m.to_json()).collect::<Vec<_>>()
+    })
+    .await
+    .unwrap_or_default();
+    json_reply(json!({"items": items}))
+}
+
+/// `POST /api/library/folders {moves: [{path, target}]}` – move the confirmed books, each only where the preview said
+/// (and nothing is there). Admins.
+pub async fn folders_move(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
+    let wanted: Option<Vec<(String, String)>> = req.get("moves").as_array().filter(|l| l.len() <= 2000).and_then(|l| {
+        l.iter()
+            .map(|m| Some((m["path"].as_str()?.to_string(), m["target"].as_str()?.to_string())))
+            .collect()
+    });
+    let Some(wanted) = wanted.filter(|w| !w.is_empty()) else {
+        return error(400, t("Kein Hörbuch angegeben", &[]));
+    };
+    let a = app.clone();
+    let lang = crate::text::language();
+    let (moved, failed) = tokio::task::spawn_blocking(move || {
+        crate::text::set_language(&lang);
+        crate::folders::apply(&a, &wanted)
+    })
+    .await
+    .unwrap_or_default();
+    for m in &moved {
+        let what = format!(
+            "{} -> {}",
+            m["path"].as_str().unwrap_or(""),
+            m["target"].as_str().unwrap_or("")
+        );
+        app.audit(&req.user_name(), &req.ip, "library_moved", &what);
+    }
+    json_reply(json!({"moved": moved, "failed": failed}))
 }
 
 pub(super) fn image(data: Vec<u8>) -> Option<Reply> {

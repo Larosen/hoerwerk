@@ -493,9 +493,29 @@ impl Health {
         let _ = db.put(KEY, &json!({"v": VERSION, "items": items}));
     }
 
+    /// A book folder moved (the task "folders"): its findings and what was decided about it go along.
+    pub fn relocate(&self, app: &App, old: &str, new: &str) {
+        {
+            let mut items = self.lock();
+            if let Some(i) = items.remove(old) {
+                items.insert(new.to_string(), i);
+            }
+        }
+        {
+            let mut all = self.lock_settled();
+            if let Some(x) = all.remove(old) {
+                all.insert(new.to_string(), x);
+            }
+        }
+        self.save_settled(&app.db);
+        self.recheck(app, new);
+        self.save(&app.db);
+    }
+
     /// Progress and how many books each tidy-up task has: chapters, details, match (from the check) and
     /// lowrated (from Audible's ratings).
     pub fn status(&self, app: &App) -> Value {
+        let folders = crate::folders::plan(app).len();
         let items = self.lock();
         let entries = app.library.entries();
         let known: std::collections::HashSet<String> = entries
@@ -544,6 +564,7 @@ impl Health {
             .chain([
                 json!({"key": "lowrated", "count": low}),
                 json!({"key": "duplicates", "count": dups}),
+                json!({"key": "folders", "count": folders}),
             ])
             .collect();
         json!({"running": self.running.load(Ordering::SeqCst), "done": done, "total": total, "checked": n,

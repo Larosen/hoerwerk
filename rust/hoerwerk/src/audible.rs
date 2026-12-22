@@ -407,6 +407,40 @@ pub fn split_authors(names: &[String]) -> (Vec<String>, Vec<String>) {
     (authors, translators)
 }
 
+/// A name list without the translators, editors, illustrators … in it, as folders and tags of other tools write them
+/// ("Benedict Jacka, Michelle Gyo - Übersetzer"). Untouched (character for character) when nobody has such a role –
+/// "Karl - Heinz Ott" has none. "" when nobody else is in it.
+pub fn strip_roles(list: &str) -> String {
+    let role = rx!(
+        r"(?i)^(?:translat(?:or|ion)|übersetz(?:er|erin|ung)|editor|herausgeber(?:in)?|hrsg\.?|illustrat(?:or|orin|ion|ionen|ed)|illustrationen|foreword|vorwort|introduction|einleitung|adapter|adaptation|bearbeit(?:ung|er|erin)|contributor|afterword|nachwort)(?:\s*\(.*\))?$"
+    );
+    let mut kept: Vec<String> = Vec::new();
+    let mut changed = false;
+    for piece in rx::split(rx!(r"\s*[;,&]\s*|\s+und\s+|\s+and\s+"), list) {
+        let (mut name, mut job) = split_role(&piece);
+        if job.is_empty()
+            && let Some(m) = rx::search(rx!(r"^(.*?)\s*\(([^()]+)\)\s*$"), &piece)
+        {
+            (name, job) = (m[1].trim().to_string(), m[2].trim().to_string());
+        }
+        if !job.is_empty() && is_match(role, &job) {
+            changed = true;
+        } else if !job.is_empty() && is_match(rx!(r"(?i)^(?:autor(?:in)?|author)$"), &job) {
+            changed = true;
+            kept.push(name);
+        } else {
+            kept.push(piece.to_string());
+        }
+    }
+    if changed { kept.join(", ") } else { list.to_string() }
+}
+
+/// A list of names (one per element) without the translators & co.; the list itself when nobody else is left.
+pub fn without_roles(names: &[String]) -> Vec<String> {
+    let kept: Vec<String> = names.iter().map(|n| strip_roles(n)).filter(|n| !n.is_empty()).collect();
+    if kept.is_empty() { names.to_vec() } else { kept }
+}
+
 pub fn series_position(seq: &Value) -> Value {
     let text = match seq {
         Value::Null => return Value::Null,
@@ -3419,6 +3453,34 @@ mod tests {
         assert!(other <= 0.8, "{other}");
         let folge = json!({"title": "Das Beste aus Stenkelfeld - Folge 1", "author": "Stenkelfeld", "query": ""});
         assert!(score(&book("Rauhe Zeiten"), &folge)["title"].as_f64().unwrap() <= 0.6);
+    }
+
+    #[test]
+    fn a_translator_leaves_a_list_of_names_and_nothing_else_does() {
+        use super::strip_roles;
+        for (got, want) in [
+            ("Benedict Jacka, Michelle Gyo - Übersetzer", "Benedict Jacka"),
+            (
+                "Benedict Jacka, Michelle Gyo - Übersetzerin, Anna Muster",
+                "Benedict Jacka, Anna Muster",
+            ),
+            ("Ursel Allenstein (Übersetzer)", ""),
+            ("Helene Flood & Ursel Allenstein – Übersetzung", "Helene Flood"),
+            ("Max Bild - Herausgeber; Anna Autorin", "Anna Autorin"),
+            ("Anna Autorin - Autor", "Anna Autorin"),
+            // untouched, character for character
+            ("Karl - Heinz Ott", "Karl - Heinz Ott"),
+            ("Kathryn Editorson", "Kathryn Editorson"),
+            ("Jo Nachwort", "Jo Nachwort"),
+            (
+                "Anna Muster - Die Illustratorin von Berlin",
+                "Anna Muster - Die Illustratorin von Berlin",
+            ),
+            ("Storm, Theodor", "Storm, Theodor"),
+            ("Simon und Garfunkel", "Simon und Garfunkel"),
+        ] {
+            assert_eq!(strip_roles(got), want, "{got}");
+        }
     }
 
     #[test]

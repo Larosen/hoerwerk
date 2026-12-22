@@ -26,6 +26,7 @@ mod encoder;
 mod engine;
 mod enrich;
 mod filing;
+mod folders;
 mod follows;
 mod free;
 mod health;

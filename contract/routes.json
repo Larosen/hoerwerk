@@ -374,6 +374,18 @@
    "raw_body": false
   },
   {
+   "method": "GET",
+   "path": "/api/library/folders",
+   "access": "admin",
+   "raw_body": false
+  },
+  {
+   "method": "POST",
+   "path": "/api/library/folders",
+   "access": "admin",
+   "raw_body": false
+  },
+  {
    "method": "POST",
    "path": "/api/library/chapters",
    "access": "admin",

@@ -180,6 +180,11 @@ pub fn folder_keys(name: &str) -> (String, String) {
 
 /// Swap in folders that already exist under another spelling, part by part below `root`.
 pub fn reuse_existing(root: &Path, folder: &Path) -> PathBuf {
+    reuse_existing_where(root, folder, &|_| true)
+}
+
+/// `reuse_existing`, taking only folders whose name `fit` accepts.
+pub fn reuse_existing_where(root: &Path, folder: &Path, fit: &dyn Fn(&str) -> bool) -> PathBuf {
     let Ok(rel) = folder.strip_prefix(root) else {
         return folder.to_path_buf();
     };
@@ -192,7 +197,7 @@ pub fn reuse_existing(root: &Path, folder: &Path) -> PathBuf {
                 .map(|rd| {
                     rd.flatten()
                         .map(|e| e.file_name().to_string_lossy().into_owned())
-                        .filter(|d| !d.starts_with(['.', '_']) && current.join(d).is_dir())
+                        .filter(|d| !d.starts_with(['.', '_']) && current.join(d).is_dir() && fit(d))
                         .collect()
                 })
                 .unwrap_or_default();

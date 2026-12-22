@@ -383,6 +383,7 @@ const AUDIT_ACTIONS: Record<string, () => string> = {
   library_cover: () => t("Cover geändert"),
   library_deleted: () => t("Aus der Bibliothek gelöscht"),
   library_enrich: () => t("Angaben ergänzt"),
+  library_moved: () => t("Ordner verschoben"),
   library_relinked: () => t("Neu verknüpft"),
   library_trickle: () => t("Nachträglich bearbeitet"),
   listening_link: () => t("Hörkonto verknüpft"),

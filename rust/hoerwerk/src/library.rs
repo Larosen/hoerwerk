@@ -25,7 +25,7 @@ pub const COVER_FILES: [&str; 7] = [
 ];
 const AUDIO_EXTS: [&str; 9] = [".m4b", ".m4a", ".mp3", ".mp4", ".aac", ".flac", ".ogg", ".opus", ".wma"];
 /// bump when the way entries are read changes: cached folders are read again
-const ENTRY_VERSION: i64 = 6;
+const ENTRY_VERSION: i64 = 7;
 const ADDED_KEY: &str = "library_added";
 /// the dates of reworked books that go back on disk once the media server has read the new files
 const HELD_KEY: &str = "library_times_held";
@@ -71,6 +71,8 @@ pub struct Extra<'a> {
     pub health: &'a HashMap<String, (i64, Vec<String>)>,
     /// asin -> (average rating, number of ratings)
     pub ratings: &'a HashMap<String, (f64, i64)>,
+    /// the books whose folder would move (the tidy-up task "folders")
+    pub folders: &'a std::collections::HashSet<String>,
     /// only the books of this tidy-up task ("" = all): chapters, details, match, lowrated, duplicates
     pub issue: &'a str,
     /// admins only: the order by condition, the tidy-up filter (the rest of the users get the plain library)
@@ -656,7 +658,7 @@ impl LibraryIndex {
     pub fn add(&self, dest_file: &Path, book: &Value) {
         let folder = dest_file.parent().unwrap_or(Path::new(""));
         let rel = rel_of(&self.root, folder);
-        let authors = strs(&book["authors"]);
+        let authors = crate::audible::without_roles(&strs(&book["authors"]));
         let author_refs: Vec<&str> = authors.iter().map(String::as_str).collect();
         let asin = s(book, "asin").to_uppercase();
         let mtime = self.held_date(&rel).or_else(|| media::mtime(dest_file)).unwrap_or(0.0);
@@ -698,6 +700,33 @@ impl LibraryIndex {
         }
         self.went(&rel);
         self.changed();
+    }
+
+    /// Hörwerk moved a book folder to another place in the library: it is the book it was – same dates, seen first
+    /// when it was, its old entry gone (the media servers are told).
+    pub fn relocate(&self, old: &str, new: &str) {
+        let first = self.added_of(old);
+        {
+            let mut h = self.held.lock().unwrap_or_else(|p| p.into_inner());
+            let held = h.remove(old);
+            if let Some(x) = held.clone() {
+                h.insert(new.to_string(), x);
+            }
+            if held.is_some() {
+                let _ = self.db.put(HELD_KEY, &held_json(&h));
+            }
+        }
+        {
+            let mut a = self.added.lock().unwrap_or_else(|p| p.into_inner());
+            if a.remove(old).is_some() {
+                let _ = self.db.put(ADDED_KEY, &json!(*a));
+            }
+        }
+        self.forget(old);
+        self.refresh(new);
+        if let Some(t) = first {
+            self.keep_added(new, t);
+        }
     }
 
     /// A book folder (relative to the library) is gone: out of the index right away, with what is below it.
@@ -1025,6 +1054,9 @@ impl LibraryIndex {
                             .get(s(e, "path"))
                             .is_some_and(|(_, found)| crate::health::in_group(found, "duplicates"));
                 }
+                if issue == "folders" {
+                    return extra.folders.contains(s(e, "path"));
+                }
                 if issue == "lowrated" {
                     return ratings
                         .get(s(e, "asin"))
@@ -1277,14 +1309,17 @@ fn entry(folder: &Path, rel: &str, audio: &[String], mtime: f64) -> Value {
         l.ends_with(".m4b") || l.ends_with(".m4a")
     });
     let (book, mut names): (Value, Vec<String>) = if let Some(m) = m4b {
-        let b = media::read_book(&folder.join(m));
+        let mut b = media::read_book(&folder.join(m));
+        // a translator is no author, whatever the tool that tagged the file made of them
+        b["authors"] = json!(crate::audible::without_roles(&strs(&b["authors"])));
         let names = names_of(&strs(&b["authors"]).iter().map(String::as_str).collect::<Vec<_>>());
         (b, names)
     } else {
         let info = media::probe_cached(&folder.join(&audio[0]));
         cover = cover || !info["cover_codec"].is_null();
         let tags = &info["tags"];
-        let names = names_of(&[s(tags, "album_artist"), s(tags, "artist"), s(tags, "composer")]);
+        let people = ["album_artist", "artist", "composer"].map(|k| crate::audible::strip_roles(s(tags, k)));
+        let names = names_of(&people.each_ref().map(String::as_str));
         let asin = if s(tags, "asin").is_empty() {
             tags["audible_asin"].clone()
         } else {
@@ -1298,6 +1333,9 @@ fn entry(folder: &Path, rel: &str, audio: &[String], mtime: f64) -> Value {
     let parts: Vec<&str> = rel.split('/').collect();
     let last = parts[parts.len() - 1];
     let mut folder_author = (parts.len() > 1).then(|| parts[0].to_string());
+    folder_author = folder_author
+        .map(|a| crate::audible::strip_roles(&a))
+        .filter(|a| !a.is_empty());
     let mut folder_title = VOLUME_PREFIX.replace(last, "").into_owned();
     if folder_author.is_none()
         && let Some((a, t)) = split_author_title(last)
@@ -1355,13 +1393,9 @@ fn entry(folder: &Path, rel: &str, audio: &[String], mtime: f64) -> Value {
         let author_keys = surnames(&names_of(&authors.iter().map(String::as_str).collect::<Vec<_>>()));
         let tags = &media::probe_cached(&folder.join(&audio[0]))["tags"];
         let mut out: Vec<String> = Vec::new();
-        for n in names_of(&[
-            s(tags, "narrator"),
-            s(tags, "performer"),
-            s(tags, "artist"),
-            s(tags, "album_artist"),
-            s(tags, "composer"),
-        ]) {
+        let people = ["narrator", "performer", "artist", "album_artist", "composer"]
+            .map(|k| crate::audible::strip_roles(s(tags, k)));
+        for n in names_of(&people.each_ref().map(String::as_str)) {
             if !surnames(&[&n]).is_disjoint(&author_keys) || out.contains(&n) || n.contains(',') {
                 continue;
             }
@@ -1541,6 +1575,7 @@ mod tests {
                 10,
                 sort,
                 &Extra {
+                    folders: &Default::default(),
                     health: &HashMap::new(),
                     ratings: &ratings,
                     issue: "",
@@ -1567,6 +1602,7 @@ mod tests {
             10,
             "rating",
             &Extra {
+                folders: &Default::default(),
                 health: &HashMap::new(),
                 ratings: &ratings,
                 issue: "",
