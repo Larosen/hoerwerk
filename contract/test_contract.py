@@ -16,6 +16,7 @@ import shutil
 import signal
 import sqlite3
 import subprocess
+import tempfile
 import time
 import unicodedata
 import unittest
@@ -1422,6 +1423,35 @@ class Processing(ContractTest):
         self.assertTrue(any("Erneut eingereiht" in line for line in detail["log"]))
         self.admin.call("DELETE", f'/api/audiobooks/{job["id"]}')
         self.assertNotIn(job["id"], [j["id"] for j in self.admin.get("/api/audiobooks")["jobs"]])
+
+    def test_a_failed_download_is_reported_once_it_lies_in_its_new_place(self):
+        """"Failed" without the new place would offer "try again" for a folder that is just being moved."""
+        away = tempfile.mkdtemp(prefix="hw-failed-", dir="/dev/shm")             # another disk: moving takes a moment
+        bin_ = os.path.join(self.server.inbox, "_failed")
+        kept = os.path.join(self.server.dir, "failed-before")
+        os.makedirs(bin_, exist_ok=True)
+        os.rename(bin_, kept)
+        os.symlink(away, bin_)
+        try:
+            folder = os.path.join(self.server.dir, ".incoming", "Kaputt - Langsam")
+            os.makedirs(folder)
+            with open(os.path.join(folder, "01.mp3"), "wb") as fh:
+                fh.write(b"ID3" + b"\x00" * 4000)
+            for n in range(3000):
+                with open(os.path.join(folder, f"{n:04d}.txt"), "w") as fh:
+                    fh.write("x")
+            os.rename(folder, os.path.join(self.server.inbox, "Kaputt - Langsam"))
+            first = self.admin.wait(lambda: next((j for j in self.admin.get("/api/audiobooks")["jobs"]
+                                                  if j["name"] == "Kaputt - Langsam" and j["status"] == "failed"), None),
+                                    90, step=0.01, what="failed")
+            self.assertEqual(first["dest"], os.path.join(bin_, "Kaputt - Langsam"))
+            self.assertTrue(first["error"])
+            self.assertTrue(os.path.isfile(os.path.join(first["dest"], "FEHLER.txt")))
+            self.admin.call("DELETE", f'/api/audiobooks/{first["id"]}')
+        finally:
+            os.unlink(bin_)
+            os.rename(kept, bin_)
+            shutil.rmtree(away)
 
     def test_chapter_names_lose_what_every_track_repeats(self):
         """Track titles like "01 - Book (Edition): Chapter One - Name": the M4B's chapters keep only the name;

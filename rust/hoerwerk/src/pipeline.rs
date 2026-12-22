@@ -4957,34 +4957,40 @@ impl Pipeline {
         true
     }
 
+    /// The job failed: its files go to `_failed`, and only then it says so – with the place they are in now. Told
+    /// before, "try again" was offered for a folder that was just being moved.
     fn fail(&self, slot: &JobRef, msg: &str) {
         let (id, origin, source, rel) = {
             let mut j = slot.lock();
-            j.status = "failed".into();
-            j.error = Some(msg.to_string());
-            j.say(&t("Fehler: {error}", &[("error", msg)]), None, "error");
             j.m4b = None;
             (j.id.clone(), j.origin.clone(), j.source.clone(), j.rel.clone())
         };
         self.cleanup_work(&id);
         let src = Path::new(&source);
-        if origin == "inbox" && src.exists() {
+        let moved = (origin == "inbox" && src.exists()).then(|| {
             let target = filing::free_path(&self.inbox.join("_failed").join(&rel));
-            match move_path(src, &target) {
-                Ok(()) => {
-                    remove_empty_parents(src.parent().unwrap_or(Path::new("")), &self.inbox);
-                    let mut j = slot.lock();
-                    j.dest = Some(target.display().to_string());
-                    if target.is_dir() {
-                        let _ = std::fs::write(target.join("FEHLER.txt"), format!("{msg}\n\n{}\n", j.log.join("\n")));
-                    }
+            move_path(src, &target).map(|()| {
+                remove_empty_parents(src.parent().unwrap_or(Path::new("")), &self.inbox);
+                target
+            })
+        });
+        let mut j = slot.lock();
+        j.say(&t("Fehler: {error}", &[("error", msg)]), None, "error");
+        match moved {
+            Some(Ok(target)) => {
+                if target.is_dir() {
+                    let _ = std::fs::write(target.join("FEHLER.txt"), format!("{msg}\n\n{}\n", j.log.join("\n")));
                 }
-                Err(e) => slot.say(&t(
-                    "Verschieben nach _failed fehlgeschlagen: {error}",
-                    &[("error", &e.to_string())],
-                )),
+                j.dest = Some(target.display().to_string());
             }
+            Some(Err(e)) => j.info(&t(
+                "Verschieben nach _failed fehlgeschlagen: {error}",
+                &[("error", &e.to_string())],
+            )),
+            None => {}
         }
+        j.error = Some(msg.to_string());
+        j.status = "failed".into();
     }
 }
 

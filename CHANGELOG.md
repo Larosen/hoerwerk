@@ -23,6 +23,7 @@ What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`)
 - **"For you" no longer goes stale:** the personal lists are renewed daily in the background instead of only when somebody opens them, they show the date they were put together, and while a new one is made the page says that you still see the old one.
 - **A book you have in another edition is no longer suggested** in *Discover* – also when the library's title carries the subtitle and the shop's does not.
 - **"(Ungekürzt)" is no longer part of a title** in the library; the detail view shows it as the edition. A backslash left over from tags ("Name\") is no longer part of an author's name.
+- **A failed job is shown as failed once its files lie in `_failed`:** it said so a moment earlier, so *Try again* could be pressed while the folder was still being moved.
 - **Unsaved settings are no longer lost silently:** leaving a settings page with changes – for another area or page, with *Back* or by closing the tab – now asks first.
 - **Accounts on narrower screens:** *Password* and *Delete account* were cut off; where the table does not fit, each account is now a card of its own.
 - **Indexer fields at laptop widths:** name, address and key were squeezed until they were unreadable. They now stack by the space they have.
