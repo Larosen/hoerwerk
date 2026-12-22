@@ -270,3 +270,63 @@ test("Handy: ein langer Autorenname bricht linksbündig um, nicht mittig", async
   expect(starts.length).toBeGreaterThan(1);                        // the name does wrap here
   expect(new Set(starts).size).toBe(1);
 });
+
+test("Entdecken → Gefolgt: keine Vorschläge der vorigen Liste, auch nicht bei gewähltem Genre", async ({ page }) => {
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await discoverMocks(page);
+  await page.route("**/api/discover/genres", (r) => r.fulfill({ json: { genres: [{ id: "g1", name: "Krimi", nonfiction: false, children: [] }] } }));
+  await page.route("**/api/discover?*", (r) => r.fulfill({ json: { items: [{ ...book(1), genres: ["Krimi"] }], updated: 1, error: null, running: false } }));
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((r) => { release = r; });
+  await page.route("**/api/follows", async (r) => { await gate; await r.fulfill({ json: { follows: [] } }); });
+  await page.addInitScript(() => localStorage.setItem("br:discoverGenre", JSON.stringify("g1")));
+  const errors = await open(page, "/discover");
+  await expect(page.locator("#discoverList .suggestion")).toHaveCount(1);
+  await expect(page.locator("#bookDetail .detail-title")).toHaveText("Fixbuch 1");
+  await page.getByRole("tab", { name: "Gefolgt" }).click();
+  await page.waitForTimeout(300);                                  // the follows are still on their way
+  await expect(page.locator("#discoverList .suggestion")).toHaveCount(0);
+  await expect(page.locator("#bookDetail .detail-title")).toHaveCount(0);
+  release();
+  await expect(page.locator(".follow-add")).toBeVisible();
+  await expect(page.locator("#bookDetail .detail-title")).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test("Entdecken: eine späte Antwort ersetzt nicht die Liste eines anderen Reiters", async ({ page }) => {
+  await discoverMocks(page);
+  const gate = (): { wait: Promise<void>; open: () => void } => {
+    let open: () => void = () => undefined;
+    const wait = new Promise<void>((r) => { open = r; });
+    return { wait, open };
+  };
+  const suggestions = gate(), follows = gate();
+  await page.route("**/api/discover?*", async (r) => { await suggestions.wait; await r.fulfill({ json: { items: [book(1)], updated: 1, error: null, running: false } }); });
+  await page.route("**/api/follows", async (r) => { await follows.wait; await r.fulfill({ json: { follows: [] } }); });
+  const errors = await open(page, "/discover");
+  // suggestions still on their way, "Gefolgt" is opened – and they arrive afterwards
+  await page.getByRole("tab", { name: "Gefolgt" }).click();
+  follows.open();
+  await expect(page.locator(".follow-add")).toBeVisible();
+  const late = page.waitForResponse((r) => r.url().includes("/api/discover?"));
+  suggestions.open();
+  await late;
+  await page.waitForTimeout(300);
+  await expect(page.locator(".follow-add")).toBeVisible();
+  await expect(page.locator("#discoverList .suggestion")).toHaveCount(0);
+  // and the other way round: the follows arrive late, the suggestions stay
+  const slow = gate();
+  await page.route("**/api/follows", async (r) => { await slow.wait; await r.fulfill({ json: { follows: [] } }); });
+  await page.getByRole("tab", { name: "Für dich" }).click();
+  await expect(page.locator("#discoverList .suggestion")).toHaveCount(1);
+  await page.getByRole("tab", { name: "Gefolgt" }).click();
+  await page.getByRole("tab", { name: "Für dich" }).click();
+  await expect(page.locator("#discoverList .suggestion")).toHaveCount(1);
+  const lateFollows = page.waitForResponse((r) => r.url().endsWith("/api/follows"));
+  slow.open();
+  await lateFollows;
+  await page.waitForTimeout(300);
+  await expect(page.locator("#discoverList .suggestion")).toHaveCount(1);
+  await expect(page.locator(".follow-add")).toHaveCount(0);
+  expect(errors).toEqual([]);
+});

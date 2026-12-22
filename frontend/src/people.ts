@@ -148,10 +148,11 @@ async function openPerson(kind: PersonKind, name: string, language: string): Pro
 }
 
 /** Entdecken → Gefolgt: everybody the account follows, with what came of it. */
-async function renderFollows(): Promise<void> {
+async function renderFollows(fresh = false): Promise<void> {
   const list = $("#discoverList");
   await loadList(list, async () => {
     const res = await api<{ follows: Follow[] }>("GET", "/api/follows");
+    if (discover.section !== "follows") throw new SupersededError();    // another tab by now
     const name = el("input", { type: "search", placeholder: t("Name, z. B. Theodor Fontane"), "aria-label": t("Name") });
     const kind = el("select", { "aria-label": t("Autor oder Sprecher") },
       el("option", { value: "author" }, t("Autor")), el("option", { value: "narrator" }, t("Sprecher")));
@@ -192,5 +193,5 @@ async function renderFollows(): Promise<void> {
     list.replaceChildren(el("li", { class: "follow-intro" }, add,
       el("p", { class: "muted small" }, t("Einmal am Tag sieht Hörwerk bei Audible nach. Ein neues Hörbuch wird für dich angefragt – mit deinem Monatslimit und, wenn nötig, der Freigabe. Auf einer Karte führt ein Tipp auf den Namen von Autor oder Sprecher hierher."))),
     ...(cards.length ? cards : [el("li", { class: "empty" }, t("Du folgst noch niemandem."))]));
-  }, { count: 3, kind: "card" });
+  }, { count: 3, kind: "card", fresh });
 }
