@@ -932,7 +932,7 @@ function bookCard(j: AudiobookJob): HTMLLIElement {
   if (j.alert && j.status === "review") {
     // the folder is off, not the match: twice as long, a broken file, files missing – look before choosing
     li.append(el("div", { class: "conflict-box alert-box" },
-      el("p", {}, icon("alert"), " ", j.alert),
+      el("p", {}, icon("alert"), " ", recorded(j.alert)),
       el("p", { class: "muted small" }, t("Bitte den Ordner prüfen: doppelte oder kaputte Dateien entfernen und neu einlesen – oder trotzdem einen Treffer wählen.")),
       el("div", { class: "row gap wrap" },
         el("button", { class: "btn small", onclick: () => bookAction(j, "retry") }, icon("refresh"), t("Dateien neu einlesen")))));
@@ -940,7 +940,7 @@ function bookCard(j: AudiobookJob): HTMLLIElement {
   if (j.hints?.request_conflict && j.status === "review") {
     // downloaded for a request, but it does not fit: throw it away (deleted, blocked for this book) or keep it
     li.append(el("div", { class: "conflict-box" },
-      el("p", {}, icon("alert"), " ", t("Passt nicht zur Anfrage: {why}", { why: j.hints.request_conflict })),
+      el("p", {}, icon("alert"), " ", t("Passt nicht zur Anfrage: {why}", { why: recorded(j.hints.request_conflict) })),
       el("div", { class: "row gap wrap" },
         el("button", { class: "btn small primary", onclick: () => decideConflict(j, "wrong-release") }, t("Verwerfen – löschen und sperren")),
         el("button", { class: "btn small", onclick: () => decideConflict(j, "keep") }, t("Behalten – als das Hörbuch einordnen, das es ist")))));
@@ -1120,7 +1120,7 @@ function duplicateBox(j: AudiobookJob, d: Duplicate): HTMLDivElement {
     // the book came from the library itself: the second copy there is where the new M4B was made from
     fromLibrary ? el("div", { class: "muted small" }, t("Doppel in der Bibliothek:"), " ", el("code", {}, j.rel),
       " – " + t("daraus wurde die neue M4B umgewandelt")) : null,
-    d.other_work ? el("div", { class: "dup-other" }, icon("alert"), t("Wahrscheinlich ein anderes Werk: {why}", { why: d.other_work })) : null,
+    d.other_work ? el("div", { class: "dup-other" }, icon("alert"), t("Wahrscheinlich ein anderes Werk: {why}", { why: recorded(d.other_work) })) : null,
     d.quality ? el("div", { class: "dup-compare" },
       qualityCard(fromLibrary ? t("Vorhanden") : t("In der Bibliothek"), d.quality.old, better === "old"),
       qualityCard(fromLibrary ? t("Neu aus dem Doppel") : t("Neu"), d.quality.new, better === "new")) : null,

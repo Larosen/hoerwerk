@@ -346,3 +346,31 @@ test("Englisch: Gründe, die der Server früher notiert hat, stehen auch auf Eng
     await page.evaluate(() => localStorage.removeItem("br:discoverSection"));
   }
 });
+
+test("Englisch, Handy: die Prüfkarte nennt ihre Gründe auf Englisch, ihre langen Knöpfe bleiben in der Karte", async ({ page }) => {
+  await open(page, "/settings/general");
+  await put(page, { language: "en" });
+  try {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const job = (id: string, extra: object) => ({ id, source: `/inbox/${id}`, rel: id, name: id, origin: "inbox", status: "review", stage: "finish",
+      message: "", progress: 0, file_count: 1, candidate_count: 0, candidates: [], duration: 3600, hints: {}, match: null, region: "de", dest: null,
+      error: null, converted_info: {}, duplicate: null, ...extra });
+    await page.route(/\/api\/audiobooks(\?.*)?$/, (r) => r.fulfill({ json: { enabled: true, inbox: "/inbox", library: "/library", inbox_ok: true,
+      library_ok: true, last_scan: 1, scan_note: "", waiting: [], review: 3, done: 0, jobs: [
+        job("double", { duplicate: { path: "Funke/Tintenherz", title: "Tintenherz", authors: ["Cornelia Funke"], asin: null, format: "m4b", why: "title",
+          other_work: "der Ordnername nennt „nochmal“, das vorhandene heißt nur „Tintenherz“", own_title: "Tintenherz – Tintenherz nochmal ganz anders" } }),
+        job("conflict", { hints: { request_id: 1, request_conflict: "Laufzeit 60 statt 500 min" } }),
+        job("alert", { alert: "Laufzeit 60 statt 500 min" })] } }));
+    await page.route("**/api/events*", (r) => r.abort());
+    await page.goto("/books");
+    await page.locator("#bookFilter").getByRole("button", { name: /To review/ }).click();
+    const card = (id: string) => page.locator(`#bookList [data-job="${id}"]`);
+    await expect(card("double").locator(".dup-other")).toContainText("the folder name says “nochmal”, the existing one is only called “Tintenherz”");
+    for (const id of ["conflict", "alert"]) await expect(card(id).locator(".conflict-box").first()).toContainText("runtime 60 instead of 500 min");
+    const over = await card("double").evaluate((c) => [...c.querySelectorAll("button")].filter((b) =>
+      b.getBoundingClientRect().right > c.getBoundingClientRect().right || b.scrollWidth > b.clientWidth + 1).map((b) => b.textContent));
+    expect(over).toEqual([]);
+  } finally {
+    await put(page, { language: "de" });
+  }
+});

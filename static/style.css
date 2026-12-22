@@ -496,6 +496,8 @@ dialog#sourcesDialog { width: min(760px, calc(100vw - 32px)); }
 .picked .thumb { width: 36px; height: 36px; }
 .picked > span { flex: 1; min-width: 0; }
 .dup-box { display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--warn-border); background: var(--warn-soft); border-radius: 8px; padding: 10px; font-size: 13px; }
+/* "Als „<langer Titel>“ ablegen": the name of the book makes the button as long as it likes */
+.dup-box .btn { white-space: normal; height: auto; min-height: 28px; padding-block: 4px; max-width: 100%; text-align: left; overflow-wrap: anywhere; }
 .dup-box code { word-break: break-all; }
 .dup-existing { display: flex; gap: 10px; align-items: flex-start; }
 .dup-existing > :first-child { width: 56px; height: 56px; flex: none; }
