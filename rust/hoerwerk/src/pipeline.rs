@@ -18,6 +18,7 @@ use crate::db::compact;
 use crate::encoder::{self, Chapter, EncodeError, Runner};
 use crate::filing;
 use crate::media::{self, probe_cached};
+use crate::notify::About;
 use crate::packs;
 use crate::quality;
 use crate::releases;
@@ -4862,6 +4863,7 @@ impl Pipeline {
 fn book_event(app: &Arc<App>, slot: &JobRef) {
     let job = slot.lock().to_dict(true);
     app.requests.on_job(app, &job);
+    let about = About::Job(s(&job, "id"));
     let m = job["match"].clone();
     let name = if s(&m, "title").is_empty() {
         s(&job, "name").to_string()
@@ -4885,25 +4887,29 @@ fn book_event(app: &Arc<App>, slot: &JobRef) {
             if !where_.is_empty() {
                 text.push_str(&format!("\n{where_}"));
             }
-            app.notifier.send("filed", &t("Hörbuch abgelegt", &[]), &text, None);
+            app.notifier
+                .send_about("filed", &t("Hörbuch abgelegt", &[]), &text, None, about);
         }
-        "review" if !job["duplicate"].is_null() => app.notifier.send(
+        "review" if !job["duplicate"].is_null() => app.notifier.send_about(
             "duplicate",
             &t("Schon in der Bibliothek", &[]),
             &format!("{}\n→ {}", s(&job, "name"), s(&job["duplicate"], "path")),
             None,
+            about,
         ),
-        "review" => app.notifier.send(
+        "review" => app.notifier.send_about(
             "review",
             &t("Hörbuch braucht Prüfung", &[]),
             &format!("{}\n{}", s(&job, "name"), s(&job, "message")),
             None,
+            about,
         ),
-        "failed" => app.notifier.send(
+        "failed" => app.notifier.send_about(
             "failed",
             &t("Fehler bei einem Hörbuch", &[]),
             format!("{}\n{}", s(&job, "name"), s(&job, "error")).trim(),
             Some(4),
+            about,
         ),
         _ => {}
     }

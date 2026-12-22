@@ -13,6 +13,7 @@ use serde_json::{Map, Value, json};
 
 use crate::app::App;
 use crate::db::compact;
+use crate::notify::About;
 use crate::releases;
 use crate::text::{self, now, t};
 use crate::usenet::UsenetError;
@@ -450,11 +451,12 @@ impl Requests {
             ),
         );
         if status == "pending" {
-            app.notifier.send(
+            app.notifier.send_about(
                 "request_new",
                 &t("Neue Buchanfrage", &[]),
                 &format!("{name}: {}", label(&req)),
                 None,
+                About::Request(rid),
             );
         } else {
             search_soon(app, vec![rid]);
@@ -675,7 +677,7 @@ impl Requests {
             ),
         );
         if status == "pending" {
-            app.notifier.send(
+            app.notifier.send_about(
                 "request_new",
                 &if kind == "series" {
                     t("Neue Reihen-Anfrage", &[])
@@ -684,6 +686,7 @@ impl Requests {
                 },
                 &format!("{name}: {lbl}"),
                 None,
+                About::request(ids.first().copied()),
             );
         } else {
             search_soon(app, ids.clone());
@@ -1468,7 +1471,7 @@ impl Requests {
                     &[("n", &attempts.to_string()), ("why", why)],
                 ),
             );
-            app.notifier.send(
+            app.notifier.send_about(
                 "request_failed",
                 &t("Buchanfrage fehlgeschlagen", &[]),
                 &format!(
@@ -1477,6 +1480,7 @@ impl Requests {
                     t("„Jetzt suchen“ bei der Anfrage startet die Suche neu.", &[])
                 ),
                 None,
+                About::request(req["id"].as_i64()),
             );
             self.tell(app, &req, &t("Anfrage fehlgeschlagen", &[]), &label(&req));
             return req;
@@ -1835,7 +1839,8 @@ impl Requests {
             .and_then(|p| serde_json::from_str::<Value>(&p).ok())
             .and_then(|p| p["ntfy_topic"].as_str().map(str::to_string));
         if let Some(topic) = topic.filter(|t| !t.is_empty()) {
-            app.notifier.send_to(&topic, title, message);
+            app.notifier
+                .send_to(&topic, title, message, About::request(req["id"].as_i64()));
         }
     }
 

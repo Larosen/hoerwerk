@@ -51,6 +51,7 @@ const books = {
   focus: "",                                 // a job to show (picked on the Werkbank): scrolled to once it is drawn
   queries: {} as Record<string, string>,     // search box contents per job (survive re-renders)
   timer: undefined as number | undefined,
+  linked: "",                                // … asked for in the address (a push message)
   lastJson: "",
   held: false,                               // a redraw waits for an open card menu to close
   unconverted: null as UnconvertedBook[] | null,   // library books that are not one M4B yet
@@ -172,6 +173,13 @@ function renderBooks(): void {
   books.held = false;
   const wanted = books.focus ? d.jobs.find((j) => j.id === books.focus) : undefined;
   if (wanted) books.focus = "";                   // not there yet (the list is older than the job): the next draw
+  else if (books.linked && books.focus === books.linked) {
+    // from an old push message: the job is off the list
+    books.focus = "";
+    books.filter = "all";
+    toast(t("Dieses Hörbuch steht nicht mehr bei den Aufträgen – die Bibliothek zeigt alle fertigen."), "info");
+  }
+  books.linked = "";
   if (wanted?.status === "review") books.filter = "review";         // a check belongs to "Zu prüfen", not among 200 finished
   else if (wanted && !(books.filter === "all" && !(books.hideDone && wanted.status === "done"))
     && !(books.filter === "active" && isActive(wanted.status)) && books.filter !== wanted.status) {
@@ -1848,12 +1856,13 @@ function initBooks(): void {
   $("#enrichCancel").addEventListener("click", () => $<HTMLDialogElement>("#enrichDialog").close());
   if (!IS_ADMIN) return;   // family accounts: search, discover, requests
   // a tidy-up list asked for in the address (a tapped ntfy message: "/books?issue=duplicates") opens right away
-  const issue = new URLSearchParams(location.search).get("issue") || "";
+  const issue = askedFor("books", "issue");
   if (TILES.some((x) => x.key === issue)) {
     books.filter = "library";
     books.libIssue = issue;
-    history.replaceState(history.state, "", location.pathname + location.hash);
   }
+  // … and so does one job ("/books?job=…")
+  books.focus = books.linked = askedFor("books", "job");
   document.addEventListener("click", () => { closeRowMenus(); if (books.held) renderBooks(); });
   document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeRowMenus(); if (books.held) renderBooks(); } });
   $("#scanBtn").addEventListener("click", async () => {

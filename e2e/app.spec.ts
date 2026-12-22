@@ -2064,6 +2064,54 @@ test("Prüfkarte: was an einem Treffer nicht passt, steht oben – und „Übern
   expect(errors.filter((e) => !e.includes("ERR_FAILED"))).toEqual([]);
 });
 
+test("Push-Nachricht antippen: genau dieses Buch, genau diese Anfrage – auch wenn erst die Anmeldung kommt", async ({ browser }) => {
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  const job = (id: string, name: string, status: string) => ({ id, source: `/inbox/${name}`, rel: name, name, origin: "inbox", status,
+    stage: "convert", message: "", progress: 0, files: ["01.mp3"], duration: 3600, hints: {}, candidates: [], match: null, region: "de",
+    dest: null, error: null, converted_info: {}, duplicate: null });
+  const jobs = [job("aaaaaaaaaa", "Ein anderes", "review"), job("ab12cd34ef", "Das gemeinte", "review"), job("cccccccccc", "Kaputt", "failed")];
+  const req = (id: number, status: string) => ({ id, book: { title: `Anfrage ${id}`, authors: ["A"] }, status, created: 1, updated: 1, mine: true, history: [] });
+  await page.route(/\/api\/audiobooks(\?.*)?$/, (r) => r.fulfill({ json: { enabled: true, inbox: "/inbox", library: "/library", inbox_ok: true,
+    library_ok: true, last_scan: 1, scan_note: "", waiting: [], jobs, review: 2 } }));
+  await page.route("**/api/requests", (r) => r.fulfill({ json: { items: [req(6, "searching"), req(7, "available")], may_search: true, pending: 0,
+    quota: { limit: null, used: 0, left: null, period: "month" } } }));
+  await page.route("**/api/events*", (r) => r.abort());                            // no live updates over the mocked lists
+  const errors = watchErrors(page);
+  const card = (id: string) => page.locator(`#bookList .book[data-job="${id}"]`);
+  // the phone is not signed in any more: the sign-in keeps what the message pointed at
+  await page.goto("/books?job=ab12cd34ef");
+  await expect(page).toHaveURL(/\/login\?next=/);
+  await page.locator("#loginForm").getByLabel("Name").fill(ADMIN.name);
+  await page.locator("#loginForm").getByLabel("Passwort").fill(ADMIN.password);
+  await page.locator("#loginForm").getByRole("button", { name: "Anmelden" }).click();
+  await expect(page).toHaveURL(/\/books$/);
+  await expect(page.locator("#bookFilter .chip.on")).toContainText("Zu prüfen");
+  await expect(card("ab12cd34ef")).toHaveClass(/spotlight/);
+  await expect(card("aaaaaaaaaa")).not.toHaveClass(/spotlight/);
+  // the tab used last does not matter
+  await page.locator("#bookFilter").getByRole("button", { name: /Bibliothek/ }).click();
+  await page.goto("/books?job=cccccccccc");
+  await expect(card("cccccccccc")).toHaveClass(/spotlight/);
+  await page.goto("/requests?id=7");
+  await expect(page).toHaveURL(/\/requests$/);
+  await expect(page.locator('#requestList [data-req="7"]')).toHaveClass(/spotlight/);
+  // an old message: the page says that the book or the request is gone, instead of showing just anything
+  await page.goto("/books?job=0123456789");
+  await expect(page.locator(".toast-item")).toContainText("nicht mehr bei den Aufträgen");
+  await page.goto("/requests?id=99");
+  await expect(page.locator(".toast-item")).toContainText("Diese Anfrage gibt es nicht mehr");
+  // nothing but the known details passes the sign-in
+  await ctx.clearCookies();
+  await page.goto("/login?next=" + encodeURIComponent("/books?job=<b>x</b>"));
+  await page.locator("#loginForm").getByLabel("Name").fill(ADMIN.name);
+  await page.locator("#loginForm").getByLabel("Passwort").fill(ADMIN.password);
+  await page.locator("#loginForm").getByRole("button", { name: "Anmelden" }).click();
+  await expect(page).toHaveURL(/\/books$/);
+  expect(errors.filter((e) => !e.includes("ERR_FAILED"))).toEqual([]);
+  await ctx.close();
+});
+
 for (const [label, size] of [["Desktop", { width: 1440, height: 900 }], ["Handy", { width: 390, height: 844 }]] as const) {
   test(`Prüfkarte eines Downloads für eine Anfrage: nur „Falsches Release“ liegt offen, der Rest sagt seine Folge – ${label}`, async ({ page }) => {
     const job = (id: string, name: string, hints: object) => ({ id, source: `/inbox/${name}`, rel: name, name, origin: "inbox", status: "review",

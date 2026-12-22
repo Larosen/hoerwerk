@@ -83,6 +83,16 @@ function setView(view: string): void {
   navigate("/" + view);
 }
 
+/** A detail the address asks for ("/books?job=…", the link of a push message) – read once, then gone from the address:
+ *  going back or reloading later must not jump to it again. */
+function askedFor(view: string, key: string): string {
+  const url = new URL(location.href);
+  const value = url.searchParams.get(key) || "";
+  if (!value || parseRoute(url.pathname).view !== view) return "";
+  history.replaceState(history.state, "", url.pathname + url.hash);
+  return value;
+}
+
 function isAppPath(path: string): boolean {
   return path === "/" || VIEWS.includes(path.split("/").filter(Boolean)[0] || "");
 }

@@ -29,13 +29,40 @@ pub const EVENTS: [(&str, bool, &str); 12] = [
 ];
 const SECRETS: [&str; 2] = ["token", "password"];
 
-/// The page a message is about (tapping it in the ntfy app opens it)
+/// What a message is about: tapping it in the ntfy app opens exactly that.
+#[derive(Clone, Copy)]
+pub enum About<'a> {
+    /// nothing in particular: the page of the event
+    Event,
+    /// a book on its way into the library
+    Job(&'a str),
+    Request(i64),
+    Page(&'static str),
+}
+
+impl About<'_> {
+    /// The request a download was sent for – or no one's.
+    pub fn request(id: Option<i64>) -> Self {
+        id.filter(|r| *r > 0).map_or(About::Event, About::Request)
+    }
+
+    fn page(self, event: &str) -> String {
+        match self {
+            About::Job(id) => format!("/books?job={id}"),
+            About::Request(id) => format!("/requests?id={id}"),
+            About::Page(page) => page.into(),
+            About::Event => event_page(event).into(),
+        }
+    }
+}
+
+/// The page of an event that names no book of its own
 fn event_page(event: &str) -> &'static str {
     match event {
         "request_new" | "request_failed" => "/requests",
-        "filed" | "review" | "duplicate" | "failed" | "download_done" => "/books",
+        "filed" | "review" | "duplicate" | "failed" => "/books",
         "library_duplicates" => "/books?issue=duplicates",
-        "download_sent" | "download_failed" => "/search",
+        "download_sent" | "download_done" | "download_failed" => "/settings/transfers",
         "abs_error" | "plex_error" => "/settings/health",
         _ => "",
     }
@@ -271,6 +298,7 @@ impl Notifier {
         title: &str,
         message: &str,
         prio: Option<i64>,
+        about: About,
     ) -> (String, Value, Vec<(String, String)>) {
         let c = self.load();
         let tags: Vec<&str> = EVENTS.iter().filter(|e| e.0 == event).map(|e| e.2).collect();
@@ -278,17 +306,22 @@ impl Notifier {
                               "priority": prio.unwrap_or_else(|| priority(c.get("priority"))), "tags": tags});
         let link = self.link_base(&c);
         if !link.is_empty() {
-            body["click"] = json!(format!("{link}{}", event_page(event)));
+            body["click"] = json!(format!("{link}{}", about.page(event)));
         }
         (str_of(&c, "url"), body, Self::headers(&c))
     }
 
     /// Send in the background if this event is switched on.
     pub fn send(&self, event: &str, title: &str, message: &str, prio: Option<i64>) {
+        self.send_about(event, title, message, prio, About::Event);
+    }
+
+    /// The same, about one book or one request: the message opens that one.
+    pub fn send_about(&self, event: &str, title: &str, message: &str, prio: Option<i64>, about: About) {
         if !self.wants(event) {
             return;
         }
-        let (url, body, headers) = self.message(event, title, message, prio);
+        let (url, body, headers) = self.message(event, title, message, prio, about);
         let (poster, last, sent) = (self.poster.clone(), self.last_error.clone(), self.sent.clone());
         std::thread::spawn(move || match poster(&url, &body, &headers) {
             Ok(()) => {
@@ -303,7 +336,7 @@ impl Notifier {
     }
 
     /// A message to another topic on the same ntfy server (a family member's own topic).
-    pub fn send_to(&self, topic: &str, title: &str, message: &str) {
+    pub fn send_to(&self, topic: &str, title: &str, message: &str, about: About) {
         if !self.configured() || !valid_topic(topic) {
             return;
         }
@@ -312,7 +345,7 @@ impl Notifier {
             json!({"topic": topic, "title": cut(title, 250), "message": cut(message, 3500), "tags": ["books"]});
         let link = self.link_base(&c);
         if !link.is_empty() {
-            body["click"] = json!(format!("{link}/requests"));
+            body["click"] = json!(format!("{link}{}", about.page("request_new")));
         }
         let (url, headers, poster, topic) = (
             str_of(&c, "url"),
@@ -337,6 +370,7 @@ impl Notifier {
             &t("Hörwerk: Test", &[]),
             &t("Benachrichtigungen funktionieren.", &[]),
             Some(3),
+            About::Event,
         );
         (self.poster)(&url, &body, &headers)?;
         self.sent.fetch_add(1, Ordering::SeqCst);
@@ -426,7 +460,8 @@ pub fn watch_downloads(app: &crate::app::App) -> Vec<String> {
         return Vec::new();
     }
     let since = text::now() - 14.0 * 86400.0;
-    let ours: Vec<String> = {
+    // SABnzbd's id -> the request it was loaded for
+    let sent: std::collections::HashMap<String, Option<i64>> = {
         let c = app.db.lock();
         let Ok(mut st) = c.prepare("SELECT data FROM grabs WHERE time > ?") else {
             return Vec::new();
@@ -435,14 +470,15 @@ pub fn watch_downloads(app: &crate::app::App) -> Vec<String> {
             .map(|rows| {
                 rows.flatten()
                     .filter_map(|d| serde_json::from_str::<Value>(&d).ok())
-                    .filter_map(|v| v["nzo_id"].as_str().map(str::to_string))
+                    .filter_map(|v| Some((v["nzo_id"].as_str()?.to_string(), v["request_id"].as_i64())))
                     .collect()
             })
             .unwrap_or_default()
     };
-    if ours.is_empty() {
+    if sent.is_empty() {
         return Vec::new();
     }
+    let ours: Vec<String> = sent.keys().cloned().collect();
     let Ok(activity) = app.usenet.activity(15) else {
         return Vec::new(); // SABnzbd away for a moment: next time
     };
@@ -454,17 +490,19 @@ pub fn watch_downloads(app: &crate::app::App) -> Vec<String> {
     let items = activity["items"].as_array().cloned().unwrap_or_default();
     let new = downloads_to_tell(&items, &ours, &told);
     for (id, failed, name, error) in &new {
+        let about = About::request(sent.get(id).copied().flatten());
         if *failed {
             let msg = format!("{name}\n{error}");
-            app.notifier.send(
+            app.notifier.send_about(
                 "download_failed",
                 &t("Download fehlgeschlagen", &[]),
                 msg.trim(),
                 Some(4),
+                about,
             );
         } else {
             app.notifier
-                .send("download_done", &t("Download fertig", &[]), name, None);
+                .send_about("download_done", &t("Download fertig", &[]), name, None, about);
             text::info(name, &t("SABnzbd ist fertig – der Eingang übernimmt", &[]));
             app.pipeline.scan_now();
         }
@@ -499,6 +537,48 @@ mod tests {
                 ("a".to_string(), false, "Eins".to_string(), String::new()),
                 ("b".to_string(), true, "Zwei".to_string(), "CRC".to_string())
             ]
+        );
+    }
+
+    /// Tapping a message opens the book or the request it is about, not the tab that was used last.
+    #[test]
+    fn a_message_opens_what_it_is_about() {
+        let n = Notifier::with_poster(
+            Db::memory(),
+            Arc::new(|_: &str, _: &Value, _: &[(String, String)]| Ok(())),
+        );
+        n.update_config(&json!({"url": "https://ntfy.example/familie", "app_url": "https://hw.example/"}))
+            .unwrap();
+        let click = |event: &str, about: About| {
+            n.message(event, "", "", None, about).1["click"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        for event in ["review", "duplicate", "failed", "filed"] {
+            assert_eq!(
+                click(event, About::Job("ab12cd34ef")),
+                "https://hw.example/books?job=ab12cd34ef"
+            );
+        }
+        assert_eq!(
+            click("request_failed", About::Request(7)),
+            "https://hw.example/requests?id=7"
+        );
+        // a download: its request – or the list of downloads when nobody asked for it
+        assert_eq!(
+            click("download_failed", About::request(Some(7))),
+            "https://hw.example/requests?id=7"
+        );
+        for event in ["download_sent", "download_done", "download_failed"] {
+            assert_eq!(
+                click(event, About::request(None)),
+                "https://hw.example/settings/transfers"
+            );
+        }
+        assert_eq!(
+            click("library_duplicates", About::Event),
+            "https://hw.example/books?issue=duplicates"
         );
     }
 

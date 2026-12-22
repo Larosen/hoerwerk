@@ -131,6 +131,15 @@ class Access(ContractTest):
         self.assertEqual(s.request("GET", "/static/app.js")[0], 401)           # no app code before login
         self.assertEqual(s.request("GET", "/static/style.css")[0], 200)
 
+    def test_the_sign_in_keeps_what_a_link_points_at(self):
+        """A tapped push message on a phone that is not signed in any more: "/books?job=…" comes back after the sign-in."""
+        status, headers, _ = self.server.request("GET", "/books?job=ab12cd34ef")
+        self.assertEqual((status, headers["location"]), (303, "/login?next=/books%3Fjob%3Dab12cd34ef"))
+        # nothing breaks out of the address, and a novel is no detail of a page
+        status, headers, _ = self.server.request("GET", "/requests?id=7&next=//evil.example")
+        self.assertEqual(headers["location"], "/login?next=/requests%3Fid%3D7%26next%3D//evil%2Eexample")
+        self.assertEqual(self.server.request("GET", "/books?" + "x" * 300)[1]["location"], "/login?next=/books")
+
     def test_app_pages(self):
         """Every page of the app has its own address (deep links, back and forward) – only the known ones."""
         for path, want in (("/discover", 200), ("/settings", 200), ("/settings/general", 200), ("/settings/logs", 200),

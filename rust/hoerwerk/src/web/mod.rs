@@ -669,7 +669,12 @@ async fn handle(app: Arc<App>, peer: SocketAddr, req: Request) -> Response<Body>
         }
         if let Some(access) = page_access(&path) {
             let Some(user) = session(&app) else {
-                let next: String = percent_encoding::utf8_percent_encode(&path, percent_encoding::NON_ALPHANUMERIC)
+                // with what the link asks for ("/books?job=…" of a push message)
+                let page = match parts.uri.query() {
+                    Some(q) if q.len() <= 200 => format!("{path}?{q}"),
+                    _ => path.clone(),
+                };
+                let next: String = percent_encoding::utf8_percent_encode(&page, percent_encoding::NON_ALPHANUMERIC)
                     .to_string()
                     .replace("%2F", "/");
                 return redirect(&format!("/login?next={next}"));

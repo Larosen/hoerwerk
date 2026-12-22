@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 
 use crate::app::App;
 use crate::audible;
+use crate::notify::About;
 use crate::rx;
 use crate::rx::{is_match, sub};
 use crate::text::{self, t};
@@ -336,18 +337,25 @@ impl Free {
                         "LibriVox",
                         &t("{title} geladen – der Eingang übernimmt", &[("title", &title)]),
                     );
-                    app2.notifier
-                        .send("download_done", &t("Download fertig", &[]), &folder, None);
+                    // not from SABnzbd: the list of downloads does not know it, the inbox does
+                    app2.notifier.send_about(
+                        "download_done",
+                        &t("Download fertig", &[]),
+                        &folder,
+                        None,
+                        About::Page("/books"),
+                    );
                     app2.pipeline.scan_now();
                 }
                 Err(e) => {
                     free.set(&id2, json!({"status": "failed", "error": e}));
                     text::error("LibriVox", &t("{title}: {error}", &[("title", &title), ("error", &e)]));
-                    app2.notifier.send(
+                    app2.notifier.send_about(
                         "download_failed",
                         &t("Download fehlgeschlagen", &[]),
                         &format!("{title}\n{e}"),
                         Some(4),
+                        About::Page("/search"),
                     );
                 }
             }

@@ -176,6 +176,7 @@ const requests = {
   seenBefore: store.get<number>("requestsSeen", 0), // last visit: what arrived after it is "Neu"
   marked: false,
   focus: 0,                                 // a request to show (picked on the Werkbank): scrolled to once it is drawn
+  linked: false,                             // … asked for in the address (a push message)
 };
 
 /** Same key as the server (bookrequests.book_key): ASIN, else title words + author surname. */
@@ -559,6 +560,8 @@ function renderRequests(): void {
   if (requests.focus && !$("#viewRequests").hidden) {
     requests.focus = 0;
     if (wanted) spotlight($("#requestList").querySelector(`[data-req="${wanted.id}"]`));
+    else if (requests.linked) toast(t("Diese Anfrage gibt es nicht mehr."), "info");
+    requests.linked = false;
   }
 }
 
@@ -726,6 +729,8 @@ function releaseRow(r: BookRequest, x: JudgedRelease): HTMLTableRowElement {
 function initRequests(): void {
   requests.filter = store.get("requestFilter", "open");
   if (!(requests.filter in REQ_FILTERS)) requests.filter = "open";
+  requests.focus = Number(askedFor("requests", "id")) || 0;            // "/requests?id=…": the link of a push message
+  requests.linked = requests.focus > 0;
   initReleaseSort($("#releasesSort"), renderReleases);
   // an NZB found by hand (e.g. in the phone's downloads): to SABnzbd, the request follows the download
   const nzb = $<HTMLInputElement>("#releasesNzb");
@@ -757,7 +762,8 @@ function initRequests(): void {
     if ((e as CustomEvent<string>).detail === "requests") loadRequests(); else clearTimeout(requests.timer);
   });
   loadRequestKeys();
-  loadRequests();            // the badge with pending approvals, on every view
+  // the badge with pending approvals, on every view (this page itself loads its list when it is shown)
+  if (parseRoute(location.pathname).view !== "requests") loadRequests();
 }
 
 initRequests();
