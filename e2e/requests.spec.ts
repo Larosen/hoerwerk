@@ -255,3 +255,18 @@ test("Releases-Fenster am Telefon: viele Fassungen stehen eingeklappt, die Relea
   await expect(box.getByText("Sprecher 3")).toBeVisible();
   expect(errors).toEqual([]);
 });
+
+test("Handy: ein langer Autorenname bricht linksbündig um, nicht mittig", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 780 });
+  const author = "Jürgen Überlängstnachname-Schöllhammer-Weißenböck";
+  await page.route(/\/api\/requests(\?.*)?$/, (r) => r.fulfill({ json: { ...EMPTY_LIST,
+    items: [{ id: 1, book: { ...book(1), authors: [author] }, status: "pending", created: 1, updated: 1, mine: true }] } }));
+  await open(page, "/requests");
+  const starts = await page.locator("#requestList .person-link").evaluate((e) => {
+    const range = document.createRange();
+    range.selectNodeContents(e);
+    return [...range.getClientRects()].map((r) => Math.round(r.left));
+  });
+  expect(starts.length).toBeGreaterThan(1);                        // the name does wrap here
+  expect(new Set(starts).size).toBe(1);
+});

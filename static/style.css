@@ -687,7 +687,7 @@ table.users select { height: 28px; }
 .blocked-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
 .blocked-list code { font-size: 13px; }
 /* authors and narrators on cards: a tap opens their books (and following) */
-.person-link { color: inherit; text-decoration-color: color-mix(in srgb, currentColor 35%, transparent); }
+.person-link { color: inherit; text-align: inherit; text-decoration-color: color-mix(in srgb, currentColor 35%, transparent); }
 .person-link:hover { color: var(--accent); }
 .person-follow { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); }
 .person-follow p { margin: 0; }
