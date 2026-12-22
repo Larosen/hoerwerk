@@ -60,6 +60,19 @@ function startLive(): void {
   });
 }
 
+/** Resolves once the connection has made up its mind – open, or failed – and at the latest after `ms`: right after
+ *  the page has loaded it is still on its way, which says nothing about whether it works. */
+function liveSettled(ms = 5000): Promise<void> {
+  const es = live.source;
+  if (!es || live.ok || es.readyState !== EventSource.CONNECTING) return Promise.resolve();
+  return new Promise((resolve) => {
+    const done = (): void => { clearTimeout(timer); resolve(); };
+    const timer = setTimeout(done, ms);
+    es.addEventListener("open", done, { once: true });
+    es.addEventListener("error", done, { once: true });
+  });
+}
+
 // after all scripts registered their topics (a timer could fire between two scripts)
 document.addEventListener("DOMContentLoaded", () => { if (IS_ADMIN) startLive(); });
 

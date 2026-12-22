@@ -315,3 +315,15 @@ test("Anmeldung & Sicherheit: lässt sich der Anbieter nicht laden, steht der Fe
   await expect(page.locator("#ssoSave")).toBeEnabled();
   await expect(page.locator("#ssoState")).toHaveText("Nicht eingerichtet");
 });
+
+test("Systemprüfung direkt geöffnet: die Live-Verbindung wird erst beurteilt, wenn sie sich entschieden hat", async ({ page }) => {
+  await open(page, "/settings/general");
+  // a connection that takes a moment (slow line, far away): the check must not call it broken meanwhile
+  await page.route("**/api/events?*", async (r) => {
+    await new Promise((done) => setTimeout(done, 1500));
+    await r.continue().catch(() => { /* the page was left */ });
+  });
+  await page.goto("/settings/health");
+  await expect(page.locator("#healthList")).toContainText("Live-Aktualisierung funktioniert");
+  await expect(page.locator("#healthList")).not.toContainText("Live-Aktualisierung funktioniert nicht");
+});
