@@ -1670,7 +1670,7 @@ class Processing(ContractTest):
             self.admin.get("/api/library/check")), seconds=90, what="library check")
         self.assertGreaterEqual(status["checked"], 1)
         tiles = {x["key"]: x["count"] for x in status["tiles"]}
-        self.assertEqual(sorted(tiles), ["chapters", "details", "duplicates", "lowrated", "match"])
+        self.assertEqual(sorted(tiles), ["chapters", "details", "duplicates", "folders", "lowrated", "match"])
         self.assertGreaterEqual(tiles["match"], 1)                          # a book without an ASIN is not matched to Audible
         # a tidy-up task keeps only the books that have it – and no scores are sent
         only = self.admin.get("/api/library/books?issue=match&limit=500")["books"]
@@ -3083,6 +3083,200 @@ class Library(unittest.TestCase):
             s.cleanup()
 
 
+class FolderTidy(unittest.TestCase):
+    """The "Ordner" task: folders that are wrong because of how a tool named them – seen in a preview, moved only for the
+    books that are confirmed, and never over anything that is there."""
+
+    def book(self, rel: str, album: str, artist: str) -> str:
+        folder = os.path.join(self.s.library, rel)
+        tone(os.path.join(folder, album + ".m4b"), tags={"album": album, "album_artist": artist, "artist": artist})
+        return folder
+
+    def setUp(self):
+        self.s = Server()
+        lib = self.s.library
+        translated = "Benedict Jacka, Michelle Gyo - Übersetzer"
+        self.book(translated + "/Alex Verus/01 - Fatum", "Fatum", translated)
+        shutil.copy(os.path.join(os.path.dirname(__file__), "golden", "cover.jpg"),
+                    os.path.join(lib, translated, "Alex Verus", "01 - Fatum", "cover.jpg"))
+        self.book(translated + "/Alex Verus/02 - Fluch", "Fluch", translated)
+        self.book("Benedict Jacka/Alex Verus/02 - Fluch", "Fluch", "Benedict Jacka")       # the target is taken
+        self.book("Anna Autorin, Ute Ton - Übersetzer/Buch", "Buch", "Anna Autorin")       # two books, one target
+        self.book("Anna Autorin, Kai Klang - Übersetzer/Buch", "Buch", "Anna Autorin")
+        self.book("Bernd Autor, Ute Ton - Übersetzer/Gone", "Gone", "Bernd Autor")
+        self.book("Karl - Heinz Ott/Ein Buch", "Ein Buch", "Karl - Heinz Ott")             # nothing to do
+        os.makedirs(os.path.join(lib, "Carla Autor"))
+        with open(os.path.join(lib, "Carla Autor", "Datei"), "w") as fh:                   # a file where a folder goes
+            fh.write("x")
+        self.book("Carla Autor, Ute Ton - Übersetzer/Datei", "Datei", "Carla Autor")
+        self.s.start()
+        self.admin = Client(self.s, **ADMIN)
+        self.admin.wait(lambda: self.admin.get("/api/library")["books"] == 8, 30, what="library read")
+
+    def tearDown(self):
+        self.s.cleanup()
+
+    def plan(self):
+        return {i["path"]: i for i in self.admin.get("/api/library/folders")["items"]}
+
+    def tile(self) -> int:
+        """How many books the tile "Ordner" counts."""
+        return next(t["count"] for t in self.admin.get("/api/library/check")["tiles"] if t["key"] == "folders")
+
+    def move(self, *items):
+        return self.admin.call("POST", "/api/library/folders", {"moves": [{"path": i["path"], "target": i["target"]} for i in items]})
+
+    def test_preview_then_move_only_what_was_confirmed(self):
+        lib = self.s.library
+        translated = "Benedict Jacka, Michelle Gyo - Übersetzer"
+        authors = {b["path"]: b["authors"] for b in self.admin.get("/api/library/books")["books"]}
+        self.assertEqual(authors[translated + "/Alex Verus/01 - Fatum"], ["Benedict Jacka"])
+        self.assertEqual(authors["Karl - Heinz Ott/Ein Buch"], ["Karl - Heinz Ott"])
+        plan = self.plan()
+        first = plan[translated + "/Alex Verus/01 - Fatum"]
+        self.assertEqual((first["target"], first["conflict"], first["reasons"]),
+                         ("Benedict Jacka/Alex Verus/01 - Fatum", None, ["translator"]))
+        self.assertEqual(plan[translated + "/Alex Verus/02 - Fluch"]["conflict"]["code"], "exists")
+        self.assertEqual({plan["Anna Autorin, Ute Ton - Übersetzer/Buch"]["conflict"]["code"],
+                          plan["Anna Autorin, Kai Klang - Übersetzer/Buch"]["conflict"]["code"]}, {"same"})
+        self.assertEqual(plan["Carla Autor, Ute Ton - Übersetzer/Datei"]["conflict"]["code"], "exists")
+        self.assertNotIn("Karl - Heinz Ott/Ein Buch", plan)
+        self.assertEqual(self.tile(), len(plan))
+        listed = self.admin.get("/api/library/books?issue=folders")["books"]
+        self.assertEqual({b["path"] for b in listed}, set(plan))
+        self.assertTrue(listed[0]["findings"])
+        # nothing has moved yet
+        self.assertTrue(os.path.isdir(os.path.join(lib, translated, "Alex Verus", "01 - Fatum")))
+
+        # one book gone from the disk since the preview, one conflict asked for anyway
+        gone = plan["Bernd Autor, Ute Ton - Übersetzer/Gone"]
+        shutil.rmtree(os.path.join(lib, os.path.dirname(gone["path"])))
+        self.admin.call("POST", "/api/library/settle", {"paths": [first["path"]], "task": "details"})
+        taken = plan[translated + "/Alex Verus/02 - Fluch"]
+        twin = plan["Anna Autorin, Ute Ton - Übersetzer/Buch"]
+        res = self.move(first, gone, taken, twin)
+        self.assertEqual([m["path"] for m in res["moved"]], [first["path"]])
+        self.assertEqual(sorted(f["path"] for f in res["failed"]), sorted([gone["path"], taken["path"], twin["path"]]))
+        target = os.path.join(lib, "Benedict Jacka", "Alex Verus", "01 - Fatum")
+        self.assertEqual(sorted(os.listdir(target)), ["Fatum.m4b", "cover.jpg"])
+        self.assertFalse(os.path.exists(os.path.join(lib, translated, "Alex Verus", "01 - Fatum")))
+        self.assertTrue(os.path.exists(os.path.join(lib, translated, "Alex Verus", "02 - Fluch", "Fluch.m4b")))
+        self.assertTrue(os.path.exists(os.path.join(lib, "Benedict Jacka", "Alex Verus", "02 - Fluch", "Fluch.m4b")))
+        # the index and what was decided about the book followed it
+        books = {b["path"]: b for b in self.admin.get("/api/library/books")["books"]}
+        self.assertNotIn(first["path"], books)
+        self.assertTrue(books["Benedict Jacka/Alex Verus/01 - Fatum"]["settled"])
+        self.assertTrue(books["Benedict Jacka/Alex Verus/01 - Fatum"]["cover"])
+
+        # the same click again: nothing is moved twice, nothing breaks
+        again = self.move(first)
+        self.assertEqual((again["moved"], len(again["failed"])), ([], 1))
+        self.assertEqual(sorted(os.listdir(target)), ["Fatum.m4b", "cover.jpg"])
+        # a target that is no longer what was shown is refused
+        other = plan["Carla Autor, Ute Ton - Übersetzer/Datei"]
+        res = self.move({**other, "target": "../weg"})
+        self.assertEqual(res["moved"], [])
+
+        # the file that was in the way is removed: the rest moves, and a second run finds nothing left
+        os.remove(os.path.join(lib, "Carla Autor", "Datei"))
+        shutil.rmtree(os.path.join(lib, "Benedict Jacka", "Alex Verus", "02 - Fluch"))
+        shutil.rmtree(os.path.join(lib, "Anna Autorin, Kai Klang - Übersetzer"))
+        self.admin.call("POST", "/api/library/scan", {})
+        self.admin.wait(lambda: not any(i["conflict"] for i in self.plan().values()), 30, what="rescan")
+        res = self.move(*self.plan().values())
+        self.assertEqual(res["failed"], [])
+        self.assertEqual(self.plan(), {})
+        self.assertEqual(self.tile(), 0)
+        self.assertEqual(sorted(os.listdir(lib)),
+                         ["Anna Autorin", "Benedict Jacka", "Carla Autor", "Karl - Heinz Ott"])     # emptied folders are gone
+
+    def test_a_folder_called_fine_is_not_offered_again(self):
+        """Also said of the folder only: nothing else about the book is settled with it."""
+        plan = self.plan()
+        path = "Bernd Autor, Ute Ton - Übersetzer/Gone"
+        self.assertEqual(self.tile(), len(plan))
+        self.assertEqual(self.admin.call("POST", "/api/library/settle", {"paths": [path], "task": "folders"})["changed"], 1)
+        self.assertEqual(set(self.plan()), set(plan) - {path})
+        self.assertEqual(self.tile(), len(plan) - 1)
+        self.assertEqual({b["path"] for b in self.admin.get("/api/library/books?issue=folders")["books"]}, set(plan) - {path})
+        self.assertEqual(self.move(plan[path])["moved"], [])
+        book = {b["path"]: b for b in self.admin.get("/api/library/books")["books"]}[path]
+        self.assertEqual(book["settled"], "folders")
+        self.s.stop()                                                                       # it lasts
+        self.s.start()
+        self.assertEqual(set(self.plan()), set(plan) - {path})
+        self.admin.call("POST", "/api/library/settle", {"paths": [path], "undo": True})
+        self.assertEqual(set(self.plan()), set(plan))
+
+    def test_family_accounts_cannot_use_it(self):
+        self.admin.call("POST", "/api/users", {**FAMILY, "role": "user"})
+        family = Client(self.s, **FAMILY)
+        self.assertEqual(family.call("GET", "/api/library/folders", expect=None)[0], 403)
+        self.assertEqual(family.call("POST", "/api/library/folders", {"moves": []}, expect=None)[0], 403)
+
+
+class OddFolders(unittest.TestCase):
+    """Library entries another tool left odd: a Windows short name, a backslash from an unresolved tag separator, a heap
+    folder, author and title in one folder, "(Ungekürzt)" in a title, two titles under one ASIN."""
+
+    def book(self, rel: str, album: str, artist: str, file: str = "audio.m4b", **tags) -> None:
+        tone(os.path.join(self.s.library, rel, file), tags={"album": album, "album_artist": artist, **tags})
+
+    def setUp(self):
+        self.s = Server()
+        self.book("Benjamin von Stuckrad-Barre/NEBOA1~T", "Noch wach? (Ungekürzt)", "Benjamin von Stuckrad-Barre")
+        self.book("Camilla Läckberg\\/Die Eishexe", "Die Eishexe", "Camilla Läckberg\\")
+        self.book("Div/Irgendwas", "Der Titel (Teil eins)", "Anna Autorin")
+        self.book("Andreas Gruber - Rachefrühling", "Rachefrühling", "Andreas Gruber")
+        self.s.start()
+        self.admin = Client(self.s, **ADMIN)
+        self.admin.wait(lambda: self.admin.get("/api/library")["books"] == 4, 30, what="library read")
+
+    def tearDown(self):
+        self.s.cleanup()
+
+    def books(self, query=""):
+        return {b["path"]: b for b in self.admin.get("/api/library/books" + query)["books"]}
+
+    def test_odd_entries_are_shown_cleanly_and_moved_after_a_preview(self):
+        books = self.books()
+        short = books["Benjamin von Stuckrad-Barre/NEBOA1~T"]
+        self.assertEqual((short["title"], short["unabridged"]), ("Noch wach?", True))
+        self.assertEqual(books["Div/Irgendwas"]["title"], "Der Titel (Teil eins)")
+        self.assertEqual(books["Camilla Läckberg\\/Die Eishexe"]["authors"], ["Camilla Läckberg"])
+        plan = self.admin.get("/api/library/folders")["items"]
+        self.assertEqual(
+            {i["path"]: (i["target"], i["reasons"], i["conflict"]) for i in plan},
+            {"Benjamin von Stuckrad-Barre/NEBOA1~T": ("Benjamin von Stuckrad-Barre/Noch wach", ["shortname"], None),
+             "Camilla Läckberg\\/Die Eishexe": ("Camilla Läckberg/Die Eishexe", ["separator"], None),
+             "Div/Irgendwas": ("Anna Autorin/Der Titel (Teil eins)", ["catchall"], None),
+             "Andreas Gruber - Rachefrühling": ("Andreas Gruber/Rachefrühling", ["flat"], None)})
+        res = self.admin.call("POST", "/api/library/folders",
+                              {"moves": [{"path": i["path"], "target": i["target"]} for i in plan]})
+        self.assertEqual(res["failed"], [])
+        self.assertEqual(self.admin.get("/api/library/folders")["items"], [])
+        self.assertEqual(sorted(os.listdir(self.s.library)),
+                         ["Andreas Gruber", "Anna Autorin", "Benjamin von Stuckrad-Barre", "Camilla Läckberg"])
+
+    def test_one_asin_on_two_titles_is_reported_until_called_fine(self):
+        for n in ("", " 2"):
+            self.book("Tom Autor/True Crime" + n, "True Crime" + n, "Tom Autor", file="audio.mp3",
+                      asin="B0DBMGW97D")
+        self.admin.call("POST", "/api/library/scan", {})
+        both = {"Tom Autor/True Crime", "Tom Autor/True Crime 2"}
+        self.admin.wait(lambda: both <= set(self.books()), 30, what="rescan")
+
+        def shared():
+            return {p for p, b in self.books("?issue=match").items() if "asin_shared" in b["findings"]}
+
+        def reported():
+            self.admin.call("POST", "/api/library/check", {"on": True})     # looks at what is not looked at yet
+            return shared() == both
+        self.admin.wait(reported, 60, what="both reported")
+        self.admin.call("POST", "/api/library/settle", {"paths": sorted(both), "task": "match"})
+        self.assertEqual(shared(), set())
+
+
 def bare_mp3(seconds: float = 1.5) -> bytes:
     """MPEG audio without any tag, to put hand-made tags around it."""
     return subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", f"sine=f=440:d={seconds}", "-ar", "22050",
@@ -3214,7 +3408,8 @@ class Robustness(unittest.TestCase):
               "title", "author", "authors", "asin", "isbn", "region", "language", "note", "uses", "quota", "perms",
               "kind", "target_id", "user_id", "token", "code", "issuer", "client_id", "client_secret", "indexers", "sab",
               "action", "choice", "release", "guid", "series", "book", "books", "works", "auto", "reason", "text",
-              "address", "category", "nzb", "files", "size", "offset", "limit", "keys", "settings", "sources", "theme", "paper")
+              "address", "category", "nzb", "files", "size", "offset", "limit", "keys", "settings", "sources", "theme", "paper",
+              "moves", "target")
     WRONG = ([], {}, 12345678901234567890, -1, True, None, 1.5, "x")
     ODD = ("", "\u0000", "../../../etc/passwd", "<script>alert(1)</script>", "ä😀\u202e", " " * 50, "%00", "-1", "1e309")
     IDS = ("0", "-1", "99999999999999999999", "abc", "%2e%2e", "%00", "%C3%A4", "x" * 300)

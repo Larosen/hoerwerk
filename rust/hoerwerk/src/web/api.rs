@@ -102,6 +102,8 @@ fn handler_for(method: &str, path: &str) -> Handler {
         ("POST", "/api/auth/prefs/test") => h!(super::requests::prefs_test),
         ("GET", "/api/library") => h!(super::library::stats),
         ("GET", "/api/library/books") => h!(super::library::books),
+        ("GET", "/api/library/folders") => h!(super::library::folders),
+        ("POST", "/api/library/folders") => h!(super::library::folders_move),
         ("DELETE", "/api/library/book") => h!(super::library::delete_book),
         ("POST", "/api/library/delete") => h!(super::library::delete_books),
         ("GET", "/api/library/cover") => h!(super::library::cover),

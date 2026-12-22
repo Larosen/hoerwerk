@@ -1,4 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
 
 // Fixes of the inbox and library pages: the own-data dialog keeps what was typed, a batch names the books it could not
 // take. Answers are simulated in the browser (page.route) – the server stays untouched.
@@ -172,4 +175,70 @@ test("„Alle auswählen“ verspricht Löschen nur, wo es danach auch angeboten
   await page.locator("#libRows .lib-check input").first().check();
   await page.locator("#libBar").getByRole("button", { name: "Alle (3)" }).click();
   await expect(page.locator("#confirmText")).toHaveText("Alle 3 Treffer auswählen? Damit lassen sich danach alle auf einmal löschen.");
+});
+
+test("Für dich: die Liste nennt ihr Datum – und sagt während des Neuzusammenstellens, dass noch die alte dasteht", async ({ page }) => {
+  const errors = await open(page);
+  const answer = { items: [{ asin: "B0OLD", title: "Alter Vorschlag", authors: ["Anna Autorin"] }], updated: Date.UTC(2026, 11, 6, 12) / 1000, error: null, running: false, personal: true };
+  await page.route("**/api/discover?*", (r) => r.fulfill({ json: answer }));
+  await page.goto("/discover");
+  await expect(page.locator("#discoverState")).toHaveText("Stand: 06.12.2026");
+  answer.running = true;
+  await page.reload();
+  await expect(page.locator("#discoverState")).toHaveText("Wird neu zusammengestellt … Bis dahin siehst du noch die Vorschläge vom 06.12.2026.");
+  await expect(page.locator("#discoverList")).toContainText("Alter Vorschlag");
+  expect(errors).toEqual([]);
+});
+
+test("Ordner aufräumen: Vorschau mit altem und neuem Ort, verschoben wird nur das Bestätigte – auch am Handy, ohne Erfolgsmeldung bei Serverfehler", async ({ page }) => {
+  const library = join(process.env.E2E_ROOT || "e2e/.run", "library");
+  const wrong = "Tom Autor, Uwe Ton - Übersetzer";
+  const put = (folder: string, album: string, artist: string): void => {
+    mkdirSync(join(library, folder), { recursive: true });
+    execFileSync("ffmpeg", ["-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "sine=f=440:d=1",
+      "-metadata", `album=${album}`, "-metadata", `album_artist=${artist}`, join(library, folder, `${album}.m4b`)]);
+  };
+  put(`${wrong}/Erstes`, "Erstes", wrong);
+  put(`${wrong}/Zweites`, "Zweites", wrong);
+  put("Tom Autor/Zweites", "Zweites", "Tom Autor");          // already there: a conflict
+  try {
+    const errors = await open(page);
+    expect((await page.request.post("/api/library/scan", { headers: OWN, data: {} })).ok()).toBeTruthy();
+    await expect.poll(async () => ((await (await page.request.get("/api/library/folders")).json()) as { items: unknown[] }).items.length).toBe(2);
+    await page.setViewportSize({ width: 390, height: 780 });
+    await page.goto("/books?issue=folders");
+    await page.getByRole("button", { name: "Vorschau ansehen …" }).click();
+    const d = page.locator("#foldersDialog");
+    await expect(d.locator(".folder-move")).toHaveCount(2);
+    await expect(d.locator(".folder-move").first()).toContainText("Tom Autor/Erstes");
+    await expect(d.locator(".folder-move").nth(1)).toContainText("Am Ziel liegt schon etwas: Tom Autor/Zweites");
+    await expect(d.locator(".folder-move").nth(1).locator("input")).toBeDisabled();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+    // the server refuses: said, no success, the dialog stays and nothing has moved
+    await page.route("**/api/library/folders", (r) => r.request().method() === "POST" ? r.fulfill({ status: 500, json: { error: "Platte voll" } }) : r.continue());
+    await d.getByRole("button", { name: "1 Buch verschieben" }).click();
+    await expect(page.locator(".toast-item").filter({ hasText: "Platte voll" })).toBeVisible();
+    await expect(page.locator(".toast-item").filter({ hasText: "verschoben" })).toHaveCount(0);
+    await expect(d).toBeVisible();
+    expect(existsSync(join(library, wrong, "Erstes", "Erstes.m4b"))).toBeTruthy();
+    await page.unroute("**/api/library/folders");
+    await d.getByRole("button", { name: "1 Buch verschieben" }).click();
+    await expect(page.locator(".toast-item").filter({ hasText: "1 Buch verschoben" })).toBeVisible();
+    await expect(d).not.toBeVisible();
+    expect(existsSync(join(library, "Tom Autor", "Erstes", "Erstes.m4b"))).toBeTruthy();
+    expect(existsSync(join(library, wrong, "Zweites", "Zweites.m4b"))).toBeTruthy();
+    // the one that cannot move is fine as it is: off the list, and the tile with it
+    const settled = page.waitForRequest((r) => r.url().endsWith("/api/library/settle"));
+    await page.locator("#libRows .lib-check input").first().check();
+    await page.locator("#libBar").getByRole("button", { name: "Passt so" }).click();
+    expect((await settled).postDataJSON()).toEqual({ paths: [`${wrong}/Zweites`], undo: false, task: "folders" });
+    await expect(page.locator(".toast-item").filter({ hasText: "1 Hörbuch bleibt, wie es ist" })).toBeVisible();
+    await expect.poll(async () => ((await (await page.request.get("/api/library/folders")).json()) as { items: unknown[] }).items.length).toBe(0);
+    expect(errors).toEqual([]);
+  } finally {
+    await page.request.post("/api/library/settle", { headers: OWN, data: { paths: [`${wrong}/Zweites`], undo: true } });
+    rmSync(join(library, wrong), { recursive: true, force: true });
+    rmSync(join(library, "Tom Autor"), { recursive: true, force: true });
+    await page.request.post("/api/library/scan", { headers: OWN, data: {} });
+  }
 });

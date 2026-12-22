@@ -901,7 +901,7 @@ pub fn rename_tracks(folder: &Path, files: &[String], names: &[String]) -> std::
     Ok(out)
 }
 
-fn remove_empty_parents(path: &Path, stop: &Path) {
+pub(crate) fn remove_empty_parents(path: &Path, stop: &Path) {
     let stop = real(stop);
     let mut path = real(path);
     while path.starts_with(&stop) && path != stop {
@@ -923,7 +923,7 @@ fn remove_empty_parents(path: &Path, stop: &Path) {
 
 /// Move a file or folder. Another disk: a hidden copy next to the target, renamed when complete – the target only
 /// ever appears whole, and a failed copy leaves nothing behind (the source stays as it was).
-fn move_path(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(crate) fn move_path(from: &Path, to: &Path) -> std::io::Result<()> {
     if let Some(p) = to.parent() {
         std::fs::create_dir_all(p)?;
     }
@@ -3535,6 +3535,41 @@ impl Pipeline {
             self.discard_source(app, &slot);
         }
         Ok(slot)
+    }
+
+    /// Held while files of the library are changed by hand, so two changes never cross.
+    pub fn file_guard(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.file_lock.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Whether a job that is running or waits for a decision works with files below `folder`.
+    pub fn works_in(&self, folder: &Path) -> bool {
+        self.all().iter().any(|x| {
+            let j = x.lock();
+            (ACTIVE.contains(&j.status.as_str()) || j.status == "review")
+                && (Path::new(&j.source).starts_with(folder)
+                    || j.dest.as_deref().is_some_and(|d| Path::new(d).starts_with(folder)))
+        })
+    }
+
+    /// A library folder moved: the jobs that name it (their source, where they filed it) name the new place.
+    pub fn follow_move(&self, app: &App, old: &Path, new: &Path) {
+        let mut changed = false;
+        for slot in self.all() {
+            let mut j = slot.lock();
+            if let Ok(rest) = Path::new(&j.source).strip_prefix(old) {
+                j.source = new.join(rest).display().to_string().trim_end_matches('/').to_string();
+                changed = true;
+            }
+            if let Some(rest) = j.dest.as_deref().and_then(|d| Path::new(d).strip_prefix(old).ok()) {
+                let to = new.join(rest).display().to_string().trim_end_matches('/').to_string();
+                j.dest = Some(to);
+                changed = true;
+            }
+        }
+        if changed {
+            self.save(app);
+        }
     }
 
     /// Delete a book from the library (admin, or whoever asked for it): moved to `_ersetzt` in the inbox or deleted,

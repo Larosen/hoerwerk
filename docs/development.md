@@ -33,7 +33,7 @@ against the source and against the finished Docker image.
 | Jobs | `engine.rs`, `pipeline.rs`, `uploads.rs` |
 | Audio | `encoder.rs`, `chapters.rs`, `quality.rs`, `media.rs`; `rust/hw-run`, `docker/build-ffmpeg.sh` |
 | Metadata | `audible.rs`, `links.rs`, `tagger.rs`, `rust/hw-tags` |
-| Library & downloads | `filing.rs`, `library.rs`, `usenet.rs`, `releases.rs`, `matching.rs` (does a release name this book?), `edition.rs`, `packs.rs`, `requests.rs` |
+| Library & downloads | `filing.rs`, `library.rs`, `folders.rs` (moving books whose folder is wrong, after a preview), `usenet.rs`, `releases.rs`, `matching.rs` (does a release name this book?), `edition.rs`, `packs.rs`, `requests.rs` |
 | Accounts & security | `accounts.rs`, `invites.rs`, `totp.rs`, `authlog.rs` |
 | Notifications & log | `notify.rs`, `text.rs` |
 | Media servers & listening | `mediaservers.rs`, `listening.rs`, `stats.rs` |

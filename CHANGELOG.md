@@ -5,6 +5,10 @@ What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`)
 
 ## Unreleased
 
+### Added
+- **A *Folder* task under *To tidy up*:** it lists books whose folder is wrong because of how another tool named it – a translator among the authors, a Windows short name ("NEBOA1~T"), a stray backslash, a heap like "Div", or author and title in one folder. A preview shows where each book is and where it would go; only the books you confirm are moved, and nothing is ever overwritten. *Fine as it is* takes a folder off the list for good.
+- **One ASIN on two different books is reported** under *Match*: "True Crime Neuseeland" and "True Crime Neuseeland 2" cannot both be the same title at Audible.
+
 ### Changed
 - **The list of audiobook jobs is small:** it was sent whole with every change and every percent of a conversion – about 2 MB with 200 finished jobs, on a phone too. It now holds what is open and the 25 finished last (*Show more* brings the others), without the hits and files only an opened job shows; a running conversion sends just its numbers. In a test with 200 finished books that is 27 KB instead of 1.7 MB. All longer answers of the server are sent compressed as well. What is open now stands above what is finished.
 
@@ -15,6 +19,10 @@ What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`)
 - **The workbench and the request lead to the open review:** a book waiting for your decision was missing in the workbench (only those with a request showed up, as "waiting"), and a click on it went to the library. Books waiting for you now come first, say *Waiting for you*, and open the review card directly; the request card offers *Review now* instead of the release list.
 - **A push message opens what it is about:** "needs a look", "already in the library", "failed" and "filed" opened the audiobooks page at whatever tab was used last, and a download's message opened the search. They now open that very book or request (`/books?job=…`, `/requests?id=…`), downloads nobody asked for the list of downloads – also when you have to sign in first. If the book or request is gone by then, the page says so.
 - **Open requests are searched once a day, not once per indexer:** with two indexers in feed mode each one's daily copy was renewed at its own hour, and every renewal searched all open requests again. All copies are now renewed in one pass.
+- **Translators are no authors:** names that tags and folders mark as translator, editor or illustrator are no longer listed as authors of a book in the library.
+- **"For you" no longer goes stale:** the personal lists are renewed daily in the background instead of only when somebody opens them, they show the date they were put together, and while a new one is made the page says that you still see the old one.
+- **A book you have in another edition is no longer suggested** in *Discover* – also when the library's title carries the subtitle and the shop's does not.
+- **"(Ungekürzt)" is no longer part of a title** in the library; the detail view shows it as the edition. A backslash left over from tags ("Name\") is no longer part of an author's name.
 - **Late answers no longer overwrite what you opened since:** in *Discover* (another tab), in the person and series windows, and in the list of requests, where a slow answer brought a deleted request back for a moment. *Following* also no longer shows the cards of the tab before.
 - **The person window starts afresh:** the tick for automatic requests and the follow state of the person before no longer carry over.
 - **Statistics count declined requests only as declined** – not as audiobooks asked for, nor towards languages and genres.

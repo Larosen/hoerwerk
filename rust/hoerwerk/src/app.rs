@@ -529,7 +529,16 @@ impl crate::discover::Env for App {
         out
     }
     fn owned(&self, book: &Value) -> bool {
-        !self.library.find(book).is_empty()
+        self.library.owns(book)
+    }
+    fn active_users(&self) -> Vec<i64> {
+        let since = crate::text::now() - 30.0 * 86400.0;
+        self.accounts
+            .list(&self.db)
+            .iter()
+            .filter(|u| u["disabled"] != true && u["last_seen"].as_f64().is_some_and(|t| t > since))
+            .filter_map(|u| u["id"].as_i64())
+            .collect()
     }
     fn library_seeds(&self) -> Vec<Value> {
         let mut all: Vec<Value> = self
