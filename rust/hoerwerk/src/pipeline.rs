@@ -901,7 +901,7 @@ pub fn rename_tracks(folder: &Path, files: &[String], names: &[String]) -> std::
     Ok(out)
 }
 
-fn remove_empty_parents(path: &Path, stop: &Path) {
+pub(crate) fn remove_empty_parents(path: &Path, stop: &Path) {
     let stop = real(stop);
     let mut path = real(path);
     while path.starts_with(&stop) && path != stop {
@@ -923,7 +923,7 @@ fn remove_empty_parents(path: &Path, stop: &Path) {
 
 /// Move a file or folder. Another disk: a hidden copy next to the target, renamed when complete – the target only
 /// ever appears whole, and a failed copy leaves nothing behind (the source stays as it was).
-fn move_path(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(crate) fn move_path(from: &Path, to: &Path) -> std::io::Result<()> {
     if let Some(p) = to.parent() {
         std::fs::create_dir_all(p)?;
     }
@@ -3537,6 +3537,41 @@ impl Pipeline {
         Ok(slot)
     }
 
+    /// Held while files of the library are changed by hand, so two changes never cross.
+    pub fn file_guard(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.file_lock.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// Whether a job that is running or waits for a decision works with files below `folder`.
+    pub fn works_in(&self, folder: &Path) -> bool {
+        self.all().iter().any(|x| {
+            let j = x.lock();
+            (ACTIVE.contains(&j.status.as_str()) || j.status == "review")
+                && (Path::new(&j.source).starts_with(folder)
+                    || j.dest.as_deref().is_some_and(|d| Path::new(d).starts_with(folder)))
+        })
+    }
+
+    /// A library folder moved: the jobs that name it (their source, where they filed it) name the new place.
+    pub fn follow_move(&self, app: &App, old: &Path, new: &Path) {
+        let mut changed = false;
+        for slot in self.all() {
+            let mut j = slot.lock();
+            if let Ok(rest) = Path::new(&j.source).strip_prefix(old) {
+                j.source = new.join(rest).display().to_string().trim_end_matches('/').to_string();
+                changed = true;
+            }
+            if let Some(rest) = j.dest.as_deref().and_then(|d| Path::new(d).strip_prefix(old).ok()) {
+                let to = new.join(rest).display().to_string().trim_end_matches('/').to_string();
+                j.dest = Some(to);
+                changed = true;
+            }
+        }
+        if changed {
+            self.save(app);
+        }
+    }
+
     /// Delete a book from the library (admin, or whoever asked for it): moved to `_ersetzt` in the inbox or deleted,
     /// as set for replaced originals. `rel` is the book's folder (or file) relative to the library.
     pub fn delete_from_library(&self, app: &Arc<App>, rel: &str) -> Res<String> {
@@ -4581,7 +4616,7 @@ impl Pipeline {
         if (dur - aud).abs() > (0.02 * aud).max(2.0) {
             slot.say(&t(
                 "Audible-Kapitel passen nicht (Laufzeit weicht {diff} % ab) – behalte eigene",
-                &[("diff", &format!("{:.1}", diff * 100.0))],
+                &[("diff", &crate::settings::number((diff * 1000.0).round() / 10.0))],
             ));
             return Ok(());
         }
@@ -4922,34 +4957,40 @@ impl Pipeline {
         true
     }
 
+    /// The job failed: its files go to `_failed`, and only then it says so – with the place they are in now. Told
+    /// before, "try again" was offered for a folder that was just being moved.
     fn fail(&self, slot: &JobRef, msg: &str) {
         let (id, origin, source, rel) = {
             let mut j = slot.lock();
-            j.status = "failed".into();
-            j.error = Some(msg.to_string());
-            j.say(&t("Fehler: {error}", &[("error", msg)]), None, "error");
             j.m4b = None;
             (j.id.clone(), j.origin.clone(), j.source.clone(), j.rel.clone())
         };
         self.cleanup_work(&id);
         let src = Path::new(&source);
-        if origin == "inbox" && src.exists() {
+        let moved = (origin == "inbox" && src.exists()).then(|| {
             let target = filing::free_path(&self.inbox.join("_failed").join(&rel));
-            match move_path(src, &target) {
-                Ok(()) => {
-                    remove_empty_parents(src.parent().unwrap_or(Path::new("")), &self.inbox);
-                    let mut j = slot.lock();
-                    j.dest = Some(target.display().to_string());
-                    if target.is_dir() {
-                        let _ = std::fs::write(target.join("FEHLER.txt"), format!("{msg}\n\n{}\n", j.log.join("\n")));
-                    }
+            move_path(src, &target).map(|()| {
+                remove_empty_parents(src.parent().unwrap_or(Path::new("")), &self.inbox);
+                target
+            })
+        });
+        let mut j = slot.lock();
+        j.say(&t("Fehler: {error}", &[("error", msg)]), None, "error");
+        match moved {
+            Some(Ok(target)) => {
+                if target.is_dir() {
+                    let _ = std::fs::write(target.join("FEHLER.txt"), format!("{msg}\n\n{}\n", j.log.join("\n")));
                 }
-                Err(e) => slot.say(&t(
-                    "Verschieben nach _failed fehlgeschlagen: {error}",
-                    &[("error", &e.to_string())],
-                )),
+                j.dest = Some(target.display().to_string());
             }
+            Some(Err(e)) => j.info(&t(
+                "Verschieben nach _failed fehlgeschlagen: {error}",
+                &[("error", &e.to_string())],
+            )),
+            None => {}
         }
+        j.error = Some(msg.to_string());
+        j.status = "failed".into();
     }
 }
 

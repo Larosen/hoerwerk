@@ -159,7 +159,7 @@ function liveInfo(r: BookRequest, prefix = ""): HTMLElement | null {
 const REQ_FILTERS: Record<string, [() => string, RequestStatus[]]> = {
   open: [() => t("Offen"), ["pending", "searching", "downloading", "processing"]],
   available: [() => t("Verfügbar"), ["available"]],
-  problems: [() => t("Abgelehnt / Fehlgeschlagen"), ["declined", "failed"]],
+  problems: [() => t("Probleme"), ["declined", "failed"]],       // declined or failed – short enough for the phone
   all: [() => t("Alle"), []],
 };
 
@@ -235,6 +235,9 @@ function volumeLabel(b: Book): string {
   return b.series_position ? t("Band {n}", { n: b.series_position }) : "";
 }
 
+/** The series asked for last: the answer for one opened before must not fill the window when it arrives later. */
+let seriesRun = 0;
+
 /** The volumes of a series to tick: what is in the library or asked for already can't be ticked. */
 async function openSeries(b: Book): Promise<void> {
   const d = $<HTMLDialogElement>("#seriesDialog");
@@ -246,10 +249,12 @@ async function openSeries(b: Book): Promise<void> {
   ok.textContent = t("Anfragen|Verb");
   d.returnValue = "";
   if (!d.open) d.showModal();
+  const mine = ++seriesRun;
   let res: SeriesAnswer;
   try {
     res = await api<SeriesAnswer>("POST", "/api/search/series", { asin: b.series_asin, region: b.region || "", language: bookLangCode(b) });
-  } catch (e) { $("#seriesInfo").textContent = errMsg(e); return; }
+  } catch (e) { if (mine === seriesRun) $("#seriesInfo").textContent = errMsg(e); return; }
+  if (mine !== seriesRun) return;
   $("#seriesTitle").replaceChildren(el("span", {}, t("Reihe „{series}“", { series: res.series.title || b.series || "" })), " ", langTag(b) || "");
   const rows = res.books.map((v) => {
     const state = (v.requested || requests.keys[requestKey(v)]) as RequestStatus | undefined;
@@ -614,12 +619,14 @@ async function clearAvailable(done: BookRequest[]): Promise<void> {
 async function loadRequests(): Promise<void> {
   clearTimeout(requests.timer);
   await loadList($("#requestList"), async () => {
-    requests.data = await api<RequestList>("GET", "/api/requests");
+    // only the newest answer counts: one asked before a change (approve, delete) would show the old state again
+    requests.data = await api<RequestList>("GET", "/api/requests", undefined, { key: "requests" });
     for (const r of requests.data.items) requests.keys[requestKey(r.book)] = r.status;
     renderRequests();
   }, { count: 4, quiet: true });                    // polled: a failed round keeps the last state
   const busy = requests.data?.items.some((r) => ["searching", "downloading", "processing"].includes(r.status));
   const live = requests.data?.items.some((r) => r.live);
+  clearTimeout(requests.timer);                     // overlapping loads must not start a second round of polling
   if (!$("#viewRequests").hidden) requests.timer = setTimeout(loadRequests, live ? 5000 : busy ? 8000 : 30000);
 }
 

@@ -499,3 +499,32 @@ test("Server scheitert beim Laden: keine Seite lädt ewig, behauptet Falsches od
   expect(found).toEqual([]);
   expect(problems.filter((p) => !p.includes("500") && !p.includes(MESSAGE))).toEqual([]);
 });
+
+test("Rundgang durch die Vorschau „Ordner verschieben“: breit und am Handy, deutsch und englisch", async ({ browser }) => {
+  const long = "Ein sehr langer Autorenname, Und Noch Ein Name - Übersetzer/Eine lange Reihe mit vielen Wörtern/01 - Ein Titel, der nicht enden will";
+  const items = [
+    { path: long, target: "Ein sehr langer Autorenname/Ein Titel", title: "Ein Titel", reasons: ["translator"], conflict: null },
+    { path: "A/B", target: "C/D", title: "B", reasons: ["translator"], conflict: { code: "exists", other: long } },
+  ];
+  const found: string[] = [];
+  const admin = await signIn(browser, ADMIN, WIDE);
+  try {
+    for (const language of ["de", "en"]) {
+      expect((await admin.page.request.put("/api/settings", { headers: OWN, data: { language } })).status()).toBe(200);
+      for (const [label, options] of [["wide", WIDE], ["phone", PHONE]] as const) {
+        const { ctx, page, problems, quiet } = await signIn(browser, ADMIN, options);
+        await page.route("**/api/library/folders", (r) => r.fulfill({ json: { items } }));
+        await page.goto("/books");
+        await page.evaluate(() => (window as unknown as { previewFolders: () => Promise<void> }).previewFolders());
+        await expect(page.locator("#foldersDialog .folder-move")).toHaveCount(2);
+        await quiet();
+        found.push(...[...problems, ...(await inspect(page))].map((i) => `${language} ${label}: ${i}`));
+        await ctx.close();
+      }
+    }
+  } finally {
+    expect((await admin.page.request.put("/api/settings", { headers: OWN, data: { language: "de" } })).status()).toBe(200);
+    await admin.ctx.close();
+  }
+  expect(found).toEqual([]);
+});

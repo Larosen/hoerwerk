@@ -88,7 +88,12 @@ pub async fn works(app: Arc<App>, req: Req, _: Params) -> Reply {
     let (a, k, n, l) = (app.clone(), kind.clone(), name.clone(), language.clone());
     match blocking(move || follows::works(&a, &k, &n, &l, &region)).await {
         Ok(books) => {
-            let follow = follows::find(&app, uid(&req), &kind, &name).map(|f| follows::public(&f));
+            let spelled = follows::shop_spelling(&books, &kind, &name).unwrap_or_else(|| name.clone());
+            // the database ignores capitals for plain letters only: a follow stored as "özdemir" is found as typed
+            let follow = follows::find(&app, uid(&req), &kind, &spelled)
+                .or_else(|| follows::find(&app, uid(&req), &kind, &name))
+                .map(|f| follows::public(&f));
+            let name = spelled;
             json_reply(
                 json!({"kind": kind, "name": name, "language": language, "follow": follow,
                               "books": super::search::for_browser(&app, &req, &books)}),

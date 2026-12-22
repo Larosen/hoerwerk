@@ -5,6 +5,10 @@ What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`)
 
 ## Unreleased
 
+### Added
+- **A *Folder* task under *To tidy up*:** it lists books whose folder is wrong because of how another tool named it – a translator among the authors, a Windows short name ("NEBOA1~T"), a stray backslash, a heap like "Div", or author and title in one folder. A preview shows where each book is and where it would go; only the books you confirm are moved, and nothing is ever overwritten. *Fine as it is* takes a folder off the list for good.
+- **One ASIN on two different books is reported** under *Match*: "True Crime Neuseeland" and "True Crime Neuseeland 2" cannot both be the same title at Audible.
+
 ### Changed
 - **The list of audiobook jobs is small:** it was sent whole with every change and every percent of a conversion – about 2 MB with 200 finished jobs, on a phone too. It now holds what is open and the 25 finished last (*Show more* brings the others), without the hits and files only an opened job shows; a running conversion sends just its numbers. In a test with 200 finished books that is 27 KB instead of 1.7 MB. All longer answers of the server are sent compressed as well. What is open now stands above what is finished.
 
@@ -15,6 +19,28 @@ What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`)
 - **The workbench and the request lead to the open review:** a book waiting for your decision was missing in the workbench (only those with a request showed up, as "waiting"), and a click on it went to the library. Books waiting for you now come first, say *Waiting for you*, and open the review card directly; the request card offers *Review now* instead of the release list.
 - **A push message opens what it is about:** "needs a look", "already in the library", "failed" and "filed" opened the audiobooks page at whatever tab was used last, and a download's message opened the search. They now open that very book or request (`/books?job=…`, `/requests?id=…`), downloads nobody asked for the list of downloads – also when you have to sign in first. If the book or request is gone by then, the page says so.
 - **Open requests are searched once a day, not once per indexer:** with two indexers in feed mode each one's daily copy was renewed at its own hour, and every renewal searched all open requests again. All copies are now renewed in one pass.
+- **Translators are no authors:** names that tags and folders mark as translator, editor or illustrator are no longer listed as authors of a book in the library.
+- **"For you" no longer goes stale:** the personal lists are renewed daily in the background instead of only when somebody opens them, they show the date they were put together, and while a new one is made the page says that you still see the old one.
+- **A book you have in another edition is no longer suggested** in *Discover* – also when the library's title carries the subtitle and the shop's does not.
+- **"(Ungekürzt)" is no longer part of a title** in the library; the detail view shows it as the edition. A backslash left over from tags ("Name\") is no longer part of an author's name.
+- **A failed job is shown as failed once its files lie in `_failed`:** it said so a moment earlier, so *Try again* could be pressed while the folder was still being moved.
+- **Unsaved settings are no longer lost silently:** leaving a settings page with changes – for another area or page, with *Back* or by closing the tab – now asks first.
+- **Accounts on narrower screens:** *Password* and *Delete account* were cut off; where the table does not fit, each account is now a card of its own.
+- **Indexer fields at laptop widths:** name, address and key were squeezed until they were unreadable. They now stack by the space they have.
+- **Numbers follow the language:** ratings, file sizes and the download speed have a comma in German and a point in English; no speed is shown while nothing loads.
+- **Tabs and menus:** *Jobs* counts only what is open, *To review* comes first while something waits, the tabs of the requests fit a phone (*Declined / failed* is now *Problems*), and the chosen settings area scrolls into view.
+- **The log page really shows the last 3,000 entries** – it only got 1,000.
+- **Search:** a series is offered above the hits only when title, series or author fit what you typed.
+- **Followed names take the shop's spelling:** "Andreas gruber" becomes "Andreas Gruber".
+- **Hits from the German National Library:** no more "von …" or a broadcaster as the author, no empty runtime, and the library is not named twice.
+- The rating on the shelf is no longer cut off, and the settings no longer call the download sources "off by default".
+- **Late answers no longer overwrite what you opened since:** in *Discover* (another tab), in the person and series windows, and in the list of requests, where a slow answer brought a deleted request back for a moment. *Following* also no longer shows the cards of the tab before.
+- **The person window starts afresh:** the tick for automatic requests and the follow state of the person before no longer carry over.
+- **Statistics count declined requests only as declined** – not as audiobooks asked for, nor towards languages and genres.
+- **The system check no longer calls live updates broken** while the connection is still opening.
+- **The library's *Select all* mentions deleting only where it is offered.**
+- **English interface:** reasons the server noted earlier are translated on the review card, in "Already in the library: … (same author and title)" and on the cards under *Following*.
+- **On a phone** a long author name on a request card wraps left aligned, and long buttons on the card of a double wrap instead of running out of it.
 - **The main menu between 780 and 900 pixels:** the items were stretched over the whole width and unevenly high. They stand below each other again, as on wider screens.
 - **Books no longer come back under *Chapters* because the rules got better:** the check listed every book whose chapter names today's rules would write differently – "1. Kapitel", "Kap. 6 Das Kabinett" or "Chapter 1" are fine to read and were listed all the same (35 books in one library after 1.4.0). It now lists only what is wrong with a name: the book's title repeated, a bare track number, a catalogue id, nothing at all. The preview still offers the tidier form for a book you pick yourself.
 - ***Fine as it is* works under *Chapters*:** the button was offered there, but the book stayed on the list. It is a decision of its own – about the chapters only, kept over restarts and updates; an own cover does not make it, and earlier decisions about the match are not extended to it.

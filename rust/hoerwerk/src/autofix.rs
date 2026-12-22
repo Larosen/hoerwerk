@@ -105,6 +105,15 @@ impl Autofix {
         self.stop.store(true, Ordering::SeqCst);
     }
 
+    /// A book folder moved: what was tried for it counts for its new place.
+    pub fn relocate(&self, db: &Db, old: &str, new: &str) {
+        let tried = self.lock().remove(old);
+        if let Some(t) = tried {
+            self.lock().insert(new.to_string(), t);
+            self.save(db);
+        }
+    }
+
     fn save(&self, db: &Db) {
         let map: serde_json::Map<String, Value> = self
             .lock()

@@ -4,6 +4,7 @@ import { expect, test, type Page } from "@playwright/test";
 // answers of the connection tests. Services and slow or failing answers are simulated in the browser (page.route).
 
 declare const live: { ok: boolean };
+declare const router: { asking: boolean };
 
 const ADMIN = { name: "admin", password: "E2E-Admin-Kaffee-1" };
 const OWN = { "X-Requested-With": "Hoerwerk" };
@@ -61,6 +62,9 @@ test("Eine leere Zahl wird am Feld gemeldet, und das ntfy-Thema ebenfalls – au
   expect((await (await page.request.get("/api/notify")).json()).topic).toBe("");
   await page.locator(`${FORM} [name=ntfy_topic]`).fill("");
   await page.locator(`#settingsNav a[data-section=library]`).click();
+  await page.locator("#confirmDialog[open] button[value=ok]").click();    // the address was not saved: thrown away
+  // one request carries both parts – put a change into the notification fields behind the page on show
+  await page.locator(`${FORM} [name=ntfy_url]`).evaluate((i: HTMLInputElement) => { i.value = "http://127.0.0.1:9"; });
   await page.locator(`${FORM} [name=ab_settle]`).fill("");
   await save(page);
   await expect(page.locator(`${FORM} [name=ab_settle]`)).toHaveAttribute("aria-invalid", "true");
@@ -314,4 +318,195 @@ test("Anmeldung & Sicherheit: lässt sich der Anbieter nicht laden, steht der Fe
   await page.locator("#ssoState .sso-retry").click();
   await expect(page.locator("#ssoSave")).toBeEnabled();
   await expect(page.locator("#ssoState")).toHaveText("Nicht eingerichtet");
+});
+
+test("Systemprüfung direkt geöffnet: die Live-Verbindung wird erst beurteilt, wenn sie sich entschieden hat", async ({ page }) => {
+  await open(page, "/settings/general");
+  // a connection that takes a moment (slow line, far away): the check must not call it broken meanwhile
+  await page.route("**/api/events?*", async (r) => {
+    await new Promise((done) => setTimeout(done, 1500));
+    await r.continue().catch(() => { /* the page was left */ });
+  });
+  await page.goto("/settings/health");
+  await expect(page.locator("#healthList")).toContainText("Live-Aktualisierung funktioniert");
+  await expect(page.locator("#healthList")).not.toContainText("Live-Aktualisierung funktioniert nicht");
+});
+
+test("Englisch: Gründe, die der Server früher notiert hat, stehen auch auf Englisch da", async ({ page }) => {
+  await open(page, "/settings/general");
+  await put(page, { language: "en" });
+  try {
+    await page.reload();
+    const words = await page.evaluate(() => (window as unknown as { recorded: (s: string) => string }).recorded(
+      "Schon in der Bibliothek: Funke/Tintenherz (2003) (gleicher Autor und Titel) – bitte entscheiden"));
+    expect(words).toBe("Already in the library: Funke/Tintenherz (2003) (same author and title) – please decide");
+    await page.route("**/api/follows", (r) => r.fulfill({ json: { follows: [{ id: 1, kind: "author", name: "Ida", language: "de", auto: false,
+      since: 1, checked: 1, added: 0, recent: [], fresh: [], note: "Audible nicht erreichbar: timeout" }] } }));
+    await page.evaluate(() => localStorage.setItem("br:discoverSection", JSON.stringify("follows")));
+    await page.goto("/discover");
+    await expect(page.locator(".follow-card .err")).toHaveText("Audible unreachable: timeout");
+  } finally {
+    await put(page, { language: "de" });
+    await page.evaluate(() => localStorage.removeItem("br:discoverSection"));
+  }
+});
+
+test("Englisch, Handy: die Prüfkarte nennt ihre Gründe auf Englisch, ihre langen Knöpfe bleiben in der Karte", async ({ page }) => {
+  await open(page, "/settings/general");
+  await put(page, { language: "en" });
+  try {
+    await page.setViewportSize({ width: 390, height: 844 });
+    const job = (id: string, extra: object) => ({ id, source: `/inbox/${id}`, rel: id, name: id, origin: "inbox", status: "review", stage: "finish",
+      message: "", progress: 0, file_count: 1, candidate_count: 0, candidates: [], duration: 3600, hints: {}, match: null, region: "de", dest: null,
+      error: null, converted_info: {}, duplicate: null, ...extra });
+    await page.route(/\/api\/audiobooks(\?.*)?$/, (r) => r.fulfill({ json: { enabled: true, inbox: "/inbox", library: "/library", inbox_ok: true,
+      library_ok: true, last_scan: 1, scan_note: "", waiting: [], review: 3, done: 0, jobs: [
+        job("double", { duplicate: { path: "Funke/Tintenherz", title: "Tintenherz", authors: ["Cornelia Funke"], asin: null, format: "m4b", why: "title",
+          other_work: "der Ordnername nennt „nochmal“, das vorhandene heißt nur „Tintenherz“", own_title: "Tintenherz – Tintenherz nochmal ganz anders" } }),
+        job("conflict", { hints: { request_id: 1, request_conflict: "Laufzeit 60 statt 500 min" } }),
+        job("alert", { alert: "Laufzeit 60 statt 500 min" })] } }));
+    await page.route("**/api/events*", (r) => r.abort());
+    await page.goto("/books");
+    await page.locator("#bookFilter").getByRole("button", { name: /To review/ }).click();
+    const card = (id: string) => page.locator(`#bookList [data-job="${id}"]`);
+    await expect(card("double").locator(".dup-other")).toContainText("the folder name says “nochmal”, the existing one is only called “Tintenherz”");
+    for (const id of ["conflict", "alert"]) await expect(card(id).locator(".conflict-box").first()).toContainText("runtime 60 instead of 500 min");
+    const over = await card("double").evaluate((c) => [...c.querySelectorAll("button")].filter((b) =>
+      b.getBoundingClientRect().right > c.getBoundingClientRect().right || b.scrollWidth > b.clientWidth + 1).map((b) => b.textContent));
+    expect(over).toEqual([]);
+  } finally {
+    await put(page, { language: "de" });
+  }
+});
+
+// -- unsaved changes ----------------------------------------------------------
+const question = (page: Page) => page.locator("#confirmDialog[open]");
+const answer = async (page: Page, value: "ok" | "cancel"): Promise<void> => {
+  await page.locator(`#confirmDialog[open] button[value=${value}]`).click();
+  await expect.poll(() => page.evaluate(() => router.asking)).toBe(false);   // the answer is taken (the dialog's close event)
+};
+/** Would the browser ask before the tab is closed or reloaded? */
+const holdsTab = (page: Page) => page.evaluate(() => {
+  const e = new Event("beforeunload", { cancelable: true });
+  window.dispatchEvent(e);
+  return e.defaultPrevented;
+});
+const section = (page: Page, name: string) => page.locator(`#settingsNav a[data-section=${name}]`).click();
+
+test("Ungespeichert: vor dem Seitenwechsel, dem Verlassen und dem Schließen des Tabs wird gefragt", async ({ page }) => {
+  const errors = await open(page, "/settings/general");
+  const url = page.locator(`${FORM} [name=public_url]`);
+  expect(await holdsTab(page)).toBe(false);
+  await url.fill("https://ungespeichert.example.de");
+  expect(await holdsTab(page)).toBe(true);
+  // another settings page: staying keeps what was typed
+  await section(page, "convert");
+  await expect(question(page)).toContainText("nicht gespeichert");
+  await answer(page, "cancel");
+  await expect(page).toHaveURL(/\/settings\/general$/);
+  await expect(url).toHaveValue("https://ungespeichert.example.de");
+  // out of the settings: the same question, and staying stays
+  await page.locator("nav.tabs a[href='/discover']").click();
+  await answer(page, "cancel");
+  await expect(page).toHaveURL(/\/settings\/general$/);
+  // discarding leaves – and nothing of it is left over, neither in the form nor on the server
+  await section(page, "convert");
+  await answer(page, "ok");
+  await expect(page).toHaveURL(/\/settings\/convert$/);
+  expect(await holdsTab(page)).toBe(false);
+  await section(page, "general");
+  await expect(question(page)).toHaveCount(0);
+  await expect(url).toHaveValue("");
+  expect((await settings(page)).public_url).toBe("");
+  expect(errors).toEqual([]);
+});
+
+test("Ungespeichert: auch die Zurück-Taste fragt – bleiben hält Adresse und Eingabe, verwerfen geht zurück", async ({ page }) => {
+  const errors = await open(page, "/settings/general");
+  await section(page, "convert");
+  await page.locator(`${FORM} [name=force_mono]`).check();
+  await page.goBack();
+  await answer(page, "cancel");
+  await expect(page).toHaveURL(/\/settings\/convert$/);
+  await expect(page.locator(`${FORM} [name=force_mono]`)).toBeChecked();
+  await page.goBack();
+  await answer(page, "ok");
+  await expect(page).toHaveURL(/\/settings\/general$/);
+  await expect(page.locator("#settingsTitle")).toHaveText("Allgemein");
+  await page.goForward();                                  // the history is as before
+  await expect(page).toHaveURL(/\/settings\/convert$/);
+  await expect(question(page)).toHaveCount(0);
+  await expect(page.locator(`${FORM} [name=force_mono]`)).not.toBeChecked();
+  expect(errors).toEqual([]);
+});
+
+test("Ungespeichert: ohne Änderung, nach dem Speichern und bei sofort gespeicherten Schaltern keine Frage", async ({ page }) => {
+  const errors = await open(page, "/settings/convert");
+  const mono = page.locator(`${FORM} [name=force_mono]`);
+  await section(page, "general");                          // nothing changed
+  await section(page, "convert");
+  await expect(question(page)).toHaveCount(0);
+  await mono.check();
+  await mono.uncheck();                                    // changed back
+  expect(await holdsTab(page)).toBe(false);
+  await mono.check();
+  await save(page);
+  await expect(toasts(page).last()).toHaveText("Einstellungen gespeichert");
+  expect(await holdsTab(page)).toBe(false);
+  await section(page, "logs");
+  await expect(page).toHaveURL(/\/settings\/logs$/);
+  await page.locator("#logDebug").check();                 // saved at once
+  await section(page, "security");
+  await expect(page).toHaveURL(/\/settings\/security$/);
+  await expect(question(page)).toHaveCount(0);
+  expect(await holdsTab(page)).toBe(false);
+  await put(page, { force_mono: false, log_debug: false });
+  expect(errors).toEqual([]);
+});
+
+test("Ungespeichert: Quellen und Anmeldedienst zählen mit – eine leere neue Zeile und Gespeichertes nicht", async ({ page }) => {
+  const errors = await open(page, "/settings/downloads");
+  const on = page.locator("#downloadsOn");
+  await on.check();
+  expect(await holdsTab(page)).toBe(true);
+  await on.uncheck();
+  expect(await holdsTab(page)).toBe(false);
+  await on.check();
+  const before = await page.locator("#indexerRows .indexer-row").count();
+  await page.locator("#addIndexerBtn").click();
+  await on.uncheck();
+  expect(await holdsTab(page), "an empty row loses nothing").toBe(false);
+  await on.check();                                        // the rows show only while downloads are on
+  await page.locator("#indexerRows .indexer-row").nth(before).locator("[name=name]").fill("Noch nicht gespeichert");
+  expect(await holdsTab(page)).toBe(true);
+  await section(page, "convert");
+  await answer(page, "ok");
+  await section(page, "downloads");
+  await expect(page.locator("#indexerRows .indexer-row")).toHaveCount(before);
+  await section(page, "security");
+  await expect(page.locator("#ssoIssuer")).toBeEnabled();
+  await page.locator("#ssoName").fill("Authelia");
+  await section(page, "general");
+  await answer(page, "cancel");
+  await expect(page.locator("#ssoName")).toHaveValue("Authelia");
+  await section(page, "general");
+  await answer(page, "ok");
+  await expect(page).toHaveURL(/\/settings\/general$/);
+  expect(await holdsTab(page)).toBe(false);
+  expect(errors).toEqual([]);
+});
+
+test("Indexer: Name, Adresse und Schlüssel bleiben in jeder Fensterbreite lesbar", async ({ page }) => {
+  await open(page, "/settings/downloads");
+  await page.locator("#downloadsOn").check();             // the rows show only while downloads are on (not saved)
+  for (const width of [390, 780, 1024, 1220, 1440, 1920]) {
+    await page.setViewportSize({ width, height: 776 });
+    const row = page.locator("#indexerRows .indexer-row").first();
+    for (const name of ["name", "url", "apikey"]) {
+      const box = await row.locator(`[name=${name}]`).boundingBox();
+      expect(box!.width, `${name} at ${width} px`).toBeGreaterThanOrEqual(130);
+    }
+    const over = await row.evaluate((r) => r.scrollWidth - r.clientWidth);
+    expect(over, `row wider than its place at ${width} px`).toBeLessThanOrEqual(0);
+  }
 });

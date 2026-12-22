@@ -25,11 +25,12 @@ pub const COVER_FILES: [&str; 7] = [
 ];
 const AUDIO_EXTS: [&str; 9] = [".m4b", ".m4a", ".mp3", ".mp4", ".aac", ".flac", ".ogg", ".opus", ".wma"];
 /// bump when the way entries are read changes: cached folders are read again
-const ENTRY_VERSION: i64 = 6;
+const ENTRY_VERSION: i64 = 7;
 const ADDED_KEY: &str = "library_added";
 /// the dates of reworked books that go back on disk once the media server has read the new files
 const HELD_KEY: &str = "library_times_held";
-const PUBLIC_KEYS: [&str; 13] = [
+const PUBLIC_KEYS: [&str; 14] = [
+    "unabridged",
     "path",
     "title",
     "authors",
@@ -71,6 +72,8 @@ pub struct Extra<'a> {
     pub health: &'a HashMap<String, (i64, Vec<String>)>,
     /// asin -> (average rating, number of ratings)
     pub ratings: &'a HashMap<String, (f64, i64)>,
+    /// the books whose folder would move (the tidy-up task "folders")
+    pub folders: &'a std::collections::HashSet<String>,
     /// only the books of this tidy-up task ("" = all): chapters, details, match, lowrated, duplicates
     pub issue: &'a str,
     /// admins only: the order by condition, the tidy-up filter (the rest of the users get the plain library)
@@ -79,6 +82,8 @@ pub struct Extra<'a> {
     pub settled: &'a std::collections::HashSet<String>,
     /// … and the ones whose chapters are fine as they are
     pub chapters_settled: &'a std::collections::HashSet<String>,
+    /// the books whose folder is fine as it is
+    pub folders_settled: &'a std::collections::HashSet<String>,
 }
 
 pub struct LibraryIndex {
@@ -109,6 +114,27 @@ fn held_json(h: &BTreeMap<String, (media::Times, f64)>) -> Value {
         h.iter()
             .map(|(p, (t, at))| (p.clone(), json!({"times": t.to_json(), "at": at})))
             .collect(),
+    )
+}
+
+/// "(Ungekürzt)" behind a title is not part of the title: (the title without it, whether it was there). Other words
+/// in brackets stay.
+fn without_unabridged(title: &str) -> (String, bool) {
+    static EDITION: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)\s*[\(\[]\s*(?:(?:ungek(?:ü|ue)rzt|unabridged)|ungek(?:ü|ue)rzte\s+(?:lesung|fassung|ausgabe|hörbuchfassung))\s*[\)\]]\s*$")
+            .expect("valid regex")
+    });
+    match EDITION.find(title) {
+        Some(m) if m.start() > 0 => (title[..m.start()].to_string(), true),
+        _ => (title.to_string(), false),
+    }
+}
+
+/// Folders people sort books into that are no author.
+pub fn is_catch_all(folder: &str) -> bool {
+    matches!(
+        folder.trim().to_lowercase().as_str(),
+        "div" | "misc" | "sonstige" | "sonstiges" | "unsortiert" | "unsorted"
     )
 }
 
@@ -656,13 +682,14 @@ impl LibraryIndex {
     pub fn add(&self, dest_file: &Path, book: &Value) {
         let folder = dest_file.parent().unwrap_or(Path::new(""));
         let rel = rel_of(&self.root, folder);
-        let authors = strs(&book["authors"]);
+        let authors = crate::audible::without_roles(&strs(&book["authors"]));
         let author_refs: Vec<&str> = authors.iter().map(String::as_str).collect();
         let asin = s(book, "asin").to_uppercase();
+        let (title, unabridged) = without_unabridged(s(book, "title"));
         let mtime = self.held_date(&rel).or_else(|| media::mtime(dest_file)).unwrap_or(0.0);
         let e = json!({
             "path": rel, "files": 1, "mtime": mtime,
-            "title": s(book, "title"), "authors": authors, "asin": if asin.is_empty() { Value::Null } else { json!(asin) },
+            "title": title, "unabridged": unabridged, "authors": authors, "asin": if asin.is_empty() { Value::Null } else { json!(asin) },
             "series": book["series"].clone(), "series_position": book["series_position"].clone(), "format": "m4b",
             "v": ENTRY_VERSION, "names": names_of(&author_refs), "narrators": strs(&book["narrators"]),
             "cover": has_cover_file(folder) || media::read_book(dest_file)["_cover"].as_bool().unwrap_or(false),
@@ -698,6 +725,33 @@ impl LibraryIndex {
         }
         self.went(&rel);
         self.changed();
+    }
+
+    /// Hörwerk moved a book folder to another place in the library: it is the book it was – same dates, seen first
+    /// when it was, its old entry gone (the media servers are told).
+    pub fn relocate(&self, old: &str, new: &str) {
+        let first = self.added_of(old);
+        {
+            let mut h = self.held.lock().unwrap_or_else(|p| p.into_inner());
+            let held = h.remove(old);
+            if let Some(x) = held.clone() {
+                h.insert(new.to_string(), x);
+            }
+            if held.is_some() {
+                let _ = self.db.put(HELD_KEY, &held_json(&h));
+            }
+        }
+        {
+            let mut a = self.added.lock().unwrap_or_else(|p| p.into_inner());
+            if a.remove(old).is_some() {
+                let _ = self.db.put(ADDED_KEY, &json!(*a));
+            }
+        }
+        self.forget(old);
+        self.refresh(new);
+        if let Some(t) = first {
+            self.keep_added(new, t);
+        }
     }
 
     /// A book folder (relative to the library) is gone: out of the index right away, with what is below it.
@@ -755,6 +809,21 @@ impl LibraryIndex {
             .collect()
     }
 
+    /// Whether the library has this book in any edition (also read by others): what Entdecken does not suggest.
+    pub fn owns(&self, book: &Value) -> bool {
+        if !self.matches(book).is_empty() {
+            return true;
+        }
+        // the shop keeps the subtitle apart, the title in the library's files often carries it
+        let subtitle = s(book, "subtitle");
+        if subtitle.is_empty() {
+            return false;
+        }
+        let mut full = book.clone();
+        full["title"] = json!(format!("{}: {subtitle}", s(book, "title")));
+        !self.matches(&full).is_empty()
+    }
+
     /// Other editions of the book in the library: same author and title, but read by other narrators – e.g. the
     /// classic reading next to a new full-cast production. Not a duplicate, only worth a hint.
     pub fn other_editions(&self, book: &Value) -> Vec<Value> {
@@ -791,14 +860,6 @@ impl LibraryIndex {
                 }
             }
         }
-        // the numbers of a title ("Neuseeland 2") – another number is another volume
-        let numbers = |k: &Key| -> BTreeSet<String> {
-            k.words
-                .iter()
-                .filter(|w| w.chars().all(|c| c.is_ascii_digit()))
-                .cloned()
-                .collect()
-        };
         let mut out: HashMap<String, BTreeMap<String, &'static str>> = HashMap::new();
         // no household has a book 50 times: a bucket that big holds books whose tags all say the same (a tagger
         // that wrote one album name everywhere) – comparing each with each would take minutes and gigabytes
@@ -817,9 +878,7 @@ impl LibraryIndex {
                     let (ka, kb) = (Self::key_of(&mut keys, a, ea), Self::key_of(&mut keys, b, eb));
                     // another volume is no copy, whatever else is the same (an ASIN copied to the wrong book, a
                     // series without positions): other numbers in the title, or other positions in the same series
-                    if numbers(&ka) != numbers(&kb)
-                        || (ka.series == kb.series && !ka.pos.is_empty() && !kb.pos.is_empty() && ka.pos != kb.pos)
-                    {
+                    if other_volume(&ka, &kb) {
                         continue;
                     }
                     if why == "title" && ka.letter != kb.letter {
@@ -846,6 +905,32 @@ impl LibraryIndex {
             }
         }
         out.into_iter().map(|(k, v)| (k, v.into_iter().collect())).collect()
+    }
+
+    /// Books that carry the ASIN of another one which is, by their numbers or volumes, not a copy of them ("… 2"):
+    /// `duplicates` says nothing about those, but one of the two is linked to the wrong title.
+    pub fn asin_clashes(&self) -> std::collections::HashSet<String> {
+        let st = self.lock();
+        let mut keys = self.keys.lock().unwrap_or_else(|p| p.into_inner());
+        let mut by_asin: HashMap<String, Vec<(&str, std::sync::Arc<Key>)>> = HashMap::new();
+        for (rel, e) in st.entries.iter() {
+            let k = Self::key_of(&mut keys, rel, e);
+            if !k.asin.is_empty() {
+                by_asin.entry(k.asin.clone()).or_default().push((rel, k));
+            }
+        }
+        let mut out = std::collections::HashSet::new();
+        for books in by_asin.values().filter(|b| b.len() > 1 && b.len() <= MAX_COPIES) {
+            for (i, (a, ka)) in books.iter().enumerate() {
+                for (b, kb) in &books[i + 1..] {
+                    if other_volume(ka, kb) {
+                        out.insert(a.to_string());
+                        out.insert(b.to_string());
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// The comparison key of an entry – computed once per version of the entry.
@@ -1010,6 +1095,9 @@ impl LibraryIndex {
                             .get(s(e, "path"))
                             .is_some_and(|(_, found)| crate::health::in_group(found, "duplicates"));
                 }
+                if issue == "folders" {
+                    return extra.folders.contains(s(e, "path"));
+                }
                 if issue == "lowrated" {
                     return ratings
                         .get(s(e, "asin"))
@@ -1135,6 +1223,8 @@ impl LibraryIndex {
                 // only the chapters: the rest may still be settled, too
                 else if extra.admin && extra.chapters_settled.contains(s(&e, "path")) {
                     b["settled"] = json!("chapters");
+                } else if extra.admin && extra.folders_settled.contains(s(&e, "path")) {
+                    b["settled"] = json!("folders");
                 }
                 if let Some(other) = copies.get(s(&e, "path")) {
                     b["copies"] = other.iter().map(|(p, why)| json!({"path": p, "why": why})).collect();
@@ -1159,9 +1249,26 @@ impl LibraryIndex {
     }
 }
 
+/// An author-like tag or folder name: resolved separators, no translators.
+fn clean_names(value: &str) -> String {
+    crate::audible::strip_roles(&crate::audible::unseparated(value))
+}
+
 fn with_why(mut e: Value, why: &str) -> Value {
     e["why"] = json!(why);
     e
+}
+
+/// Another volume: other numbers in the title ("Neuseeland 2"), or other positions in the same series.
+fn other_volume(a: &Key, b: &Key) -> bool {
+    let numbers = |k: &Key| -> BTreeSet<String> {
+        k.words
+            .iter()
+            .filter(|w| w.chars().all(|c| c.is_ascii_digit()))
+            .cloned()
+            .collect()
+    };
+    numbers(a) != numbers(b) || (a.series == b.series && !a.pos.is_empty() && !b.pos.is_empty() && a.pos != b.pos)
 }
 
 /// str() of a JSON value the way Python prints it for series positions ("" for None).
@@ -1262,14 +1369,17 @@ fn entry(folder: &Path, rel: &str, audio: &[String], mtime: f64) -> Value {
         l.ends_with(".m4b") || l.ends_with(".m4a")
     });
     let (book, mut names): (Value, Vec<String>) = if let Some(m) = m4b {
-        let b = media::read_book(&folder.join(m));
+        let mut b = media::read_book(&folder.join(m));
+        // a translator is no author, whatever the tool that tagged the file made of them
+        b["authors"] = json!(crate::audible::without_roles(&strs(&b["authors"])));
         let names = names_of(&strs(&b["authors"]).iter().map(String::as_str).collect::<Vec<_>>());
         (b, names)
     } else {
         let info = media::probe_cached(&folder.join(&audio[0]));
         cover = cover || !info["cover_codec"].is_null();
         let tags = &info["tags"];
-        let names = names_of(&[s(tags, "album_artist"), s(tags, "artist"), s(tags, "composer")]);
+        let people = ["album_artist", "artist", "composer"].map(|k| clean_names(s(tags, k)));
+        let names = names_of(&people.each_ref().map(String::as_str));
         let asin = if s(tags, "asin").is_empty() {
             tags["audible_asin"].clone()
         } else {
@@ -1280,9 +1390,14 @@ fn entry(folder: &Path, rel: &str, audio: &[String], mtime: f64) -> Value {
             names,
         )
     };
-    let parts: Vec<&str> = rel.split('/').collect();
+    let mut parts: Vec<&str> = rel.split('/').collect();
+    // "Div/…": a heap of books, not their author
+    if parts.len() > 1 && is_catch_all(parts[0]) {
+        parts.remove(0);
+    }
     let last = parts[parts.len() - 1];
     let mut folder_author = (parts.len() > 1).then(|| parts[0].to_string());
+    folder_author = folder_author.map(|a| clean_names(&a)).filter(|a| !a.is_empty());
     let mut folder_title = VOLUME_PREFIX.replace(last, "").into_owned();
     if folder_author.is_none()
         && let Some((a, t)) = split_author_title(last)
@@ -1308,6 +1423,7 @@ fn entry(folder: &Path, rel: &str, audio: &[String], mtime: f64) -> Value {
     {
         title = t;
     }
+    let (title, unabridged) = without_unabridged(&title);
     // M4B: our own tags. MP3 & co.: the artist tag is often the narrator – a folder named after the author wins
     let tag_authors = strs(&book["authors"]);
     let authors: Vec<String> = match (&folder_author, m4b) {
@@ -1340,13 +1456,8 @@ fn entry(folder: &Path, rel: &str, audio: &[String], mtime: f64) -> Value {
         let author_keys = surnames(&names_of(&authors.iter().map(String::as_str).collect::<Vec<_>>()));
         let tags = &media::probe_cached(&folder.join(&audio[0]))["tags"];
         let mut out: Vec<String> = Vec::new();
-        for n in names_of(&[
-            s(tags, "narrator"),
-            s(tags, "performer"),
-            s(tags, "artist"),
-            s(tags, "album_artist"),
-            s(tags, "composer"),
-        ]) {
+        let people = ["narrator", "performer", "artist", "album_artist", "composer"].map(|k| clean_names(s(tags, k)));
+        for n in names_of(&people.each_ref().map(String::as_str)) {
             if !surnames(&[&n]).is_disjoint(&author_keys) || out.contains(&n) || n.contains(',') {
                 continue;
             }
@@ -1366,7 +1477,7 @@ fn entry(folder: &Path, rel: &str, audio: &[String], mtime: f64) -> Value {
         "v": ENTRY_VERSION, "path": rel, "files": audio.len(), "mtime": mtime, "names": names,
         "cover": cover || book["_cover"].as_bool().unwrap_or(false),
         "cover_v": cover_version(folder),
-        "title": title, "authors": authors, "narrators": narrators,
+        "title": title, "unabridged": unabridged, "authors": authors, "narrators": narrators,
         "asin": if asin.is_empty() { Value::Null } else { json!(asin) },
         "series": series, "series_position": position, "format": format,
     })
@@ -1395,6 +1506,81 @@ mod tests {
         // a folder without files of its own: everything below it, as before
         put("Autor/Buch/1.mp3");
         assert_eq!(super::own_audio(&dir.join("Autor")), ["Buch/1.mp3"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unabridged_is_a_field_and_real_words_in_brackets_stay() {
+        for (title, shown, unabridged) in [
+            ("Der Insasse (Ungekürzt)", "Der Insasse", true),
+            ("Views [Unabridged]", "Views", true),
+            ("Views (Ungekürzte Lesung)", "Views", true),
+            ("Die Verwandlung (Gekürzt)", "Die Verwandlung (Gekürzt)", false),
+            ("Sturmhöhe (Wuthering Heights)", "Sturmhöhe (Wuthering Heights)", false),
+            ("Ungekürzt", "Ungekürzt", false),
+            ("Er sagte (ungekürzt) nichts", "Er sagte (ungekürzt) nichts", false),
+        ] {
+            assert_eq!(
+                super::without_unabridged(title),
+                (shown.to_string(), unabridged),
+                "{title}"
+            );
+        }
+    }
+
+    #[test]
+    fn two_titles_under_one_asin_are_found() {
+        let dir = std::env::temp_dir().join(format!("hw-clash-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let idx = super::LibraryIndex::new(&dir, crate::db::Db::memory());
+        for (rel, title, asin) in [
+            ("A/True Crime Neuseeland", "True Crime Neuseeland", "B0DBMGW97D"),
+            ("A/True Crime Neuseeland 2", "True Crime Neuseeland 2", "B0DBMGW97D"),
+            ("A/Kopie 1", "Zwei Mal da", "B0COPY"),
+            ("A/Kopie 2", "Zwei Mal da", "B0COPY"),
+            ("A/Ohne", "Ohne 3", ""),
+        ] {
+            idx.lock().entries.insert(
+                rel.into(),
+                serde_json::json!({"path": rel, "title": title, "authors": ["A"], "asin": asin}),
+            );
+        }
+        let mut got: Vec<String> = idx.asin_clashes().into_iter().collect();
+        got.sort();
+        assert_eq!(got, ["A/True Crime Neuseeland", "A/True Crime Neuseeland 2"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_suggestion_in_another_edition_is_owned_but_another_work_is_not() {
+        let dir = std::env::temp_dir().join(format!("hw-owns-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let idx = super::LibraryIndex::new(&dir, crate::db::Db::memory());
+        for (rel, title, narrators) in [
+            (
+                "Brianna Wiest/The Mountain Is You",
+                "The Mountain Is You",
+                "Stacey Glemboski",
+            ),
+            ("Brianna Wiest/Pillow", "The Pivot Year: 365 Days", "Stacey Glemboski"),
+            ("Frank Herbert/Dune Messiah", "Dune: Messiah", "Scott Brick"),
+        ] {
+            let author = rel.split('/').next().unwrap();
+            idx.lock().entries.insert(
+                rel.to_string(),
+                serde_json::json!({"path": rel, "title": title, "authors": [author], "narrators": [narrators], "asin": "B0OWNED"}),
+            );
+        }
+        let book = |title: &str, subtitle: &str, author: &str| serde_json::json!({"title": title, "subtitle": subtitle, "authors": [author], "narrators": ["Someone Else"], "asin": "B0OTHER"});
+        // read by somebody else: still the same book
+        assert!(idx.owns(&book("The Mountain is You", "", "Brianna Wiest")));
+        // the shop keeps the subtitle apart, the library's title carries it
+        assert!(idx.owns(&book("The Pivot Year", "365 Days", "Brianna Wiest")));
+        // other works of the author
+        assert!(!idx.owns(&book("The Pivot Year", "A Workbook", "Brianna Wiest")));
+        assert!(!idx.owns(&book("101 Essays", "", "Brianna Wiest")));
+        assert!(!idx.owns(&book("Dune", "", "Frank Herbert")));
+        assert!(!idx.owns(&book("The Mountain Is You", "", "Anna Autorin")));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1493,12 +1679,14 @@ mod tests {
                 10,
                 sort,
                 &Extra {
+                    folders: &Default::default(),
                     health: &HashMap::new(),
                     ratings: &ratings,
                     issue: "",
                     admin: true,
                     settled: &Default::default(),
                     chapters_settled: &Default::default(),
+                    folders_settled: &Default::default(),
                 },
             )["books"]
                 .as_array()
@@ -1519,12 +1707,14 @@ mod tests {
             10,
             "rating",
             &Extra {
+                folders: &Default::default(),
                 health: &HashMap::new(),
                 ratings: &ratings,
                 issue: "",
                 admin: true,
                 settled: &Default::default(),
                 chapters_settled: &Default::default(),
+                folders_settled: &Default::default(),
             },
         );
         assert_eq!(books["books"][0]["ratings"], 500);

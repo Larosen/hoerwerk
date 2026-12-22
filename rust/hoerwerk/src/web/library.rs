@@ -122,18 +122,27 @@ pub async fn books(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply
         }
     };
     let runtimes = app.ratings.runtimes();
+    let shared = app.library.asin_clashes();
+    let moves = if issue == "folders" && req.is_admin() {
+        crate::folders::plan(&app)
+    } else {
+        Vec::new()
+    };
+    let folders: std::collections::HashSet<String> = moves.iter().map(|m| m.path.clone()).collect();
     let mut v = app.library.books(
         &q,
         offset,
         limit,
         sort,
         &crate::library::Extra {
-            health: &app.health.snapshot(&runtimes),
+            folders: &folders,
+            health: &app.health.snapshot(&runtimes, &shared),
             ratings: &app.ratings.snapshot(),
             issue,
             admin: req.is_admin(),
             settled: &app.health.settled_by_hand(),
             chapters_settled: &app.health.chapters_settled(),
+            folders_settled: &app.health.folders_settled(),
         },
     );
     // "Doppelt": also what can go out of the folders (second copies, leftovers), for one "tidy up" click
@@ -143,9 +152,12 @@ pub async fn books(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply
     // a tidy-up list says of every book why it is on it (admins only, like the list itself)
     if req.is_admin() && !issue.is_empty() && !ids_only {
         for b in v["books"].as_array_mut().into_iter().flatten() {
-            let why = app.health.why(b["path"].as_str().unwrap_or(""), &runtimes);
+            let why = app.health.why(b["path"].as_str().unwrap_or(""), &runtimes, &shared);
             b["findings"] = why["findings"].clone();
             b["runtime"] = why["runtime"].clone();
+            if let Some(m) = moves.iter().find(|m| Some(m.path.as_str()) == b["path"].as_str()) {
+                b["findings"] = json!(m.reasons.iter().map(|r| format!("folder_{r}")).collect::<Vec<_>>());
+            }
             if issue == "duplicates" {
                 b["file_copies"] = why["copies"].clone();
                 b["leftovers"] = why["leftovers"].clone();
@@ -153,6 +165,50 @@ pub async fn books(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply
         }
     }
     reply(v)
+}
+
+/// `GET /api/library/folders` – the preview of the tidy-up task "folders": where each book is, where it would go and
+/// what stands in the way. Nothing is moved. Admins.
+pub async fn folders(app: Arc<App>, _: Req, _: HashMap<String, String>) -> Reply {
+    let a = app.clone();
+    let lang = crate::text::language();
+    let items = tokio::task::spawn_blocking(move || {
+        crate::text::set_language(&lang);
+        crate::folders::plan(&a).iter().map(|m| m.to_json()).collect::<Vec<_>>()
+    })
+    .await
+    .unwrap_or_default();
+    json_reply(json!({"items": items}))
+}
+
+/// `POST /api/library/folders {moves: [{path, target}]}` – move the confirmed books, each only where the preview said
+/// (and nothing is there). Admins.
+pub async fn folders_move(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
+    let wanted: Option<Vec<(String, String)>> = req.get("moves").as_array().filter(|l| l.len() <= 2000).and_then(|l| {
+        l.iter()
+            .map(|m| Some((m["path"].as_str()?.to_string(), m["target"].as_str()?.to_string())))
+            .collect()
+    });
+    let Some(wanted) = wanted.filter(|w| !w.is_empty()) else {
+        return error(400, t("Kein Hörbuch angegeben", &[]));
+    };
+    let a = app.clone();
+    let lang = crate::text::language();
+    let (moved, failed) = tokio::task::spawn_blocking(move || {
+        crate::text::set_language(&lang);
+        crate::folders::apply(&a, &wanted)
+    })
+    .await
+    .unwrap_or_default();
+    for m in &moved {
+        let what = format!(
+            "{} -> {}",
+            m["path"].as_str().unwrap_or(""),
+            m["target"].as_str().unwrap_or("")
+        );
+        app.audit(&req.user_name(), &req.ip, "library_moved", &what);
+    }
+    json_reply(json!({"moved": moved, "failed": failed}))
 }
 
 pub(super) fn image(data: Vec<u8>) -> Option<Reply> {
@@ -388,7 +444,19 @@ pub async fn delete_book(app: Arc<App>, req: Req, _: HashMap<String, String>) ->
 
 /// `GET /api/library/check` – progress and what the check found, by kind (admins).
 pub async fn check_status(app: Arc<App>, _: Req, _: HashMap<String, String>) -> Reply {
-    json_reply(app.health.status(&app))
+    check_reply(app).await
+}
+
+/// Counting looks at every book, for some of them at the files, too: not on the threads that answer the requests.
+async fn check_reply(app: Arc<App>) -> Reply {
+    let lang = crate::text::language();
+    let status = tokio::task::spawn_blocking(move || {
+        crate::text::set_language(&lang);
+        app.health.status(&app)
+    })
+    .await
+    .unwrap_or_default();
+    json_reply(status)
 }
 
 /// `POST /api/library/check {on}` – start the check of the library (books that are not checked yet or changed)
@@ -413,7 +481,7 @@ pub async fn check_run(app: Arc<App>, req: Req, _: HashMap<String, String>) -> R
         if on { "library_check" } else { "library_check_stop" },
         "",
     );
-    json_reply(app.health.status(&app))
+    check_reply(app).await
 }
 
 /// `GET /api/library/ratings` – how many books have an Audible rating, and the progress of fetching them (admins).
@@ -517,8 +585,8 @@ fn set_cover(app: &Arc<App>, rel: &str, folder: &Path, data: Vec<u8>, ctype: &st
 
 /// `POST /api/library/settle {paths, task, undo}` – the admin says "fine as it is" about books: no match, no details and
 /// no length finding is shown for them any more and the automatic matching leaves them alone; under the task "chapters"
-/// it is only about the names of the chapters, without a task about both. `undo` takes the
-/// decision back. Decided by hand, it stays – also when the files change. Admins.
+/// it is only about the names of the chapters, under "folders" only about where the folder is, without a task about
+/// everything. `undo` takes the decision back. Decided by hand, it stays – also when the files change. Admins.
 pub async fn settle(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
     let undo = req.get("undo") == &Value::Bool(true);
     let paths: Vec<String> = req
@@ -536,7 +604,10 @@ pub async fn settle(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Repl
     }
     // said under a task it is about that task; without one (the menu of a book) about everything
     let task = req.str("task");
-    if !matches!(task.as_str(), "" | "chapters" | "details" | "match" | "lowrated") {
+    if !matches!(
+        task.as_str(),
+        "" | "chapters" | "folders" | "details" | "match" | "lowrated"
+    ) {
         return error(400, t("Ungültige Daten", &[]));
     }
     let mut changed = 0;
@@ -544,11 +615,14 @@ pub async fn settle(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Repl
         if undo {
             app.health.unsettle(&app.db, rel);
         } else {
-            if task != "chapters" {
+            if !matches!(task.as_str(), "chapters" | "folders") {
                 app.health.settle(&app.db, rel, &crate::health::SETTLEABLE, "admin");
             }
             if task.is_empty() || task == "chapters" {
                 app.health.settle_chapters(&app.db, rel);
+            }
+            if task.is_empty() || task == "folders" {
+                app.health.settle_folder(&app.db, rel);
             }
         }
         changed += 1;
@@ -585,7 +659,7 @@ pub async fn enrich(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Repl
         } else {
             // with why the book is on the tidy-up lists: "nothing to add" alone does not say why it is there
             crate::enrich::plan(&a, &r).map(|mut v| {
-                let why = a.health.why(&r, &a.ratings.runtimes());
+                let why = a.health.why(&r, &a.ratings.runtimes(), &a.library.asin_clashes());
                 v["findings"] = why["findings"].clone();
                 v["runtime"] = why["runtime"].clone();
                 v

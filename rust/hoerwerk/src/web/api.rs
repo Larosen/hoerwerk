@@ -102,6 +102,8 @@ fn handler_for(method: &str, path: &str) -> Handler {
         ("POST", "/api/auth/prefs/test") => h!(super::requests::prefs_test),
         ("GET", "/api/library") => h!(super::library::stats),
         ("GET", "/api/library/books") => h!(super::library::books),
+        ("GET", "/api/library/folders") => h!(super::library::folders),
+        ("POST", "/api/library/folders") => h!(super::library::folders_move),
         ("DELETE", "/api/library/book") => h!(super::library::delete_book),
         ("POST", "/api/library/delete") => h!(super::library::delete_books),
         ("GET", "/api/library/cover") => h!(super::library::cover),
@@ -286,7 +288,7 @@ fn session_failed() -> Reply {
 async fn logs(_: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
     let after = req.query.get("after").and_then(|v| v.parse().ok()).unwrap_or(0);
     let level = req.query.get("level").map(String::as_str).unwrap_or("info");
-    let (entries, last) = text::since(after, level, 1000);
+    let (entries, last) = text::since(after, level, 3000); // as many as the log page says and keeps
     json_reply(json!({"entries": entries, "last": last}))
 }
 

@@ -197,7 +197,7 @@ impl Refused {
 }
 
 /// 0.5 -> "0,5" (German) / "0.5" (English); whole numbers without decimals.
-fn number(n: f64) -> String {
+pub fn number(n: f64) -> String {
     let text = if n.fract() == 0.0 {
         format!("{}", n as i64)
     } else {

@@ -275,14 +275,7 @@ pub fn read_book(path: &std::path::Path) -> Value {
     };
     let or_none = |s: String| if s.is_empty() { Value::Null } else { Value::String(s) };
     let first = |a: String, b: String| if a.is_empty() { b } else { a };
-    let split = |s: String| -> Vec<Value> {
-        let rx = regex_lite::Regex::new(r"\s*[,;&]\s*|\s+und\s+|\s+and\s+").expect("valid regex");
-        rx.split(&s)
-            .map(str::trim)
-            .filter(|x| !x.is_empty())
-            .map(|x| Value::String(x.to_string()))
-            .collect()
-    };
+    let split = |s: String| -> Vec<Value> { split_names(&s).into_iter().map(Value::from).collect() };
     let date: String = one(&atom(b"\xa9day")).chars().take(10).collect();
     serde_json::json!({
         "_cover": tag.as_ref().is_some_and(|t| t.artworks().next().is_some()),
@@ -303,6 +296,15 @@ pub fn read_book(path: &std::path::Path) -> Value {
         "url": or_none(one(&free("WWWAUDIOFILE"))),
         "source": "tags",
     })
+}
+
+/// The names of an author or narrator tag, one by one. A backslash is never part of a name: taggers leave it where a
+/// separator was escaped ("A\;B") or where several values were joined ("A\\B").
+fn split_names(s: &str) -> Vec<&str> {
+    static SEPARATOR: std::sync::LazyLock<regex_lite::Regex> = std::sync::LazyLock::new(|| {
+        regex_lite::Regex::new(r"\s*(?:\\+\s*[,;&]?|[,;&])\s*|\s+und\s+|\s+and\s+").expect("valid regex")
+    });
+    SEPARATOR.split(s).map(str::trim).filter(|x| !x.is_empty()).collect()
 }
 
 /// Carry tags + cover over after an ffmpeg remux (ffmpeg drops freeform atoms); the chapters of `dst` stay.
@@ -353,6 +355,21 @@ fn data_text(d: &Data) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn names_with_escaped_separators_are_split_and_keep_no_backslash() {
+        for (got, want) in [
+            (
+                "Camilla Läckberg\\;Henrik Fexeus",
+                vec!["Camilla Läckberg", "Henrik Fexeus"],
+            ),
+            ("Thomas Heise\\", vec!["Thomas Heise"]),
+            ("A Autorin\\\\B Autor", vec!["A Autorin", "B Autor"]),
+            ("A, B & C und D", vec!["A", "B", "C", "D"]),
+        ] {
+            assert_eq!(super::split_names(got), want, "{got}");
+        }
+    }
+
     use super::*;
     use serde_json::json;
 

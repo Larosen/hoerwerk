@@ -16,7 +16,8 @@ const COPY_WHY: Record<"asin" | "title" | "series", () => string> = {
 };
 /** The findings of each tidy-up tile, and how each is said to a person. */
 const TILE_FINDINGS: Record<string, string[]> = {
-  chapters: ["chapters", "chapters_part"], details: ["no_cover", "no_year", "no_narrator"], match: ["no_asin", "runtime_off"],
+  chapters: ["chapters", "chapters_part"], details: ["no_cover", "no_year", "no_narrator"], match: ["no_asin", "runtime_off", "asin_shared"],
+  folders: ["folder_translator", "folder_separator", "folder_shortname", "folder_catchall", "folder_flat"],
 };
 function findingText(code: string, runtime?: { file: number; audible: number } | null): string {
   switch (code) {
@@ -30,6 +31,12 @@ function findingText(code: string, runtime?: { file: number; audible: number } |
     case "no_cover": return t("Kein Cover");
     case "no_year": return t("Kein Jahr");
     case "no_narrator": return t("Kein Sprecher");
+    case "folder_translator": return t("Im Ordnernamen steht ein Übersetzer");
+    case "folder_separator": return t("Im Ordnernamen steht ein Trennzeichen aus den Tags (\\)");
+    case "folder_shortname": return t("Der Ordner trägt einen Windows-Kurznamen");
+    case "folder_catchall": return t("Sammelordner statt Autor");
+    case "folder_flat": return t("Autor und Titel in einem Ordner");
+    case "asin_shared": return t("Dieselbe ASIN wie ein Buch mit anderem Titel – eine Zuordnung ist vermutlich falsch");
     default: return "";
   }
 }
@@ -365,7 +372,8 @@ interface LibraryBook {
   path: string; title: string; authors: string[]; names?: string[]; series: string | null;
   series_position: string | null; asin: string | null; format: string; files: number; mtime?: number; cover?: boolean; cover_v?: number;
   rating?: number; ratings?: number;
-  settled?: boolean | "chapters";     // an admin said "fine as it is" (or gave it an own cover): Hörwerk leaves it alone – "chapters": only their names
+  unabridged?: boolean;               // "(Ungekürzt)" stood behind the title
+  settled?: boolean | "chapters" | "folders";   // an admin said "fine as it is" (or gave it an own cover): Hörwerk leaves it alone – "chapters": only their names, "folders": only its place
   copies?: { path: string; why: "asin" | "title" | "series" }[];
   findings?: string[];                                    // in a tidy-up list: why the book is on it
   runtime?: { file: number; audible: number } | null;     // … and both lengths (minutes) when the length is the reason
@@ -570,7 +578,7 @@ function libraryRow(b: LibraryBook): HTMLLIElement {
         b.series ? el("span", { class: "muted" }, ` · ${b.series}${b.series_position ? " " + b.series_position : ""}`) : null),
       el("div", { class: "book-sub" }, author || t("Autor unbekannt"),
  b.rating ? el("span", { class: "rating", title: t("Bewertung bei Audible: {n} Stimmen", { n: b.ratings || 0 }) },
-          `★ ${b.rating.toFixed(1).replace(".", ",")} (${b.ratings})`) : null,
+          `★ ${fmtNum(b.rating, 1)} (${fmtCount(b.ratings || 0)})`) : null,
         other.length ? el("span", { class: "faint", title: t("Weitere Namen aus Tags und Ordnern – zählen beim Abgleich mit") },
           " · " + other.slice(0, 4).join(" / ")) : null),
       el("code", { class: "lib-path" }, b.path),
@@ -608,6 +616,7 @@ function libraryAsBook(b: LibraryBook): Book {
   return {
     asin: b.asin, title: b.title || b.path, authors: b.authors || [], series: b.series, series_position: b.series_position,
     cover_url: b.cover ? `/api/library/cover?path=${encodeURIComponent(b.path)}&v=${encodeURIComponent(coverVersion(b))}` : null,
+    format_type: b.unabridged ? "unabridged" : undefined,
     source: b.asin ? "audible" : "library", owned: { path: b.path, title: b.title, authors: b.authors || [], why: "", count: 1 },
   };
 }
@@ -841,8 +850,8 @@ function renderFilter(d: AudiobooksStatus): void {
   const jobs = d.jobs.filter((j) => j.status !== "done"), done = doneCount(d);
   // null = not loaded yet: no number (a "0" would claim an empty library)
   const counts: Record<BookFilter, number | null> = {
-    // what the list shows: with the finished ones hidden, they do not count here ("Fertig" holds them)
-    all: jobs.length + (books.hideDone ? 0 : done),
+    // what is still open: finished and discarded ones are on the list, but they are nothing to count
+    all: jobs.filter((j) => isActive(j.status) || j.status === "review" || j.status === "failed").length,
     review: jobs.filter((j) => j.status === "review").length,
     active: jobs.filter((j) => isActive(j.status)).length,
     done,
@@ -852,8 +861,11 @@ function renderFilter(d: AudiobooksStatus): void {
   };
   // these only show while there is something in them (the one that is open stays, so the view keeps its chip)
   // "Fertig" says nothing new while every job is done – then "Aufträge" shows the same list
+  const listed = jobs.length + (books.hideDone ? 0 : done);     // on "Aufträge"
   const shown = BOOK_FILTERS.filter(([k]) => books.filter === k
-    || (!HIDE_WHEN_EMPTY.includes(k) || !!counts[k]) && !(k === "done" && !books.hideDone && counts.done === counts.all));
+    || (!HIDE_WHEN_EMPTY.includes(k) || !!(k === "all" ? listed : counts[k])) && !(k === "done" && !books.hideDone && counts.done === listed));
+  // what waits for a decision stands first – on the phone it would be cut off at the edge
+  if (counts.review) shown.sort(([a], [b]) => Number(b === "review") - Number(a === "review"));
   $("#bookFilter").replaceChildren(...shown.map(([k, label]) => el("button", {
     type: "button", class: "chip" + (books.filter === k ? " on" : "") + (k === "review" && counts.review ? " attention" : ""),
     "aria-pressed": String(books.filter === k),
@@ -932,7 +944,7 @@ function bookCard(j: AudiobookJob): HTMLLIElement {
   if (j.alert && j.status === "review") {
     // the folder is off, not the match: twice as long, a broken file, files missing – look before choosing
     li.append(el("div", { class: "conflict-box alert-box" },
-      el("p", {}, icon("alert"), " ", j.alert),
+      el("p", {}, icon("alert"), " ", recorded(j.alert)),
       el("p", { class: "muted small" }, t("Bitte den Ordner prüfen: doppelte oder kaputte Dateien entfernen und neu einlesen – oder trotzdem einen Treffer wählen.")),
       el("div", { class: "row gap wrap" },
         el("button", { class: "btn small", onclick: () => bookAction(j, "retry") }, icon("refresh"), t("Dateien neu einlesen")))));
@@ -940,7 +952,7 @@ function bookCard(j: AudiobookJob): HTMLLIElement {
   if (j.hints?.request_conflict && j.status === "review") {
     // downloaded for a request, but it does not fit: throw it away (deleted, blocked for this book) or keep it
     li.append(el("div", { class: "conflict-box" },
-      el("p", {}, icon("alert"), " ", t("Passt nicht zur Anfrage: {why}", { why: j.hints.request_conflict })),
+      el("p", {}, icon("alert"), " ", t("Passt nicht zur Anfrage: {why}", { why: recorded(j.hints.request_conflict) })),
       el("div", { class: "row gap wrap" },
         el("button", { class: "btn small primary", onclick: () => decideConflict(j, "wrong-release") }, t("Verwerfen – löschen und sperren")),
         el("button", { class: "btn small", onclick: () => decideConflict(j, "keep") }, t("Behalten – als das Hörbuch einordnen, das es ist")))));
@@ -1120,7 +1132,7 @@ function duplicateBox(j: AudiobookJob, d: Duplicate): HTMLDivElement {
     // the book came from the library itself: the second copy there is where the new M4B was made from
     fromLibrary ? el("div", { class: "muted small" }, t("Doppel in der Bibliothek:"), " ", el("code", {}, j.rel),
       " – " + t("daraus wurde die neue M4B umgewandelt")) : null,
-    d.other_work ? el("div", { class: "dup-other" }, icon("alert"), t("Wahrscheinlich ein anderes Werk: {why}", { why: d.other_work })) : null,
+    d.other_work ? el("div", { class: "dup-other" }, icon("alert"), t("Wahrscheinlich ein anderes Werk: {why}", { why: recorded(d.other_work) })) : null,
     d.quality ? el("div", { class: "dup-compare" },
       qualityCard(fromLibrary ? t("Vorhanden") : t("In der Bibliothek"), d.quality.old, better === "old"),
       qualityCard(fromLibrary ? t("Neu aus dem Doppel") : t("Neu"), d.quality.new, better === "new")) : null,
@@ -1172,10 +1184,10 @@ function candidate(j: AudiobookJob, c: Book, best = false): HTMLLIElement {
         c.request_id ? el("span", { class: "rtag req-pending", title: t("Dieses Hörbuch wurde angefragt – Übernehmen erfüllt die Anfrage") }, t("Anfrage von {name}", { name: c.request_user || "–" })) : null,
         c.series ? el("span", { class: "tag" }, `${c.series}${c.series_position ? " #" + c.series_position : ""}`) : null,
         c.format_type && c.format_type !== "unabridged" ? el("span", { class: "tag soft" }, c.format_type === "abridged" ? t("Gekürzt") : c.format_type) : null,
-        el("span", { class: diff === null ? "" : diff <= 0.03 ? "ok" : diff > 0.15 ? "err" : "" },
-          `${fmtDuration(runtime)}${diff === null ? "" : diff <= 0.03 ? " ✓" : " " + t("(Dateien: {duration})", { duration: fmtDuration(j.duration) })}`),
+        runtime ? el("span", { class: diff === null ? "" : diff <= 0.03 ? "ok" : diff > 0.15 ? "err" : "" },
+          `${fmtDuration(runtime)}${diff === null ? "" : diff <= 0.03 ? " ✓" : " " + t("(Dateien: {duration})", { duration: fmtDuration(j.duration) })}`) : null,
         c.release_date ? el("span", {}, c.release_date.slice(0, 4)) : null,
-        c.publisher ? el("span", { class: "muted" }, c.publisher) : null,
+        c.publisher && c.publisher !== SOURCE_NAMES[c.source || "audible"] ? el("span", { class: "muted" }, c.publisher) : null,
         el("span", { class: "tag soft" }, SOURCE_NAMES[c.source || "audible"] || "Audible"),
         c.url ? el("a", { href: c.url, target: "_blank", rel: "noopener" }, c.asin || t("Seite")) : null,
       ),
@@ -1339,6 +1351,7 @@ const TILES: { key: string; label: () => string; hint: () => string }[] = [
   { key: "match", label: () => t("Zuordnung"), hint: () => t("Was Hörwerk nicht sicher zuordnen konnte (keine Audible-Verknüpfung) oder eine andere Fassung (Laufzeit weicht ab)") },
   { key: "lowrated", label: () => t("Schlecht bewertet"), hint: () => t("Audible-Bewertung unter 3,4 bei mindestens 20 Stimmen") },
   { key: "duplicates", label: () => t("Doppelt"), hint: () => t("Bücher, die mehrfach in der Bibliothek liegen: gleiche ASIN, gleicher Autor und Titel oder gleiche Serie und Folge (eine andere Lesung zählt nicht)") },
+  { key: "folders", label: () => t("Ordner"), hint: () => t("Bücher, deren Ordner falsch heißt oder am falschen Platz liegt – erst eine Vorschau, verschoben wird nur, was du bestätigst") },
 ];
 
 /** The check and Audible's data run by themselves in the background; this only shows how far they are. */
@@ -1439,13 +1452,18 @@ function renderTiles(): void {
         plural(books.libCleanup.length, t("Doppelte Dateien & Reste entfernen (1)"), t("Doppelte Dateien & Reste entfernen ({n})", { n: books.libCleanup.length }))) : null,
       el("span", { class: "muted small" }, t("Von zwei Fassungen bleibt die vollständigere: M4B, mit Audible-Verknüpfung, mit Cover, in besserem Zustand, die neuere. Doppelte Dateien und Reste von Programmen (.tmp, .part, accessTest) können aus dem Ordner – das Hörbuch bleibt.")))
     : null;
+  const folderGuide = books.libIssue === "folders" && openTile && openTile.count > 0
+    ? el("div", { class: "tiles-guided" },
+      el("button", { type: "button", class: "btn small primary", onclick: () => { void previewFolders(); } }, icon("check"), t("Vorschau ansehen …")),
+      el("span", { class: "muted small" }, t("Nichts wird von selbst verschoben: Erst siehst du, wo jedes Buch liegt und wohin es käme.")))
+    : null;
   // nothing to tidy up and nothing running: no box at all
   const shown = tiles.filter((x) => x !== null);
   box.hidden = !shown.length && !busy;
   box.replaceChildren(
     el("div", { class: "tiles-head" }, el("span", { class: "tiles-title" }, t("Zum Aufräumen")),
       el("span", { class: "muted small" }, status), again),
-    shown.length ? el("div", { class: "tiles" }, shown) : "", guided || dupGuide || "");
+    shown.length ? el("div", { class: "tiles" }, shown) : "", guided || dupGuide || folderGuide || "");
 }
 
 /** The bar over the library: how many books are ticked, and the way to the chapter preview. */
@@ -1459,7 +1477,12 @@ function updateLibBar(): void {
   };
   // everything that matches the search and the filter – not only the books loaded so far
   const all = el("button", { type: "button", class: "btn small ghost", onclick: async () => {
-    if (!(await confirmBox(t("Alle {n} Treffer auswählen? Damit lassen sich danach alle auf einmal löschen.", { n: books.libMatch }), t("Alle auswählen")))) return;
+    // "delete them all" only where the bar then offers it (not in every tidy-up task, not for nearly the whole library)
+    const task = books.libIssue;
+    const deletable = (!task || task === "duplicates" || task === "lowrated") && !nearlyAll(books.libMatch);
+    const question = deletable ? t("Alle {n} Treffer auswählen? Damit lassen sich danach alle auf einmal löschen.", { n: books.libMatch })
+      : t("Alle {n} Treffer auswählen?", { n: books.libMatch });
+    if (!(await confirmBox(question, t("Alle auswählen")))) return;
     try {
       const res = await api<{ paths: string[] }>("GET", libraryUrl({ ids: true }));
       for (const p of res.paths) books.libPicked.add(p);
@@ -1480,8 +1503,10 @@ function updateLibBar(): void {
     onclick: () => previewEnrich(items()) }, icon("check"), t("Ergänzen")) : null;
   const zuordnen = has("match", "lowrated") ? el("button", { type: "button", class: "btn small" + (k ? " primary" : ""), title: t("Die ausgewählten Hörbücher neu erkennen lassen – sie warten danach unter „Zu prüfen“ nacheinander auf deine Wahl"),
     onclick: () => { void correctSelected(); } }, icon("pencil"), t("Neu zuordnen")) : null;
-  const passt = has("chapters", "details", "match", "lowrated") ? el("button", { type: "button", class: "btn small", title: t("Die Bücher sind so richtig (eigene Aufnahmen, Mitschnitte, Bücher ohne Hörbuch im Handel): Hörwerk schlägt dafür nichts mehr vor und lässt sie in Ruhe"),
+  const passt = has("chapters", "details", "match", "lowrated", "folders") ? el("button", { type: "button", class: "btn small", title: t("Die Bücher sind so richtig (eigene Aufnahmen, Mitschnitte, Bücher ohne Hörbuch im Handel): Hörwerk schlägt dafür nichts mehr vor und lässt sie in Ruhe"),
     onclick: () => { void settleBooks([...books.libPicked], false, k); } }, icon("check"), t("Passt so")) : null;
+  const ordner = k === "folders" ? el("button", { type: "button", class: "btn small primary", title: t("Alten und neuen Ort ansehen und dann verschieben"),
+    onclick: () => { void previewFolders([...books.libPicked]); } }, icon("check"), t("Vorschau")) : null;
   // (nearly) the whole library ticked: no delete button – that is a click nobody means
   const loeschen = !has("duplicates", "lowrated") ? null
     : nearlyAll(n) ? el("span", { class: "muted small", title: t("Mehr als 80 % der Bibliothek ausgewählt – Löschen geht nur für kleinere Auswahlen") }, t("Löschen gesperrt"))
@@ -1489,7 +1514,7 @@ function updateLibBar(): void {
         icon("x"), t("Löschen"));
   bar.replaceChildren(
     el("span", { class: "sel-n" }, String(n)),
-    ...(k === "duplicates" ? [loeschen] : [kapitel, ergaenzen, zuordnen, passt, loeschen]).filter((x): x is HTMLElement => !!x),
+    ...(k === "duplicates" ? [loeschen] : [ordner, kapitel, ergaenzen, zuordnen, passt, loeschen]).filter((x): x is HTMLElement => !!x),
     ...(n < books.libMatch ? [all] : []),
     el("button", { type: "button", class: "btn small ghost", title: t("Auswahl aufheben"), "aria-label": t("Auswahl aufheben"),
       onclick: () => { books.libPicked.clear(); tick(false); updateLibBar(); } }, icon("x")));
@@ -1509,11 +1534,12 @@ function nearlyAll(n: number): boolean {
 
 /** "Passt so": these books are right as they are – no match, no missing details are suggested any more, and the
  *  automatic matching leaves them alone (also when their files change). Said under a task it is about that task only
- *  ("chapters": the names of the chapters). `undo` takes the decision back. */
+ *  ("chapters": the names of the chapters, "folders": where the folder is). `undo` takes the decision back. */
 async function settleBooks(paths: string[], undo: boolean, task = ""): Promise<void> {
   if (!paths.length) return;
   const question = task === "chapters"
     ? t("Die Kapitelnamen von {n} Hörbüchern so lassen? Sie stehen dann nicht mehr unter „Kapitel“, auch nach einem Update.", { n: paths.length })
+    : task === "folders" ? t("Die Ordner von {n} Hörbüchern so lassen? Sie stehen dann nicht mehr unter „Ordner“.", { n: paths.length })
     : t("{n} Hörbücher so belassen? Hörwerk schlägt dafür keine Zuordnung und keine Ergänzung mehr vor und ändert sie nicht von selbst.", { n: paths.length });
   if (!undo && paths.length > 1 && !(await confirmBox(question, t("Passt so")))) return;
   try {
@@ -1588,6 +1614,75 @@ async function deleteSelected(): Promise<void> {
     loadLibraryBooks();
     loadCheck();
   } catch (e) { toast(errMsg(e), true); }
+}
+
+interface FolderMove { path: string; target: string; title: string; reasons: string[]; conflict: { code: string; other: string } | null }
+
+/** A sentence that names a folder: the folder stands as its own element (it is what somebody called it, not text of the app). */
+function withPath(text: string, path: string): (string | Node)[] {
+  const at = path ? text.indexOf(path) : -1;
+  return at < 0 ? [text] : [text.slice(0, at), el("span", { class: "user-text" }, path), text.slice(at + path.length)];
+}
+
+function folderConflict(c: { code: string; other: string }): string {
+  if (c.code === "exists") return t("Am Ziel liegt schon etwas: {path}", { path: c.other });
+  if (c.code === "same") return t("Ein anderes Buch soll an dieselbe Stelle: {path}", { path: c.other });
+  if (c.code === "nested") return t("Im Ordner liegt noch ein anderes Buch: {path}", { path: c.other });
+  if (c.code === "inside") return t("Das Ziel liegt im Ordner selbst");
+  return t("Der Ordner ist eine Verknüpfung");
+}
+
+/** The preview of the task "Ordner": old and new place of every book (or of the chosen ones); what is ticked moves
+ *  when the button is pressed, and only there – a conflict is named and cannot be ticked. */
+async function previewFolders(only: string[] = [], problems: string[] = []): Promise<void> {
+  const d = $<HTMLDialogElement>("#foldersDialog");
+  const list = $("#foldersBody");
+  const go = $<HTMLButtonElement>("#foldersApply");
+  let shown: FolderMove[] = [];
+  const picked = (): FolderMove[] => shown.filter((m) => list.querySelector<HTMLInputElement>(`input[value="${CSS.escape(m.path)}"]`)?.checked);
+  const count = (): void => {
+    const n = picked().length;
+    go.disabled = !n;
+    go.textContent = n ? plural(n, t("1 Buch verschieben"), t("{n} Bücher verschieben", { n })) : t("Verschieben");
+  };
+  go.disabled = true;
+  go.textContent = t("Verschieben");
+  $("#foldersProblems").replaceChildren(...problems.map((p) => el("p", { class: "err" }, p)));
+  list.replaceChildren();
+  if (!d.open) d.showModal();
+  go.onclick = async () => {
+    const moves = picked().map((m) => ({ path: m.path, target: m.target }));
+    if (!moves.length) return;
+    go.disabled = true;                              // a second click moves nothing twice
+    try {
+      const res = await api<{ moved: { path: string }[]; failed: { path: string; error: string }[] }>("POST", "/api/library/folders", { moves });
+      if (res.moved.length) toast(plural(res.moved.length, t("1 Buch verschoben"), t("{n} Bücher verschoben", { n: res.moved.length })));
+      books.libPicked.clear();
+      updateLibBar();
+      loadLibraryBooks();
+      loadCheck();
+      if (res.failed.length) await previewFolders(only, res.failed.map((f) => `${f.path}: ${f.error}`));
+      else d.close();
+    } catch (e) { toast(errMsg(e), true); count(); }
+  };
+  await loadList(list, async () => {
+    const res = await api<{ items: FolderMove[] }>("GET", "/api/library/folders", undefined, { key: "folders" });
+    shown = only.length ? res.items.filter((m) => only.includes(m.path)) : res.items;
+    list.replaceChildren(...shown.map((m) => {
+      const box = el("input", { type: "checkbox", value: m.path });
+      box.checked = !m.conflict;
+      box.disabled = !!m.conflict;
+      box.addEventListener("change", count);
+      const why = m.reasons.map((r) => findingText("folder_" + r)).filter(Boolean).join(" · ");
+      return el("li", { class: "folder-move" + (m.conflict ? " blocked" : "") },
+        el("label", { class: "check" }, box, el("b", {}, m.title || m.path)),
+        el("dl", {}, el("dt", {}, t("Jetzt")), el("dd", { class: "user-text" }, m.path), el("dt", {}, t("Neu")), el("dd", { class: "user-text" }, m.target)),
+        el("p", { class: "muted small" }, why),
+        m.conflict ? el("p", { class: "err small" }, ...withPath(folderConflict(m.conflict), m.conflict.other)) : null);
+    }));
+    if (!shown.length) list.replaceChildren(el("li", { class: "empty" }, t("Hier gibt es nichts mehr aufzuräumen.")));
+    count();
+  }, { count: 3 });
 }
 
 /** Out of books' folders: second copies of a file and what tools left behind (to _ersetzt or the trash, as set). */
@@ -1963,6 +2058,7 @@ function updatePathPreview(): void {
 function initBooks(): void {
   $("#chaptersCancel").addEventListener("click", () => $<HTMLDialogElement>("#chaptersDialog").close());
   $("#enrichCancel").addEventListener("click", () => $<HTMLDialogElement>("#enrichDialog").close());
+  $("#foldersCancel").addEventListener("click", () => $<HTMLDialogElement>("#foldersDialog").close());
   if (!IS_ADMIN) return;   // family accounts: search, discover, requests
   // a tidy-up list asked for in the address (a tapped ntfy message: "/books?issue=duplicates") opens right away
   const issue = askedFor("books", "issue");

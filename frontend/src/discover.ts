@@ -86,7 +86,7 @@ function suggestionCard(b: Suggestion): HTMLLIElement {
         : b.later ? el("span", { class: "tag ok", title: t("Das Hörbuch wurde früher besprochen – das Hörbuch ist erst jetzt erschienen") }, t("jetzt als Hörbuch")) : null),
       b.narrators?.length ? el("span", { class: "muted small" }, t("gelesen von"), " ", ...personLinks(b.narrators, "narrator", b, 2)) : null,
       b.rating ? el("span", { class: "rating", title: plural(b.ratings || 0, t("1 Bewertung bei Audible"), t("{n} Bewertungen bei Audible", { n: fmtCount(b.ratings || 0) })) },
-        `★ ${b.rating.toFixed(1)}`, el("span", { class: "muted" }, ` (${fmtCount(b.ratings || 0)})`)) : null,
+        `★ ${fmtNum(b.rating, 1)}`, el("span", { class: "muted" }, ` (${fmtCount(b.ratings || 0)})`)) : null,
       facts ? el("span", { class: "muted small" }, facts) : null,
       reason, editionNote(b)),
     // own row across the whole card (under cover and text), so the buttons never squeeze into the text column
@@ -100,8 +100,12 @@ function suggestionCard(b: Suggestion): HTMLLIElement {
 
 function renderDiscover(res: DiscoverAnswer): void {
   const list = $("#discoverList");
-  // only what needs a look: a running update or an error – no time stamps, no counts
-  $("#discoverState").textContent = res.running ? t("Wird zusammengestellt …") : res.error ? t("Fehler: {errors}", { errors: res.error }) : "";
+  // what needs a look: a running update or an error – and for "Für dich", which day the list is from (it changes daily)
+  const made = res.updated && res.items.length ? new Date(res.updated * 1000).toLocaleDateString(LANG, { dateStyle: "medium" }) : "";
+  const stamp = discover.section === "foryou" && made ? t("Stand: {date}", { date: made }) : "";
+  $("#discoverState").textContent = res.running
+    ? (made ? t("Wird neu zusammengestellt … Bis dahin siehst du noch die Vorschläge vom {date}.", { date: made }) : t("Wird zusammengestellt …"))
+    : [res.error ? t("Fehler: {errors}", { errors: res.error }) : "", stamp].filter(Boolean).join(" · ");
   $("#discoverNote").hidden = !(discover.section === "genre" && discover.nonfiction.has(discover.genre));
   // "Für dich": personal when the account's listening is known – otherwise say how it gets personal
   const personal = $("#discoverPersonal");
@@ -145,15 +149,18 @@ async function loadDiscover(): Promise<void> {
   if (follows) {
     $("#discoverState").textContent = "";
     $("#discoverNote").hidden = $("#discoverPersonal").hidden = true;
+    const other = $("#discoverList").dataset.shows !== "follows";      // placeholders, not the other tab's cards
     $("#discoverList").dataset.shows = "follows";
-    await renderFollows();
+    await renderFollows(other);
     return;
   }
   const params = new URLSearchParams({ section: discover.section, genre: discover.section === "genre" ? discover.genre : "" });
   const list = $("#discoverList");
   const fresh = list.dataset.shows !== params.toString();     // another section or genre: no stale cards meanwhile
+  const section = discover.section;
   await loadList(list, async () => {
     const res = await api<DiscoverAnswer>("GET", `/api/discover?${params}`, undefined, { key: "discover" });
+    if (discover.section !== section) throw new SupersededError();      // another tab by now ("Gefolgt")
     renderDiscover(res);
     list.dataset.shows = params.toString();
     if (res.running && !$("#viewDiscover").hidden) discover.timer = setTimeout(loadDiscover, 3000);
@@ -290,7 +297,7 @@ function initDiscover(): void {
     b.addEventListener("click", () => {
       // another list: the column does not keep a book that is not in it any more (on wide screens it starts with
       // the first book of the new list)
-      if (discover.section !== (b.dataset.section || "foryou")) closeDetail();
+      if (discover.section !== (b.dataset.section || "foryou")) { closeDetail(); discover.last = null; }
       discover.section = b.dataset.section || "foryou";
       store.set("discoverSection", discover.section);
       showDiscover();

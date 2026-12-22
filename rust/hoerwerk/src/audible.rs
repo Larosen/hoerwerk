@@ -372,6 +372,13 @@ fn split_role(name: &str) -> (String, String) {
     (name.trim().to_string(), String::new())
 }
 
+/// What somebody did for a book without being its author.
+fn role_word() -> &'static rx::Regex {
+    rx!(
+        r"(?i)(translator|übersetz|editor|herausgeb|hrsg|illustrat|foreword|vorwort|introduction|einleitung|adapt|bearbeit|contributor|afterword|nachwort)"
+    )
+}
+
 /// Author names as shops and Audiobookshelf write them ("Ursel Allenstein - Übersetzer"): the real authors, and the
 /// translators. Editors, illustrators, foreword writers … are neither – a book is never filed under them.
 pub fn split_authors(names: &[String]) -> (Vec<String>, Vec<String>) {
@@ -384,17 +391,15 @@ pub fn split_authors(names: &[String]) -> (Vec<String>, Vec<String>) {
             // "Ursel Allenstein (Übersetzer)"
             (name, role) = (m[1].trim().to_string(), m[2].trim().to_string());
         }
+        // "Karl - Heinz Ott": a double first name written with spaces, not somebody called Karl with a role
+        let job = rx!(r"(?i)^(?:autor(?:in)?|author|sprecher(?:in)?|erzähler(?:in)?|narrator|reader|writer)\b");
+        if !name.contains(' ') && role.contains(' ') && !is_match(role_word(), &role) && !is_match(job, &role) {
+            (name, role) = (raw.trim().to_string(), String::new());
+        }
         if name.is_empty() {
             continue;
         }
-        if !role.is_empty()
-            && is_match(
-                rx!(
-                    r"(?i)(translator|übersetz|editor|herausgeb|hrsg|illustrat|foreword|vorwort|introduction|einleitung|adapt|bearbeit|contributor|afterword|nachwort)"
-                ),
-                &role,
-            )
-        {
+        if !role.is_empty() && is_match(role_word(), &role) {
             if is_match(rx!(r"(?i)translator|übersetz"), &role) && !translators.contains(&name) {
                 translators.push(name);
             }
@@ -405,6 +410,46 @@ pub fn split_authors(names: &[String]) -> (Vec<String>, Vec<String>) {
         }
     }
     (authors, translators)
+}
+
+/// A name as tags and folders carry it without the separator that was never resolved ("Camilla Läckberg\").
+pub fn unseparated(list: &str) -> String {
+    let out = sub(rx!(r"\s*\\+\s*[;,]?\s*"), list, ", ");
+    out.trim().trim_matches(',').trim().to_string()
+}
+
+/// A name list without the translators, editors, illustrators … in it, as folders and tags of other tools write them
+/// ("Benedict Jacka, Michelle Gyo - Übersetzer"). Untouched (character for character) when nobody has such a role –
+/// "Karl - Heinz Ott" has none. "" when nobody else is in it.
+pub fn strip_roles(list: &str) -> String {
+    let role = rx!(
+        r"(?i)^(?:translat(?:or|ion)|übersetz(?:er|erin|ung)|editor|herausgeber(?:in)?|hrsg\.?|illustrat(?:or|orin|ion|ionen|ed)|illustrationen|foreword|vorwort|introduction|einleitung|adapter|adaptation|bearbeit(?:ung|er|erin)|contributor|afterword|nachwort)(?:\s*\(.*\))?$"
+    );
+    let mut kept: Vec<String> = Vec::new();
+    let mut changed = false;
+    for piece in rx::split(rx!(r"\s*[;,&]\s*|\s+und\s+|\s+and\s+"), list) {
+        let (mut name, mut job) = split_role(&piece);
+        if job.is_empty()
+            && let Some(m) = rx::search(rx!(r"^(.*?)\s*\(([^()]+)\)\s*$"), &piece)
+        {
+            (name, job) = (m[1].trim().to_string(), m[2].trim().to_string());
+        }
+        if !job.is_empty() && is_match(role, &job) {
+            changed = true;
+        } else if !job.is_empty() && is_match(rx!(r"(?i)^(?:autor(?:in)?|author)$"), &job) {
+            changed = true;
+            kept.push(name);
+        } else {
+            kept.push(piece.to_string());
+        }
+    }
+    if changed { kept.join(", ") } else { list.to_string() }
+}
+
+/// A list of names (one per element) without the translators & co.; the list itself when nobody else is left.
+pub fn without_roles(names: &[String]) -> Vec<String> {
+    let kept: Vec<String> = names.iter().map(|n| strip_roles(n)).filter(|n| !n.is_empty()).collect();
+    if kept.is_empty() { names.to_vec() } else { kept }
 }
 
 pub fn series_position(seq: &Value) -> Value {
@@ -1696,6 +1741,25 @@ fn marc_name(text: &str) -> String {
     }
 }
 
+/// The people a statement of responsibility names ("von A, B und C"): no broadcasters, publishers or notes.
+fn persons(text: &str) -> Vec<String> {
+    let station = rx!(
+        r"(?i)\b(?:rundfunk|radio|deutschlandfunk|deutschlandradio|verlag|produktion|gmbh)|^(?:rbb|swr|wdr|ndr|mdr|br|hr|sr|orf|srf|dlf)\b"
+    );
+    rx::split(rx!(r"\s*(?:,|&|/|\bund\b)\s*"), text)
+        .into_iter()
+        .map(|n| {
+            let n = n.trim();
+            n.strip_prefix("von ")
+                .or_else(|| n.strip_prefix("Von "))
+                .unwrap_or(n)
+                .to_string()
+        })
+        .filter(|n| (1..=4).contains(&n.split_whitespace().count()) && !n.contains(':'))
+        .filter(|n| rx::search(station, n).is_none())
+        .collect()
+}
+
 /// Minutes from an extent like "1 CD (70 Min.)", "2 CDs (2 Std. 10 Min.)" (0 when it names none).
 fn marc_minutes(extent: &str) -> i64 {
     let hours = rx::search(rx!(r"(\d+)\s*(?:Std|h)\b"), extent)
@@ -1802,12 +1866,16 @@ pub fn from_dnb(rec: roxmltree::Node) -> Option<Value> {
         // statement of responsibility ("Martin Wehrle. Hörbuchbearb.: Anne Büntig …", "Hans Sarkowicz [und
         // weitere] (Hg.)", "A/B/C (Hrsg.)") are the authors, then the editors
         let resp = rx::sub(rx!(r"\[[^\]]*\]|\([^)]*\)"), &first("245", "c"), "");
-        let head = resp.split(['.', ';']).next().unwrap_or("");
-        for n in rx::split(rx!(r"\s*(?:,|&|/|\bund\b)\s*"), head) {
-            let n = n.trim().to_string();
-            if (1..=4).contains(&n.split_whitespace().count()) && !n.contains(':') {
-                add(&mut authors, n);
-            }
+        let mut parts = resp.split(['.', ';']);
+        let mut head = parts.next().unwrap_or("").trim();
+        // a broadcaster in front ("rbb, Rundfunk Berlin-Brandenburg ; von …") is followed by the author
+        if persons(head).is_empty()
+            && let Some(next) = parts.next().map(str::trim).filter(|p| p.starts_with("von "))
+        {
+            head = next;
+        }
+        for n in persons(head) {
+            add(&mut authors, n);
         }
         for n in editors {
             add(&mut authors, n);
@@ -1868,6 +1936,12 @@ pub fn from_dnb(rec: roxmltree::Node) -> Option<Value> {
         .filter(|f| subs(*f, "i").iter().any(|i| i.starts_with("Digitale Übertragung")))
         .flat_map(|f| subs(f, "w"))
         .find_map(|w| w.strip_prefix("(DE-101)").map(str::to_string));
+    // the library names itself as the publisher of its digital copies – it did not publish the audiobook
+    let publisher = if copy_of.is_some() && publisher == "Deutsche Nationalbibliothek" {
+        String::new()
+    } else {
+        publisher
+    };
     Some(book(
         "dnb",
         json!({
@@ -2904,6 +2978,28 @@ mod tests {
     }
 
     #[test]
+    fn a_statement_of_responsibility_gives_persons_as_authors() {
+        let record = |resp: &str| {
+            let inner = format!(
+                r#"<datafield tag="245" ind1="1" ind2="0"><subfield code="a">Das Buch der Unruhe</subfield><subfield code="c">{resp}</subfield></datafield>"#
+            );
+            parse_dnb(&dnb_answer(&[dnb_record("1", &inner)])).unwrap().remove(0)["authors"].clone()
+        };
+        assert_eq!(
+            record("von Fernando Pessoa. Sprecher: Udo Samel"),
+            json!(["Fernando Pessoa"])
+        );
+        // a broadcaster produced it, it did not write it
+        assert_eq!(record("rbb, Rundfunk Berlin-Brandenburg"), json!([]));
+        assert_eq!(
+            record("rbb, Rundfunk Berlin-Brandenburg ; von Fernando Pessoa"),
+            json!(["Fernando Pessoa"])
+        );
+        assert_eq!(record("Deutschlandfunk Kultur. Fernando Pessoa"), json!([]));
+        assert_eq!(record("Cornelia Funke"), json!(["Cornelia Funke"]));
+    }
+
+    #[test]
     fn the_publishers_own_pages_add_cover_and_runtime() {
         let cd = dnb_record(
             "1361234567",
@@ -3422,6 +3518,48 @@ mod tests {
     }
 
     #[test]
+    fn a_tag_separator_that_was_never_resolved_is_resolved() {
+        use super::unseparated;
+        for (got, want) in [
+            ("Camilla Läckberg\\", "Camilla Läckberg"),
+            ("Camilla Läckberg\\;Henrik Fexeus", "Camilla Läckberg, Henrik Fexeus"),
+            ("Anna Autorin\\\\Bert Autor", "Anna Autorin, Bert Autor"),
+            ("Anna Autorin, Bert Autor", "Anna Autorin, Bert Autor"),
+            ("AC/DC", "AC/DC"),
+        ] {
+            assert_eq!(unseparated(got), want, "{got}");
+        }
+    }
+
+    #[test]
+    fn a_translator_leaves_a_list_of_names_and_nothing_else_does() {
+        use super::strip_roles;
+        for (got, want) in [
+            ("Benedict Jacka, Michelle Gyo - Übersetzer", "Benedict Jacka"),
+            (
+                "Benedict Jacka, Michelle Gyo - Übersetzerin, Anna Muster",
+                "Benedict Jacka, Anna Muster",
+            ),
+            ("Ursel Allenstein (Übersetzer)", ""),
+            ("Helene Flood & Ursel Allenstein – Übersetzung", "Helene Flood"),
+            ("Max Bild - Herausgeber; Anna Autorin", "Anna Autorin"),
+            ("Anna Autorin - Autor", "Anna Autorin"),
+            // untouched, character for character
+            ("Karl - Heinz Ott", "Karl - Heinz Ott"),
+            ("Kathryn Editorson", "Kathryn Editorson"),
+            ("Jo Nachwort", "Jo Nachwort"),
+            (
+                "Anna Muster - Die Illustratorin von Berlin",
+                "Anna Muster - Die Illustratorin von Berlin",
+            ),
+            ("Storm, Theodor", "Storm, Theodor"),
+            ("Simon und Garfunkel", "Simon und Garfunkel"),
+        ] {
+            assert_eq!(strip_roles(got), want, "{got}");
+        }
+    }
+
+    #[test]
     fn translators_and_editors_are_no_authors() {
         let names: Vec<String> = [
             "Helene Flood",
@@ -3435,6 +3573,14 @@ mod tests {
         let (authors, translators) = split_authors(&names);
         assert_eq!(authors, ["Helene Flood"]);
         assert_eq!(translators, ["Ursel Allenstein"]);
+        for (raw, name) in [
+            ("Karl - Heinz Ott", "Karl - Heinz Ott"),
+            ("Homer - Autor", "Homer"),
+            ("Loriot - Sprecher und Autor", "Loriot"),
+            ("Jo Nesbø - Autor", "Jo Nesbø"),
+        ] {
+            assert_eq!(split_authors(&[raw.to_string()]).0, [name], "{raw}");
+        }
     }
 
     use super::*;

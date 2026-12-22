@@ -32,6 +32,36 @@ function readSettingsForm(): Record<string, string | boolean> {
   return now;
 }
 
+function settingsChanged(): boolean {
+  const now = readSettingsForm();
+  return Object.keys(settingsBaseline).some((k) => now[k] !== settingsBaseline[k]);
+}
+
+/** Typed or ticked on a settings page and not saved yet (switches that save at once never count). */
+function unsavedSettings(): boolean {
+  return IS_ADMIN && (settingsChanged() || !!notifyChanges() || sourcesChanged() || ssoChanged());
+}
+
+/** Back to what is stored. */
+function discardSettings(): void {
+  showSettings(state.settings);
+  resetNotify();
+  resetSources();
+  resetSso();
+  for (const input of document.querySelectorAll<FormField>("#viewSettings :is(input, select, textarea)")) clearFieldProblem(input);
+}
+
+/** Leaving a settings page with unsaved input asks first – another area, another page, back and forward. */
+function leaveSettings(next: Route): (() => Promise<boolean>) | null {
+  const here = router.current;
+  if (here?.view !== "settings" || routePath(next) === routePath(here) || !unsavedSettings()) return null;
+  return async () => {
+    const ok = await confirmBox(t("Deine Änderungen sind noch nicht gespeichert. Ohne Speichern verlassen?"), t("Verwerfen"));
+    if (ok) discardSettings();
+    return ok;
+  };
+}
+
 /** Show these values in the form (and take them as what the form started from). */
 function showSettings(values: Settings, only?: string[]): void {
   for (const [k, input] of settingsInputs()) {
@@ -76,7 +106,8 @@ async function refreshSettingFields(keys: string[]): Promise<void> {
 /** A field a save was refused for: marked with the reason beside it and the cursor in it – on the page it is on. */
 function markField(input: FormField, message: string): void {
   const hidden = input.closest<HTMLElement>("fieldset[data-section]");
-  if (hidden?.hidden && hidden.dataset.section) navigate("/settings/" + hidden.dataset.section);
+  // not a way out: nothing to ask, the field with the problem is shown where it is
+  if (hidden?.hidden && hidden.dataset.section) showRoute(parseRoute("/settings/" + hidden.dataset.section), true);
   fieldProblem(input, message);
 }
 
@@ -106,9 +137,10 @@ async function saveSettings(): Promise<void> {
   try {
     const saved = await api<Settings>("PUT", "/api/settings", ntfy ? { ...data, ntfy } : data);
     state.settings = saved;
+    showSettings(saved);                    // what the server stored (it may have cleaned the input), not what was typed
+    notifySaved();
     if ("language" in data) { location.reload(); return; }   // all texts come from /i18n.js
     document.documentElement.classList.toggle("no-help", state.settings.show_help === false);
-    showSettings(saved);                    // what the server stored (it may have cleaned the input), not what was typed
     await loadNotify();
     toast(t("Einstellungen gespeichert"));
   } catch (e) { toast(errMsg(e), true); problemInSettings(e); }
@@ -117,6 +149,12 @@ async function saveSettings(): Promise<void> {
 function init(): void {
   $("#settingsForm").addEventListener("submit", (e) => { e.preventDefault(); saveSettings(); });
   $("#settingsForm").addEventListener("change", syncDependentSettings);
+  router.guard = leaveSettings;
+  window.addEventListener("beforeunload", (e) => {
+    if (!unsavedSettings()) return;
+    e.preventDefault();
+    e.returnValue = "";                     // the browser words the question itself
+  });
   if (IS_ADMIN) loadSettings().catch((e) => toast(errMsg(e), true));
 }
 

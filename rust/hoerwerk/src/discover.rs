@@ -581,6 +581,8 @@ pub trait Env: Send + Sync + 'static {
     /// ASINs being downloaded or processed right now.
     fn pending(&self) -> HashSet<String>;
     fn owned(&self, book: &Value) -> bool;
+    /// The accounts that use Hörwerk (signed in lately): their personal lists are renewed by themselves.
+    fn active_users(&self) -> Vec<i64>;
     /// The newest library books with an ASIN (the seeds of the general "Für dich").
     fn library_seeds(&self) -> Vec<Value>;
     /// What this account heard (Audiobookshelf / Plex).
@@ -593,6 +595,8 @@ struct State {
     known: HashSet<String>,
     warming: bool,
     warmed: f64,
+    /// when an account without a personal list was last asked what it heard
+    asked: HashMap<i64, f64>,
 }
 
 pub struct Discover {
@@ -609,6 +613,7 @@ impl Discover {
                 known: HashSet::new(),
                 warming: !prepare,
                 warmed: 0.0,
+                asked: HashMap::new(),
             }),
         }
     }
@@ -688,7 +693,7 @@ pub fn get(env: &Arc<dyn Env>, section: &str, genre: &str, uid: Option<i64>) -> 
         .filter(|i| !busy.contains(s(i, "asin")) && !env.owned(i))
         .cloned()
         .collect();
-    json!({"items": items, "updated": e.get("time").cloned().unwrap_or(Value::Null),
+    json!({"items": items, "updated": e.get("made").or_else(|| e.get("time")).cloned().unwrap_or(Value::Null),
            "error": e.get("error").cloned().unwrap_or(Value::Null), "running": running, "personal": personal})
 }
 
@@ -734,7 +739,10 @@ fn refresh_with(env: &Arc<dyn Env>, section: &str, genre: &str, wait: bool, seed
             _ => genre_list(&*env2, &genre).map_err(|e| e.0),
         };
         let entry = match res {
-            Ok(items) => json!({"time": now(), "items": items, "error": null}),
+            Ok(items) => {
+                let t = now();
+                json!({"time": t, "made": t, "items": items, "error": null})
+            }
             Err(e) => {
                 let source = if section == "critics" {
                     let mut names: Vec<&str> = Vec::new();
@@ -749,6 +757,13 @@ fn refresh_with(env: &Arc<dyn Env>, section: &str, genre: &str, wait: bool, seed
                 };
                 text::warn("Entdecken", &unreachable(&source, &e));
                 let mut old = entry(&*env2, &key);
+                // "time" is when it was last tried (the next try is a day later), "made" the date of what is shown
+                if !old.contains_key("made")
+                    && old.get("items").is_some_and(truthy)
+                    && let Some(t) = old.get("time").cloned()
+                {
+                    old.insert("made".into(), t);
+                }
                 old.insert("time".into(), json!(now()));
                 old.insert("error".into(), json!(e));
                 Value::Object(old)
@@ -1263,8 +1278,48 @@ pub fn waiting(db: &Db) -> usize {
         .count()
 }
 
-/// Called every few minutes: the review list (and the monthly look for late audiobooks) stays current.
+/// The "Für dich" lists are put together before somebody opens them: the general one and those of the accounts
+/// that use Hörwerk, once a day – one list a round (every two minutes), at the background's pace towards the shop.
+fn renew_for_you(env: &Arc<dyn Env>, wait: bool) {
+    if env.discover().state().running.iter().any(|k| k.starts_with("foryou")) {
+        return;
+    }
+    let users = env.active_users();
+    if users.is_empty() {
+        return;
+    }
+    let due = |e: &Map<String, Value>| now() - e.get("time").map_or(0.0, num) > MAX_AGE - 3600.0;
+    let general = entry(&**env, "foryou");
+    if !general.is_empty() && due(&general) {
+        refresh(env, "foryou", "", wait, None);
+        return;
+    }
+    for uid in users {
+        let key = format!("foryou:u{uid}");
+        let e = entry(&**env, &key);
+        if !e.is_empty() && !due(&e) {
+            continue;
+        }
+        {
+            // asking what was heard goes to the media server: not every round for the same account
+            let mut st = env.discover().state();
+            if st.asked.get(&uid).is_some_and(|t| now() - t < MAX_AGE - 3600.0) {
+                continue;
+            }
+            st.asked.insert(uid, now());
+        }
+        let seeds = env.seeds(uid);
+        if !seeds.is_empty() {
+            refresh_with(env, "foryou", "", wait, Some(seeds), &key);
+            return;
+        }
+    }
+}
+
+/// Called every few minutes: the review list (and the monthly look for late audiobooks) and the personal lists stay
+/// current.
 pub fn tick(env: &Arc<dyn Env>) {
+    renew_for_you(env, false);
     if now() - entry(&**env, "critics").get("time").map_or(0.0, num) > MAX_AGE {
         refresh(env, "critics", "", false, None);
     }
@@ -1563,6 +1618,8 @@ mod tests {
         busy: Mutex<HashSet<String>>,
         entries: Mutex<Vec<Value>>,
         owned_titles: Mutex<HashSet<String>>,
+        users: Mutex<Vec<i64>>,
+        heard: Mutex<HashMap<i64, Vec<Value>>>,
     }
 
     fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -1649,6 +1706,9 @@ mod tests {
         fn owned(&self, book: &Value) -> bool {
             lock(&self.owned_titles).contains(s(book, "title"))
         }
+        fn active_users(&self) -> Vec<i64> {
+            lock(&self.users).clone()
+        }
         fn library_seeds(&self) -> Vec<Value> {
             let mut all: Vec<Value> = lock(&self.entries)
                 .iter()
@@ -1658,8 +1718,8 @@ mod tests {
             all.sort_by(|a, b| num(&b["mtime"]).partial_cmp(&num(&a["mtime"])).unwrap());
             all
         }
-        fn seeds(&self, _: i64) -> Vec<Value> {
-            Vec::new()
+        fn seeds(&self, uid: i64) -> Vec<Value> {
+            lock(&self.heard).get(&uid).cloned().unwrap_or_default()
         }
     }
 
@@ -1867,6 +1927,70 @@ mod tests {
         refresh(&e, "genre", "999", true, None);
         assert!(lock(&f.asked).is_empty());
         assert!(!known_genre(&e, "999") && known_genre(&e, "11"));
+    }
+
+    #[test]
+    fn personal_lists_are_renewed_without_being_opened_one_per_round() {
+        let fake = setup();
+        *lock(&fake.users) = vec![7, 8, 9];
+        for uid in [7, 8] {
+            lock(&fake.heard).insert(uid, vec![json!({"asin": "B0SEED", "title": "Gehört"})]);
+        }
+        lock(&fake.sims).insert("B0SEED".into(), vec![book("B0NEW", "Neu", json!({}))]);
+        let env: Arc<dyn Env> = fake.clone();
+        let old = now() - 16.0 * 86400.0;
+        for key in ["foryou:u7", "foryou:u8"] {
+            fake.db()
+                .put(
+                    &format!("discover:{key}"),
+                    &json!({"time": old, "made": old, "items": []}),
+                )
+                .unwrap();
+        }
+        let age = |key: &str| now() - entry(&*env, key).get("made").map_or(0.0, num);
+        renew_for_you(&env, true);
+        assert_eq!(
+            [age("foryou:u7") < 60.0, age("foryou:u8") < 60.0],
+            [true, false],
+            "one list a round"
+        );
+        renew_for_you(&env, true);
+        assert!(age("foryou:u8") < 60.0);
+        // fresh lists are left alone, and an account that heard nothing gets no personal list
+        let first = entry(&*env, "foryou:u7")["time"].clone();
+        renew_for_you(&env, true);
+        assert_eq!(entry(&*env, "foryou:u7")["time"], first);
+        assert!(entry(&*env, "foryou:u9").is_empty());
+        // the general list is renewed too once it is old, but not made for nobody
+        assert!(entry(&*env, "foryou").is_empty());
+        fake.db()
+            .put("discover:foryou", &json!({"time": old, "items": []}))
+            .unwrap();
+        renew_for_you(&env, true);
+        assert!(now() - entry(&*env, "foryou")["time"].as_f64().unwrap() < 60.0);
+        // nobody uses it: nothing is asked
+        lock(&fake.users).clear();
+        fake.db()
+            .put("discover:foryou", &json!({"time": old, "items": []}))
+            .unwrap();
+        renew_for_you(&env, true);
+        assert_eq!(entry(&*env, "foryou")["time"], json!(old));
+    }
+
+    #[test]
+    fn the_date_of_a_list_is_when_it_was_put_together_not_when_it_was_tried() {
+        let fake = setup();
+        let env: Arc<dyn Env> = fake.clone();
+        let old = now() - 16.0 * 86400.0;
+        fake.db()
+            .put("discover:critics", &json!({"time": old, "items": [{"asin": "B0OLD"}]}))
+            .unwrap();
+        lock(&fake.feeds).clear(); // every source is down
+        refresh(&env, "critics", "", true, None);
+        let e = entry(&*env, "critics");
+        assert!(truthy(&e["error"]), "{e:?}");
+        assert_eq!(e["made"], json!(old));
+        assert_eq!(get(&env, "critics", "", None)["updated"], json!(old));
     }
 
     #[test]

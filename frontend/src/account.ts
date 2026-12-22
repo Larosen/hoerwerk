@@ -186,6 +186,23 @@ async function loadSsoAdmin(): Promise<void> {
   }
 }
 
+/** What the provider fields showed when they were filled. */
+let ssoStored: SsoConfig | null = null;
+let ssoBaseline = "";
+
+function readSsoForm(): string {
+  return JSON.stringify([...$("#ssoAdmin").querySelectorAll<HTMLInputElement>("input")]
+    .map((i) => (i.type === "checkbox" ? i.checked : i.value)));
+}
+
+function ssoChanged(): boolean {
+  return !!ssoStored && readSsoForm() !== ssoBaseline;
+}
+
+function resetSso(): void {
+  if (ssoStored) fillSsoAdmin(ssoStored);
+}
+
 function fillSsoAdmin(c: SsoConfig): void {
   for (const input of $("#ssoAdmin").querySelectorAll<HTMLInputElement>("input")) clearFieldProblem(input);
   const val = (id: string, v: string): void => { ssoField(id).value = v; };
@@ -194,6 +211,8 @@ function fillSsoAdmin(c: SsoConfig): void {
   val("#ssoAllowed", c.allowed_group); val("#ssoAdminGroup", c.admin_group);
   box("#ssoCreate", c.create); box("#ssoMatchName", c.match_name); box("#ssoOnly", c.only);
   ssoField("#ssoSecret").placeholder = c.secret_set ? t("gespeichert") : "";
+  ssoStored = c;
+  ssoBaseline = readSsoForm();
   ssoLookedUp = c.issuer;
   $("#ssoCheck").hidden = true;
   $("#ssoRedirect").textContent = c.redirect_uri;
@@ -383,6 +402,7 @@ const AUDIT_ACTIONS: Record<string, () => string> = {
   library_cover: () => t("Cover geändert"),
   library_deleted: () => t("Aus der Bibliothek gelöscht"),
   library_enrich: () => t("Angaben ergänzt"),
+  library_moved: () => t("Ordner verschoben"),
   library_relinked: () => t("Neu verknüpft"),
   library_trickle: () => t("Nachträglich bearbeitet"),
   listening_link: () => t("Hörkonto verknüpft"),
@@ -455,6 +475,7 @@ function userRow(u: UserInfo): HTMLTableRowElement {
   const role = el("select", { "aria-label": t("Rolle") }, el("option", { value: "user" }, t("Nutzer")), el("option", { value: "admin" }, t("Admin")));
   role.value = u.role;
   role.addEventListener("change", () => saveUser(u.id, { role: role.value }));
+  // data-label: what a cell is called where each account is a card and the column heads are gone
   const perm = (key: string): HTMLTableCellElement => {
     const names: Record<string, string> = { see_all_requests: t("Alle Anfragen sehen"), auto_approve: t("Ohne Freigabe"),
       interactive_search: t("Interaktive Suche") };
@@ -462,7 +483,7 @@ function userRow(u: UserInfo): HTMLTableRowElement {
     box.checked = !!u.perms[key] || u.role === "admin";
     box.disabled = u.role === "admin";
     box.addEventListener("change", () => saveUser(u.id, { perms: { [key]: box.checked } }));
-    return el("td", { class: "c-check" }, box);
+    return el("td", { class: "c-check", "data-label": names[key] || key }, box);
   };
   const quota = el("input", { type: "number", min: "0", max: "1000", class: "quota", placeholder: "–", "aria-label": t("Monatslimit") });
   quota.value = u.quota === null ? "" : String(u.quota);
@@ -479,15 +500,15 @@ function userRow(u: UserInfo): HTMLTableRowElement {
     } }, icon("check"))
     : el("span", { class: "muted small" }, "–");
   return el("tr", {},
-    el("td", {}, el("b", {}, u.name), isMe ? el("span", { class: "muted small" }, " · " + t("Du")) : null,
+    el("td", { class: "c-name" }, el("b", {}, u.name), isMe ? el("span", { class: "muted small" }, " · " + t("Du")) : null,
       u.sso ? el("span", { class: "pill", title: t("Mit dem Anmeldedienst verbunden") }, "SSO") : null,
       u.origin ? el("div", { class: "muted small" }, u.sso_made ? u.origin : t("Über Einladung „{note}“", { note: u.origin })) : null),
-    el("td", {}, role),
+    el("td", { class: "c-field", "data-label": t("Rolle") }, role),
     ...PERM_KEYS.map(perm),
-    el("td", {}, quota),
-    el("td", { class: "c-check" }, off),
-    el("td", { class: "c-check" }, twoFa),
-    el("td", { class: "muted small" }, (u.last_seen ?? u.last_login) ? fmtAgo(u.last_seen ?? u.last_login) : t("Noch nie")),
+    el("td", { class: "c-field", "data-label": t("Monatslimit") }, quota),
+    el("td", { class: "c-check", "data-label": t("Gesperrt") }, off),
+    el("td", { class: "c-check", "data-label": "2FA" }, twoFa),
+    el("td", { class: "c-field muted small", "data-label": t("Zuletzt da") }, (u.last_seen ?? u.last_login) ? fmtAgo(u.last_seen ?? u.last_login) : t("Noch nie")),
     el("td", { class: "c-act" },
       el("button", { type: "button", class: "btn small ghost", title: t("Neues Passwort setzen"), onclick: async () => {
         const pw = randomPassword();

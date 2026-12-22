@@ -255,3 +255,177 @@ test("Releases-Fenster am Telefon: viele Fassungen stehen eingeklappt, die Relea
   await expect(box.getByText("Sprecher 3")).toBeVisible();
   expect(errors).toEqual([]);
 });
+
+test("Handy: ein langer Autorenname bricht linksbündig um, nicht mittig", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 780 });
+  const author = "Jürgen Überlängstnachname-Schöllhammer-Weißenböck";
+  await page.route(/\/api\/requests(\?.*)?$/, (r) => r.fulfill({ json: { ...EMPTY_LIST,
+    items: [{ id: 1, book: { ...book(1), authors: [author] }, status: "pending", created: 1, updated: 1, mine: true }] } }));
+  await open(page, "/requests");
+  const starts = await page.locator("#requestList .person-link").evaluate((e) => {
+    const range = document.createRange();
+    range.selectNodeContents(e);
+    return [...range.getClientRects()].map((r) => Math.round(r.left));
+  });
+  expect(starts.length).toBeGreaterThan(1);                        // the name does wrap here
+  expect(new Set(starts).size).toBe(1);
+});
+
+test("Entdecken → Gefolgt: keine Vorschläge der vorigen Liste, auch nicht bei gewähltem Genre", async ({ page }) => {
+  await page.setViewportSize({ width: 1400, height: 900 });
+  await discoverMocks(page);
+  await page.route("**/api/discover/genres", (r) => r.fulfill({ json: { genres: [{ id: "g1", name: "Krimi", nonfiction: false, children: [] }] } }));
+  await page.route("**/api/discover?*", (r) => r.fulfill({ json: { items: [{ ...book(1), genres: ["Krimi"] }], updated: 1, error: null, running: false } }));
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((r) => { release = r; });
+  await page.route("**/api/follows", async (r) => { await gate; await r.fulfill({ json: { follows: [] } }); });
+  await page.addInitScript(() => localStorage.setItem("br:discoverGenre", JSON.stringify("g1")));
+  const errors = await open(page, "/discover");
+  await expect(page.locator("#discoverList .suggestion")).toHaveCount(1);
+  await expect(page.locator("#bookDetail .detail-title")).toHaveText("Fixbuch 1");
+  await page.getByRole("tab", { name: "Gefolgt" }).click();
+  await page.waitForTimeout(300);                                  // the follows are still on their way
+  await expect(page.locator("#discoverList .suggestion")).toHaveCount(0);
+  await expect(page.locator("#bookDetail .detail-title")).toHaveCount(0);
+  release();
+  await expect(page.locator(".follow-add")).toBeVisible();
+  await expect(page.locator("#bookDetail .detail-title")).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test("Entdecken: eine späte Antwort ersetzt nicht die Liste eines anderen Reiters", async ({ page }) => {
+  await discoverMocks(page);
+  const gate = (): { wait: Promise<void>; open: () => void } => {
+    let open: () => void = () => undefined;
+    const wait = new Promise<void>((r) => { open = r; });
+    return { wait, open };
+  };
+  const suggestions = gate(), follows = gate();
+  await page.route("**/api/discover?*", async (r) => { await suggestions.wait; await r.fulfill({ json: { items: [book(1)], updated: 1, error: null, running: false } }); });
+  await page.route("**/api/follows", async (r) => { await follows.wait; await r.fulfill({ json: { follows: [] } }); });
+  const errors = await open(page, "/discover");
+  // suggestions still on their way, "Gefolgt" is opened – and they arrive afterwards
+  await page.getByRole("tab", { name: "Gefolgt" }).click();
+  follows.open();
+  await expect(page.locator(".follow-add")).toBeVisible();
+  const late = page.waitForResponse((r) => r.url().includes("/api/discover?"));
+  suggestions.open();
+  await late;
+  await page.waitForTimeout(300);
+  await expect(page.locator(".follow-add")).toBeVisible();
+  await expect(page.locator("#discoverList .suggestion")).toHaveCount(0);
+  // and the other way round: the follows arrive late, the suggestions stay
+  const slow = gate();
+  await page.route("**/api/follows", async (r) => { await slow.wait; await r.fulfill({ json: { follows: [] } }); });
+  await page.getByRole("tab", { name: "Für dich" }).click();
+  await expect(page.locator("#discoverList .suggestion")).toHaveCount(1);
+  await page.getByRole("tab", { name: "Gefolgt" }).click();
+  await page.getByRole("tab", { name: "Für dich" }).click();
+  await expect(page.locator("#discoverList .suggestion")).toHaveCount(1);
+  const lateFollows = page.waitForResponse((r) => r.url().endsWith("/api/follows"));
+  slow.open();
+  await lateFollows;
+  await page.waitForTimeout(300);
+  await expect(page.locator("#discoverList .suggestion")).toHaveCount(1);
+  await expect(page.locator(".follow-add")).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test("Reihe und Person: eine späte Antwort ersetzt nicht das, was inzwischen geöffnet wurde", async ({ page }) => {
+  await discoverMocks(page);
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((r) => { release = r; });
+  await page.route("**/api/follows/works", async (r) => {
+    const language = (r.request().postDataJSON() as { language: string }).language;
+    if (language === "de") await gate;                               // the German list takes long
+    await r.fulfill({ json: { books: [{ ...book(1), title: language === "de" ? "Deutsches Buch" : "English Book" }], follow: null, language } });
+  });
+  await page.route("**/api/search/series", async (r) => {
+    const asin = (r.request().postDataJSON() as { asin: string }).asin;
+    if (asin === "SLOW") await gate;
+    await r.fulfill({ json: { series: { asin, title: `Reihe ${asin}`, region: "de" }, books: [{ ...book(1), title: `Band aus ${asin}` }] } });
+  });
+  const errors = await open(page, "/discover");
+  await page.locator("#discoverList .suggestion").first().getByRole("button", { name: "Fia Fix" }).click();
+  await page.locator("#personDialog").getByText("Englisch").click();
+  await expect(page.locator("#personBooks b")).toHaveText("English Book");
+  const late = page.waitForResponse((r) => r.url().includes("/api/follows/works"));
+  release();
+  await late;
+  await page.waitForTimeout(300);
+  await expect(page.locator("#personBooks b")).toHaveText("English Book");
+
+  // a series: opened, closed again, another one opened – the first answers only now
+  await page.locator("#personDialog").getByRole("button", { name: "Schließen" }).first().click();
+  let releaseSeries: () => void = () => undefined;
+  const slow = new Promise<void>((r) => { releaseSeries = r; });
+  await page.route("**/api/search/series", async (r) => {
+    const asin = (r.request().postDataJSON() as { asin: string }).asin;
+    if (asin === "SLOW") await slow;
+    await r.fulfill({ json: { series: { asin, title: `Reihe ${asin}`, region: "de" }, books: [{ ...book(1), title: `Band aus ${asin}` }] } });
+  });
+  const openOne = (asin: string) => page.evaluate((a) => { void (window as unknown as { openSeries: (b: unknown) => Promise<void> })
+    .openSeries({ series_asin: a, series: a, title: a, authors: [] }); }, asin);
+  await openOne("SLOW");
+  await page.locator("#seriesDialog").getByRole("button", { name: "Abbrechen" }).click();
+  await openOne("FAST");
+  await expect(page.locator("#seriesVolumes b")).toContainText("Band aus FAST");
+  const lateSeries = page.waitForResponse((r) => r.url().includes("/api/search/series"));
+  releaseSeries();
+  await lateSeries;
+  await page.waitForTimeout(300);
+  await expect(page.locator("#seriesVolumes b")).toContainText("Band aus FAST");
+  await expect(page.locator("#seriesTitle")).toContainText("Reihe FAST");
+  expect(errors).toEqual([]);
+});
+
+test("Personen-Fenster: „automatisch anfragen“ und der Folgen-Stand bleiben nicht von der vorigen Person", async ({ page }) => {
+  await discoverMocks(page, [book(1), { ...book(2), authors: ["Otto Anders"] }]);
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((r) => { release = r; });
+  await page.route("**/api/follows/works", async (r) => {
+    const { name } = r.request().postDataJSON() as { name: string };
+    const followed = name === "Fia Fix";
+    if (!followed) await gate;
+    await r.fulfill({ json: { books: [], language: "de",
+      follow: followed ? { id: 1, kind: "author", name, language: "de", auto: true, since: 1, checked: 1, added: 0, recent: [], fresh: [], note: "" } : null } });
+  });
+  const errors = await open(page, "/discover");
+  await page.getByRole("button", { name: "Fia Fix" }).first().click();
+  await expect(page.locator("#personAuto")).toBeChecked();
+  await page.locator("#personDialog").getByRole("button", { name: "Schließen" }).first().click();
+  await page.getByRole("button", { name: "Otto Anders" }).first().click();
+  await expect(page.locator("#personFollowState")).toHaveText("");           // still loading: nothing of Fia Fix
+  await expect(page.locator("#personFollow")).toHaveText("Folgen");
+  await expect(page.locator("#personAuto")).not.toBeChecked();
+  release();
+  await expect(page.locator("#personFollowState")).toHaveText("Nicht gefolgt.");
+  await expect(page.locator("#personAuto")).not.toBeChecked();
+  expect(errors).toEqual([]);
+});
+
+test("Anfragen: eine späte Antwort bringt eine gelöschte Anfrage nicht zurück", async ({ page }) => {
+  const item = { id: 1, book: book(1), status: "pending", created: 1, updated: 1, mine: true };
+  let items = [item], hold = false;
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((r) => { release = r; });
+  await page.route(/\/api\/requests(\?.*)?$/, async (r) => {
+    const answer = { ...EMPTY_LIST, items };
+    if (hold) { hold = false; await gate; }
+    await r.fulfill({ json: answer });
+  });
+  await page.route("**/api/requests/1", (r) => { items = []; return r.fulfill({ json: { ok: true } }); });
+  const errors = await open(page, "/requests");
+  await expect(page.locator("#requestList .request")).toHaveCount(1);
+  hold = true;
+  const asked = page.waitForRequest(/\/api\/requests$/);
+  await page.evaluate(() => { void (window as unknown as { loadRequests: () => Promise<void> }).loadRequests(); });   // a poll on its way
+  await asked;
+  await page.locator("#requestList .request").getByRole("button", { name: "Anfrage löschen" }).click();
+  await page.locator("#confirmOk").click();
+  await expect(page.locator("#requestList .request")).toHaveCount(0);
+  release();
+  await page.waitForTimeout(500);
+  await expect(page.locator("#requestList .request")).toHaveCount(0);
+  expect(errors).toEqual([]);
+});

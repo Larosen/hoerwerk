@@ -62,6 +62,9 @@ function recorded(text: string | null | undefined, depth = 0): string {
     names.forEach((n, i) => { out = out.split(`{${n}}`).join(recorded(m[i + 1], depth + 1)); });
     break;
   }
+  // "path (reason)": the path stays, the reason in the brackets (words of the catalog, in lower case) is translated
+  const tail = /^(.*) \(([a-zäöü][^()]* [^()]*)\)$/s.exec(s);
+  if (out === s && tail && I18N.text[tail[2]]) out = `${tail[1]} (${I18N.text[tail[2]]})`;
   // "host: reason" – where it went wrong stays, what went wrong is translated
   const colon = s.lastIndexOf(": ");
   if (out === s && colon > 0) out = s.slice(0, colon + 2) + recorded(s.slice(colon + 2), depth + 1);
@@ -870,6 +873,16 @@ function confirmTyped(text: string, okLabel: string): Promise<boolean> {
     d.showModal();
     input.focus();
   });
+}
+
+/** A decimal number as the page's language writes it (German: comma). */
+function fmtNum(n: number, digits: number): string {
+  return n.toLocaleString(LOCALE, { minimumFractionDigits: digits, maximumFractionDigits: digits });
+}
+
+/** A number inside a text of another program ("369.7 MB", "1.3 M" from SABnzbd): its decimal point as the page writes it. */
+function localNum(text: string): string {
+  return LANG === "de" ? text.replace(/(\d)\.(\d)/g, "$1,$2") : text;
 }
 
 function fmtDuration(sec: number | null | undefined): string {

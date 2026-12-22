@@ -27,7 +27,8 @@ const VERSION: i64 = 8;
 const LONG_BOOK: f64 = 1800.0;
 
 /// (code, points lost) – the score is 100 minus these.
-const WEIGHTS: [(&str, i64); 11] = [
+const WEIGHTS: [(&str, i64); 12] = [
+    ("asin_shared", 20),
     ("copies", 30),
     ("leftovers", 5),
     ("chapters", 35),
@@ -48,7 +49,7 @@ pub fn group_of(code: &str) -> Option<&'static str> {
         // "no_chapters" has no tile: renaming cannot add chapters to a book that has none
         "chapters" | "chapters_part" => Some("chapters"),
         "no_cover" | "no_year" | "no_narrator" => Some("details"),
-        "no_asin" | "runtime_off" => Some("match"),
+        "no_asin" | "runtime_off" | "asin_shared" => Some("match"),
         "copies" | "leftovers" => Some("duplicates"),
         _ => None,
     }
@@ -109,7 +110,14 @@ pub fn judge(entry: &Value, book: &Value, chapters: &[Chapter], duration: f64, n
 
 /// The findings a person (or the tool, when it is sure there is nothing to do) can settle for a book: what is
 /// settled is not shown, not offered for tidying up and not touched by the automatic matching.
-pub const SETTLEABLE: [&str; 5] = ["no_asin", "runtime_off", "no_cover", "no_year", "no_narrator"];
+pub const SETTLEABLE: [&str; 6] = [
+    "no_asin",
+    "runtime_off",
+    "asin_shared",
+    "no_cover",
+    "no_year",
+    "no_narrator",
+];
 /// Settled by "fine as it is" on the chapters only: nothing else (an own cover, a decision about the match) says anything
 /// about the names of the chapters.
 pub const SETTLEABLE_CHAPTERS: [&str; 2] = ["chapters", "chapters_part"];
@@ -124,6 +132,8 @@ struct Settled {
     /// an admin said "fine as it is" about the names of the chapters – a decision of its own: neither an own cover nor
     /// one about the match touches it, and older decisions know nothing of it
     chapters: bool,
+    /// the same about where the book's folder is and what it is called
+    folder: bool,
     codes: Vec<String>,
     why: String,
     at: f64,
@@ -227,6 +237,7 @@ impl Health {
                     path.clone(),
                     Settled {
                         chapters: v["k"] == true,
+                        folder: v["p"] == true,
                         codes: v["c"]
                             .as_array()
                             .into_iter()
@@ -294,17 +305,33 @@ impl Health {
             .collect()
     }
 
+    /// The books whose folder a person called fine as it is.
+    pub fn folders_settled(&self) -> std::collections::HashSet<String> {
+        self.lock_settled()
+            .iter()
+            .filter(|(_, s)| s.folder)
+            .map(|(p, _)| p.clone())
+            .collect()
+    }
+
     /// "Fine as it is" about the names of a book's chapters.
     pub fn settle_chapters(&self, db: &Db, rel: &str) {
-        self.lock_settled()
-            .entry(rel.to_string())
-            .or_insert_with(|| Settled {
-                chapters: false,
-                codes: Vec::new(),
-                why: "auto".into(),
-                at: text::now(),
-            })
-            .chapters = true;
+        self.settle_one(db, rel, |s| s.chapters = true);
+    }
+
+    /// "Fine as it is" about a book's folder.
+    pub fn settle_folder(&self, db: &Db, rel: &str) {
+        self.settle_one(db, rel, |s| s.folder = true);
+    }
+
+    fn settle_one(&self, db: &Db, rel: &str, set: impl Fn(&mut Settled)) {
+        set(self.lock_settled().entry(rel.to_string()).or_insert_with(|| Settled {
+            chapters: false,
+            folder: false,
+            codes: Vec::new(),
+            why: "auto".into(),
+            at: text::now(),
+        }));
         self.save_settled(db);
     }
 
@@ -316,6 +343,7 @@ impl Health {
             let mut all = self.lock_settled();
             let entry = all.entry(rel.to_string()).or_insert_with(|| Settled {
                 chapters: false,
+                folder: false,
                 codes: Vec::new(),
                 why: why.to_string(),
                 at: text::now(),
@@ -347,7 +375,12 @@ impl Health {
         let map: serde_json::Map<String, Value> = self
             .lock_settled()
             .iter()
-            .map(|(p, s)| (p.clone(), json!({"c": s.codes, "w": s.why, "t": s.at, "k": s.chapters})))
+            .map(|(p, s)| {
+                (
+                    p.clone(),
+                    json!({"c": s.codes, "w": s.why, "t": s.at, "k": s.chapters, "p": s.folder}),
+                )
+            })
             .collect();
         let _ = db.put(SETTLED_KEY, &Value::Object(map));
     }
@@ -372,10 +405,14 @@ impl Health {
 
     /// path -> (score, findings) of the books looked at so far; `runtimes` (asin -> Audible's minutes) adds the
     /// online finding where Audible's data is known.
-    pub fn snapshot(&self, runtimes: &HashMap<String, i64>) -> HashMap<String, (i64, Vec<String>)> {
+    pub fn snapshot(
+        &self,
+        runtimes: &HashMap<String, i64>,
+        shared: &std::collections::HashSet<String>,
+    ) -> HashMap<String, (i64, Vec<String>)> {
         self.lock()
             .iter()
-            .map(|(p, i)| (p.clone(), i.effective(runtimes, &self.settled_codes(p))))
+            .map(|(p, i)| (p.clone(), self.found(p, i, runtimes, shared)))
             .collect()
     }
 
@@ -405,12 +442,29 @@ impl Health {
         out
     }
 
-    pub fn why(&self, rel: &str, runtimes: &HashMap<String, i64>) -> Value {
+    /// The findings of one book, also the one only the whole library shows: its ASIN is on another title too.
+    fn found(
+        &self,
+        rel: &str,
+        item: &Item,
+        runtimes: &HashMap<String, i64>,
+        shared: &std::collections::HashSet<String>,
+    ) -> (i64, Vec<String>) {
+        let settled = self.settled_codes(rel);
+        let (score, mut issues) = item.effective(runtimes, &settled);
+        if shared.contains(rel) && !settled.iter().any(|c| c == "asin_shared") {
+            issues.push("asin_shared".to_string());
+            return (score_of(&issues), issues);
+        }
+        (score, issues)
+    }
+
+    pub fn why(&self, rel: &str, runtimes: &HashMap<String, i64>, shared: &std::collections::HashSet<String>) -> Value {
         let items = self.lock();
         let Some(i) = items.get(rel) else {
             return json!({"findings": [], "runtime": null});
         };
-        let (_, findings) = i.effective(runtimes, &self.settled_codes(rel));
+        let (_, findings) = self.found(rel, i, runtimes, shared);
         let runtime = if findings.iter().any(|f| f == "runtime_off") {
             json!({"file": (i.duration / 60.0).round() as i64, "audible": runtimes.get(&i.asin).copied().unwrap_or(0)})
         } else {
@@ -493,9 +547,30 @@ impl Health {
         let _ = db.put(KEY, &json!({"v": VERSION, "items": items}));
     }
 
+    /// A book folder moved (the task "folders"): its findings and what was decided about it go along.
+    pub fn relocate(&self, app: &App, old: &str, new: &str) {
+        {
+            let mut items = self.lock();
+            if let Some(i) = items.remove(old) {
+                items.insert(new.to_string(), i);
+            }
+        }
+        {
+            let mut all = self.lock_settled();
+            if let Some(x) = all.remove(old) {
+                all.insert(new.to_string(), x);
+            }
+        }
+        self.save_settled(&app.db);
+        self.recheck(app, new);
+        self.save(&app.db);
+    }
+
     /// Progress and how many books each tidy-up task has: chapters, details, match (from the check) and
     /// lowrated (from Audible's ratings).
     pub fn status(&self, app: &App) -> Value {
+        let folders = crate::folders::count(app);
+        let shared = app.library.asin_clashes();
         let items = self.lock();
         let entries = app.library.entries();
         let known: std::collections::HashSet<String> = entries
@@ -507,8 +582,7 @@ impl Health {
         let mut in_folder: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut n = 0;
         for (p, i) in items.iter().filter(|(p, _)| known.contains(*p)) {
-            let settled = self.settled_codes(p);
-            let (_, issues) = i.effective(&runtimes, &settled);
+            let (_, issues) = self.found(p, i, &runtimes, &shared);
             n += 1;
             for g in ["chapters", "details", "match"] {
                 if in_group(&issues, g) {
@@ -544,6 +618,7 @@ impl Health {
             .chain([
                 json!({"key": "lowrated", "count": low}),
                 json!({"key": "duplicates", "count": dups}),
+                json!({"key": "folders", "count": folders}),
             ])
             .collect();
         json!({"running": self.running.load(Ordering::SeqCst), "done": done, "total": total, "checked": n,
@@ -960,7 +1035,11 @@ mod tests {
         // after two weeks the tool looks at its own decision again – the book does not come back as a finding for that
         health.lock_settled().get_mut("A/Buch").unwrap().at -= 15.0 * 86400.0;
         assert_eq!(health.needing_help(), ["A/Buch"]);
-        assert!(health.snapshot(&HashMap::new())["A/Buch"].1.is_empty());
+        assert!(
+            health.snapshot(&HashMap::new(), &Default::default())["A/Buch"]
+                .1
+                .is_empty()
+        );
         // an admin's stays, and the tool cannot take it over or shorten it
         health.settle(&db, "A/Buch", &["no_asin", "no_year"], "admin");
         health.settle(&db, "A/Buch", &["no_narrator"], "auto");

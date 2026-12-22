@@ -71,6 +71,8 @@ function showSettingsPage(section: string, entering: boolean): void {
   for (const a of sectionLinks()) {
     if (a.dataset.section === section) a.setAttribute("aria-current", "true"); else a.removeAttribute("aria-current");
   }
+  // the menu scrolls by itself on a low window: the area on show must be in sight
+  link?.scrollIntoView({ block: "nearest" });
   // the two forms: show only the fieldsets of this area
   for (const form of [$<HTMLFormElement>("#settingsForm"), $<HTMLFormElement>("#sourcesForm")]) {
     form.dataset.section = section;
@@ -169,6 +171,7 @@ async function refreshHealthTile(): Promise<void> {
   if (!tile || !line) return;
   try {
     const res = await api<HealthAnswer>("GET", "/api/diagnostics");
+    await liveSettled();
     const { text, level } = healthSummary([...res.checks, ...browserChecks(res)]);
     line.textContent = text;
     tile.dataset.level = level;
@@ -181,6 +184,7 @@ async function runHealth(): Promise<void> {
   $("#healthSummary").textContent = t("Prüfe …");
   let res: HealthAnswer;
   try { res = await api<HealthAnswer>("GET", "/api/diagnostics"); } catch (e) { $("#healthSummary").textContent = errMsg(e); return; }
+  await liveSettled();
   const checks = [...res.checks, ...browserChecks(res)];
   renderHealth(checks);
   // the connected services answer one after the other – each result is added as it comes

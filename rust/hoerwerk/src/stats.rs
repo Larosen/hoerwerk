@@ -488,20 +488,19 @@ impl Stats {
 
 /// One request in the numbers of an account (and of the total).
 fn count(s: &mut Acc, row: &Row, minutes: i64) {
-    s.add("books", 1);
     s.last = Some(s.last.unwrap_or(0.0).max(row.created));
     match row.status.as_str() {
         "available" => {
             s.add("available", 1);
             s.add("minutes_available", minutes);
         }
-        "declined" => s.add("declined", 1),
+        // counted on its own only: "books", hours, language and genres are about what was not declined (as the chart)
+        "declined" => return s.add("declined", 1),
         "failed" => s.add("failed", 1),
         _ => s.add("open", 1),
     }
-    if row.status != "declined" {
-        s.add("minutes", minutes);
-    }
+    s.add("books", 1);
+    s.add("minutes", minutes);
     if row.book["language"].as_str().unwrap_or("").to_lowercase() == "english" {
         s.add("english", 1);
     }
