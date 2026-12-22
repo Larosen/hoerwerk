@@ -4616,7 +4616,7 @@ impl Pipeline {
         if (dur - aud).abs() > (0.02 * aud).max(2.0) {
             slot.say(&t(
                 "Audible-Kapitel passen nicht (Laufzeit weicht {diff} % ab) – behalte eigene",
-                &[("diff", &format!("{:.1}", diff * 100.0))],
+                &[("diff", &crate::settings::number((diff * 1000.0).round() / 10.0))],
             ));
             return Ok(());
         }

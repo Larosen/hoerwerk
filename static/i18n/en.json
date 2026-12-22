@@ -505,7 +505,6 @@
  " (von Hand: {name})": " (by hand: {name})",
  "2FA": "2FA",
  "Abgelehnt": "Declined",
- "Abgelehnt / Fehlgeschlagen": "Declined / failed",
  "Abgelehnt von {name}": "Declined by {name}",
  "Ablehnen": "Decline",
  "Admin-Protokoll": "Admin log",
@@ -2059,7 +2058,6 @@
  "Downloads über eigene Indexer und SABnzbd einschalten": "Switch on downloads through your own indexers and SABnzbd",
  "Gewünscht": "Wished for",
  "Hörwerk enthält keine Hörbücher und keine Quellen dafür. Eingeschaltet gibt es Anfragen an deinen eigenen SABnzbd weiter – nur für Inhalte, die du rechtmäßig herunterladen und nutzen darfst. Ausgeschaltet ist eine Anfrage ein Wunsch: Sobald das Hörbuch im Eingang liegt, gekauft, von CD gerippt oder gemeinfrei, wird sie erfüllt.": "Hörwerk contains no audiobooks and no sources for them. Switched on, it passes requests to your own SABnzbd – only for content you are legally allowed to download and use. Switched off, a request is a wish: it is fulfilled as soon as the audiobook is in the inbox, bought, ripped from CD or in the public domain.",
- "Optional, standardmäßig aus": "Optional, off by default",
  "Wartet auf das Hörbuch – sobald es im Eingang liegt, wird es zugeordnet": "Waiting for the audiobook – as soon as it is in the inbox, it is matched",
  "{source}: Tagesanteil für Abfragen im Hintergrund erreicht – es geht morgen weiter": "{source}: today's share of background lookups is used up – it continues tomorrow",
  "Ein Hörbuch suchen und auf Anfragen tippen. Die Anfrage steht dann als Wunsch in der Liste.": "Search for an audiobook and tap Request. The request then stands in the list as a wish.",
@@ -2307,5 +2305,8 @@
  "Sammelordner statt Autor": "A catch-all folder instead of the author",
  "Autor und Titel in einem Ordner": "Author and title in one folder",
  "Dieselbe ASIN wie ein Buch mit anderem Titel – eine Zuordnung ist vermutlich falsch": "The same ASIN as a book with another title – one of the two is probably matched wrongly",
- "Die Ordner von {n} Hörbüchern so lassen? Sie stehen dann nicht mehr unter „Ordner“.": "Leave the folders of {n} audiobooks as they are? They are then no longer listed under “Folder”."
+ "Die Ordner von {n} Hörbüchern so lassen? Sie stehen dann nicht mehr unter „Ordner“.": "Leave the folders of {n} audiobooks as they are? They are then no longer listed under “Folder”.",
+ "Deine Änderungen sind noch nicht gespeichert. Ohne Speichern verlassen?": "Your changes are not saved yet. Leave without saving?",
+ "Probleme": "Problems",
+ "Optional: eigene Quellen für Downloads": "Optional: your own download sources"
 }

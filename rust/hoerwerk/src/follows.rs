@@ -172,6 +172,25 @@ pub fn works(app: &App, kind: &str, name: &str, language: &str, region: &str) ->
         .map_err(|e| e.0)
 }
 
+/// The name as the shop writes it ("Andreas gruber" was typed, the books say "Andreas Gruber"): the most frequent
+/// spelling among those that differ only in capitals. None when the typed one is it, or the books do not say.
+pub fn shop_spelling(found: &[Value], kind: &str, name: &str) -> Option<String> {
+    let list = if kind == "narrator" { "narrators" } else { "authors" };
+    let wanted = name.to_lowercase();
+    let mut seen: Vec<(&str, usize)> = Vec::new();
+    for person in found.iter().flat_map(|b| b[list].as_array().into_iter().flatten()) {
+        let Some(p) = person.as_str().filter(|p| p.to_lowercase() == wanted) else {
+            continue;
+        };
+        match seen.iter_mut().find(|(s, _)| *s == p) {
+            Some((_, n)) => *n += 1,
+            None => seen.push((p, 1)),
+        }
+    }
+    let best = seen.iter().rev().max_by_key(|(_, n)| *n)?.0;
+    (best != name).then(|| best.to_string())
+}
+
 /// Books that are new for a follow: out on or after the day it started and not looked at before.
 pub fn new_works(works: &[Value], seen: &HashSet<String>, since_day: &str) -> Vec<Value> {
     works
@@ -200,6 +219,14 @@ pub fn check(app: &Arc<App>, f: &Value) -> Result<usize, String> {
         f["language"].as_str().unwrap_or(""),
         f["region"].as_str().unwrap_or("de"),
     )?;
+    let spelled = shop_spelling(&found, kind, name);
+    if let Some(s) = &spelled {
+        let _ = app
+            .db
+            .lock()
+            .execute("UPDATE follows SET name=? WHERE id=?", rusqlite::params![s, fid]);
+    }
+    let name = spelled.as_deref().unwrap_or(name);
     let mut data = f["data"].clone();
     if !data.is_object() {
         data = json!({});
@@ -337,6 +364,25 @@ mod tests {
         let fresh = new_works(&works, &seen, "2026-11-13");
         let got: Vec<&str> = fresh.iter().map(|b| b["title"].as_str().unwrap()).collect();
         assert_eq!(got, ["Neu", "Am selben Tag"]);
+    }
+
+    #[test]
+    fn a_followed_name_takes_the_shops_spelling() {
+        let found = vec![
+            json!({"authors": ["andreas gruber"], "narrators": []}),
+            json!({"authors": ["Andreas Gruber", "Jemand"], "narrators": []}),
+            json!({"authors": ["Andreas Gruber"], "narrators": ["Sprecher"]}),
+        ];
+        assert_eq!(
+            shop_spelling(&found, "author", "Andreas gruber").as_deref(),
+            Some("Andreas Gruber")
+        );
+        assert_eq!(shop_spelling(&found, "author", "Andreas Gruber"), None); // as it is already
+        assert_eq!(shop_spelling(&found, "author", "Gruber"), None); // another name is not taken over
+        assert_eq!(
+            shop_spelling(&found, "narrator", "sprecher").as_deref(),
+            Some("Sprecher")
+        );
     }
 
     #[test]

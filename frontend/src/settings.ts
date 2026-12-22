@@ -71,6 +71,8 @@ function showSettingsPage(section: string, entering: boolean): void {
   for (const a of sectionLinks()) {
     if (a.dataset.section === section) a.setAttribute("aria-current", "true"); else a.removeAttribute("aria-current");
   }
+  // the menu scrolls by itself on a low window: the area on show must be in sight
+  link?.scrollIntoView({ block: "nearest" });
   // the two forms: show only the fieldsets of this area
   for (const form of [$<HTMLFormElement>("#settingsForm"), $<HTMLFormElement>("#sourcesForm")]) {
     form.dataset.section = section;

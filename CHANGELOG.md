@@ -23,6 +23,16 @@ What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`)
 - **"For you" no longer goes stale:** the personal lists are renewed daily in the background instead of only when somebody opens them, they show the date they were put together, and while a new one is made the page says that you still see the old one.
 - **A book you have in another edition is no longer suggested** in *Discover* – also when the library's title carries the subtitle and the shop's does not.
 - **"(Ungekürzt)" is no longer part of a title** in the library; the detail view shows it as the edition. A backslash left over from tags ("Name\") is no longer part of an author's name.
+- **Unsaved settings are no longer lost silently:** leaving a settings page with changes – for another area or page, with *Back* or by closing the tab – now asks first.
+- **Accounts on narrower screens:** *Password* and *Delete account* were cut off; where the table does not fit, each account is now a card of its own.
+- **Indexer fields at laptop widths:** name, address and key were squeezed until they were unreadable. They now stack by the space they have.
+- **Numbers follow the language:** ratings, file sizes and the download speed have a comma in German and a point in English; no speed is shown while nothing loads.
+- **Tabs and menus:** *Jobs* counts only what is open, *To review* comes first while something waits, the tabs of the requests fit a phone (*Declined / failed* is now *Problems*), and the chosen settings area scrolls into view.
+- **The log page really shows the last 3,000 entries** – it only got 1,000.
+- **Search:** a series is offered above the hits only when title, series or author fit what you typed.
+- **Followed names take the shop's spelling:** "Andreas gruber" becomes "Andreas Gruber".
+- **Hits from the German National Library:** no more "von …" or a broadcaster as the author, no empty runtime, and the library is not named twice.
+- The rating on the shelf is no longer cut off, and the settings no longer call the download sources "off by default".
 - **Late answers no longer overwrite what you opened since:** in *Discover* (another tab), in the person and series windows, and in the list of requests, where a slow answer brought a deleted request back for a moment. *Following* also no longer shows the cards of the tab before.
 - **The person window starts afresh:** the tick for automatic requests and the follow state of the person before no longer carry over.
 - **Statistics count declined requests only as declined** – not as audiobooks asked for, nor towards languages and genres.

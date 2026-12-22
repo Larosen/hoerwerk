@@ -86,7 +86,7 @@ function suggestionCard(b: Suggestion): HTMLLIElement {
         : b.later ? el("span", { class: "tag ok", title: t("Das Hörbuch wurde früher besprochen – das Hörbuch ist erst jetzt erschienen") }, t("jetzt als Hörbuch")) : null),
       b.narrators?.length ? el("span", { class: "muted small" }, t("gelesen von"), " ", ...personLinks(b.narrators, "narrator", b, 2)) : null,
       b.rating ? el("span", { class: "rating", title: plural(b.ratings || 0, t("1 Bewertung bei Audible"), t("{n} Bewertungen bei Audible", { n: fmtCount(b.ratings || 0) })) },
-        `★ ${b.rating.toFixed(1)}`, el("span", { class: "muted" }, ` (${fmtCount(b.ratings || 0)})`)) : null,
+        `★ ${fmtNum(b.rating, 1)}`, el("span", { class: "muted" }, ` (${fmtCount(b.ratings || 0)})`)) : null,
       facts ? el("span", { class: "muted small" }, facts) : null,
       reason, editionNote(b)),
     // own row across the whole card (under cover and text), so the buttons never squeeze into the text column

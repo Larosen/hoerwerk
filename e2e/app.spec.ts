@@ -992,7 +992,7 @@ test("Entdecken: Vorschläge ansehen, Details öffnen, nichts wird von selbst ge
   const card = page.locator(".suggestion");
   await expect(card).toHaveCount(1);
   await expect(card).toContainText("Das stille Haus");
-  await expect(card).toContainText("★ 4.7");
+  await expect(card).toContainText("★ 4,7");
   await expect(card.locator(".genre-tag")).toHaveText("Krimis & Thriller");          // the main category
   await expect(card).toContainText("Altes Buch");
   await expect(card.getByRole("button", { name: "Anfragen" })).toBeVisible();

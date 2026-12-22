@@ -77,6 +77,10 @@ async function openPerson(kind: PersonKind, name: string, language: string): Pro
     catch (e) { if (mine === personRun) $("#personInfo").textContent = errMsg(e); return; }
     if (mine !== personRun) return;
     res = answer;
+    if (res.name && res.name !== name) {                   // as the shop writes it – also what is followed
+      name = res.name;
+      $("#personTitle").textContent = personTitle(kind, name);
+    }
     showFollow();
     if (res.follow?.fresh.length) void api("PUT", `/api/follows/${res.follow.id}`, {}).catch(() => undefined);
     rows = res.books.map((v) => {

@@ -2659,6 +2659,20 @@ class Lifecycle(unittest.TestCase):
         finally:
             s.cleanup()
 
+    def test_the_log_page_holds_the_3000_entries_it_promises(self):
+        s = Server()
+        os.makedirs(os.path.join(s.config, "logs"))
+        with open(os.path.join(s.config, "logs", "hoerwerk.log"), "w", encoding="utf-8") as fh:
+            fh.writelines(json.dumps({"time": time.time(), "level": "info", "source": "Start", "text": f"Zeile {i}"}) + "\n"
+                          for i in range(4000))
+        s.start()
+        try:
+            entries = Client(s, ADMIN["name"], ADMIN["password"]).get("/api/logs?after=0&level=info")["entries"]
+            self.assertEqual(len(entries), 3000)
+            self.assertIn("Zeile 3999", [e["text"] for e in entries])
+        finally:
+            s.cleanup()
+
     def test_failed_first_admin_leaves_no_open_setup(self):
         """AUTH_USER/AUTH_PASS could not be stored (database busy or broken at the start): the first account must
         still need the setup code from the log – an empty code must not make anyone on the network the admin."""

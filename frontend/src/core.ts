@@ -875,6 +875,16 @@ function confirmTyped(text: string, okLabel: string): Promise<boolean> {
   });
 }
 
+/** A decimal number as the page's language writes it (German: comma). */
+function fmtNum(n: number, digits: number): string {
+  return n.toLocaleString(LOCALE, { minimumFractionDigits: digits, maximumFractionDigits: digits });
+}
+
+/** A number inside a text of another program ("369.7 MB", "1.3 M" from SABnzbd): its decimal point as the page writes it. */
+function localNum(text: string): string {
+  return LANG === "de" ? text.replace(/(\d)\.(\d)/g, "$1,$2") : text;
+}
+
 function fmtDuration(sec: number | null | undefined): string {
   if (!sec) return "–";
   const h = Math.floor(sec / 3600), m = Math.round((sec % 3600) / 60);

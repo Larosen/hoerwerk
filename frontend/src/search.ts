@@ -15,7 +15,7 @@ function fmtSize(bytes: number): string {
   let i = 0;
   let n = bytes;
   while (n >= 1024 && i < u.length - 1) { n /= 1024; i++; }
-  return `${n.toFixed(n < 10 && i > 1 ? 1 : 0)} ${u[i]}`;
+  return `${fmtNum(n, n < 10 && i > 1 ? 1 : 0)} ${u[i]}`;
 }
 
 function fmtAge(ts: number | null): string {
@@ -89,6 +89,40 @@ function showChosenName(input: HTMLInputElement, name?: string): void {
   if (name && input.value) input.insertAdjacentElement("afterend", el("small", { class: "muted chosen-name" }, `${t("Gewählt")}: ${name}`));
 }
 
+/** What the sources form showed when it was filled: the fields and one entry per indexer row. */
+let sourcesBaseline: { fields: Record<string, string>; rows: string[] } | null = null;
+const SOURCE_FIELDS = ["downloads_on", "sab_url", "sab_apikey", "sab_category", "abs_url", "abs_token", "abs_library",
+  "plex_url", "plex_token", "plex_section", "plex_empty_trash"];
+
+function sourceValue(input: HTMLInputElement): string {
+  return input.type === "checkbox" ? String(input.checked) : input.value;
+}
+
+function readSourceFields(): Record<string, string> {
+  const f = $<HTMLFormElement>("#sourcesForm");
+  return Object.fromEntries(SOURCE_FIELDS.map((n) => [n, sourceValue(field(f, n))]));
+}
+
+/** An indexer row as text; "" for a new one with nothing in it – nothing to lose there. */
+function readIndexerRow(row: HTMLElement): string {
+  const inputs = [...row.querySelectorAll<HTMLInputElement>("input")];
+  const empty = !row.dataset.id && inputs.every((i) => !["name", "url", "apikey"].includes(i.name) || !i.value);
+  return empty ? "" : JSON.stringify([row.dataset.id, ...inputs.map(sourceValue)]);
+}
+
+function readIndexerRows(): string[] {
+  return [...document.querySelectorAll<HTMLElement>("#indexerRows .indexer-row")].map(readIndexerRow).filter(Boolean);
+}
+
+function sourcesChanged(): boolean {
+  if (!sourcesBaseline) return false;
+  return JSON.stringify([readSourceFields(), readIndexerRows()]) !== JSON.stringify([sourcesBaseline.fields, sourcesBaseline.rows]);
+}
+
+function resetSources(): void {
+  if (sourcesBaseline) fillSources();
+}
+
 /** Indexers that are saved but not in the list on the page yet are added to it; the rows there (typed, unsaved) stay. */
 function addIndexerRows(list: Indexer[]): void {
   const rows = document.querySelector("#indexerRows");
@@ -101,7 +135,9 @@ function addIndexerRows(list: Indexer[]): void {
     const empty = !r.dataset.id && ["name", "url", "apikey"].every((n) => !(r.querySelector<HTMLInputElement>(`[name=${n}]`)?.value));
     if (empty) r.remove();
   }
-  rows.append(...fresh.map((i) => indexerRow(i)));
+  const added = fresh.map((i) => indexerRow(i));
+  rows.append(...added);
+  sourcesBaseline?.rows.push(...added.map(readIndexerRow));      // they are stored already
 }
 
 function fillSources(): void {
@@ -131,6 +167,7 @@ function fillSources(): void {
   const plexToken = field(f, "plex_token");
   plexToken.value = "";
   plexToken.placeholder = plex?.token_set ? t("Gespeichert – leer lassen") : "X-Plex-Token";
+  sourcesBaseline = { fields: readSourceFields(), rows: readIndexerRows() };
 }
 
 /** The library / section the connection test picked (or Audiobookshelf's and Plex's names for them): in the form at once. */
@@ -138,7 +175,10 @@ function showPickedServices(s: Sources): void {
   const f = $<HTMLFormElement>("#sourcesForm");
   const pick = (name: string, value: string | undefined, label: string | undefined): void => {
     const input = field(f, name);
-    if (!input.value && value) input.value = value;       // what is typed stays; an empty field shows the pick
+    if (!input.value && value) {                          // what is typed stays; an empty field shows the pick
+      input.value = value;
+      if (sourcesBaseline) sourcesBaseline.fields[name] = value;
+    }
     if (input.value === (value || "")) showChosenName(input, label);
   };
   pick("abs_library", s.abs?.library, s.abs?.library_name);
@@ -259,7 +299,7 @@ async function lookupBooks(e?: Event): Promise<void> {
     store.set("bookLang", language);
     const res = await api<{ books: Book[]; region: string }>("POST", "/api/search/books", { query: q, language },
       { key: "booksearch", busy: t("Sucht …"), button: btn });
-    renderHits(res.books);
+    renderHits(res.books, q);
     // a new search: the old release list and the free books are gone; the first hit fills the detail column on wide screens
     $("#releaseTools").hidden = true;
     $("#freePick").hidden = true;
@@ -269,7 +309,7 @@ async function lookupBooks(e?: Event): Promise<void> {
 }
 
 /** The shop hits as cards (cover, facts, Anfragen); a tap on the title opens the details. Nothing found: say so, and offer the direct search below. */
-function renderHits(books: Book[]): void {
+function renderHits(books: Book[], query: string): void {
   const box = $("#bookPick");
   box.hidden = false;
   if (!books.length) {
@@ -278,7 +318,7 @@ function renderHits(books: Book[]): void {
         search.sources?.on ? t("Direkt bei den Indexern und LibriVox suchen") : t("Bei LibriVox suchen (gemeinfreie Hörbücher)")))] : []));
     return;
   }
-  box.replaceChildren(seriesRow(books) || "", el("ul", { class: "discover-grid" }, ...books.map((b) => suggestionCard(b as Suggestion))));
+  box.replaceChildren(seriesRow(books, query) || "", el("ul", { class: "discover-grid" }, ...books.map((b) => suggestionCard(b as Suggestion))));
 }
 
 interface FreeBook { id: string; title: string; authors?: string[]; language?: string; runtime_min?: number | null;
@@ -322,10 +362,28 @@ async function lookupFree(q: string): Promise<void> {
     })));
 }
 
+/** Words of a text for comparing: lower case, without accents; the little words of both languages say nothing. */
+const SMALL_WORDS = new Set(["der", "die", "das", "den", "dem", "des", "ein", "eine", "und", "von", "vom", "im", "in", "am", "zu", "fur", "mit",
+  "the", "an", "and", "of", "to", "for", "on"]);
+function words(text: string): string[] {
+  return text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().replace(/ß/g, "ss").split(/[^\p{L}\p{N}]+/u)
+    .filter((w) => w.length > 1 && !SMALL_WORDS.has(w));
+}
+
+/** Does this hit answer what was typed – most of its words in title, series or authors? A pasted shop link or a
+ *  number (ASIN, ISBN) names the book itself. */
+function fitsQuery(b: Book, query: string): boolean {
+  if (/^\s*(?:https?:\/\/|B0[A-Z0-9]{8}\s*$|[\d -]{9,}[\dX]\s*$)/i.test(query)) return true;
+  const asked = words(query);
+  const there = words([b.title, b.subtitle || "", b.series || "", ...(b.authors || [])].join(" "));
+  return asked.filter((w) => there.some((x) => x.startsWith(w))).length * 2 > asked.length;
+}
+
 /** The series among the hits (once each): "Ganze Reihe anfragen" without picking a single volume first. */
-function seriesRow(books: Book[]): HTMLElement | null {
+function seriesRow(books: Book[], query: string): HTMLElement | null {
   const seen = new Map<string, Book>();
-  for (const b of books) if (b.series_asin && !seen.has(b.series_asin)) seen.set(b.series_asin, b);
+  // only series of hits that fit: the shop adds loose ones, whose series has nothing to do with the question
+  for (const b of books) if (b.series_asin && !seen.has(b.series_asin) && fitsQuery(b, query)) seen.set(b.series_asin, b);
   if (!seen.size) return null;
   return el("div", { class: "series-row" }, ...[...seen.values()].slice(0, 4).map((b) =>
     el("button", { type: "button", class: "series-chip", onclick: () => openSeries(b),

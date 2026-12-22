@@ -30,7 +30,7 @@ function detailFacts(b: DetailBook, file?: OwnedFile & { path?: string }): HTMLE
   const rows: [string, string][] = [];
   if (b.runtime_min) rows.push([t("Laufzeit"), fmtDuration(b.runtime_min * 60)]);
   if (b.release_date) rows.push([t("Erschienen"), b.release_date.slice(0, 4)]);
-  if (b.rating) rows.push([t("Bewertung"), `★ ${b.rating.toFixed(1)} (${fmtCount(b.ratings || 0)})`]);
+  if (b.rating) rows.push([t("Bewertung"), `★ ${fmtNum(b.rating, 1)} (${fmtCount(b.ratings || 0)})`]);
   if (b.series) rows.push([t("Reihe"), `${b.series} ${b.series_position || ""}`.trim()]);
   if (b.format_type) rows.push([t("Fassung"), b.format_type === "abridged" ? t("Gekürzt") : t("Ungekürzt")]);
   if (IS_ADMIN && b.owned?.path) {

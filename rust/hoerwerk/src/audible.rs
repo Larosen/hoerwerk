@@ -1741,6 +1741,25 @@ fn marc_name(text: &str) -> String {
     }
 }
 
+/// The people a statement of responsibility names ("von A, B und C"): no broadcasters, publishers or notes.
+fn persons(text: &str) -> Vec<String> {
+    let station = rx!(
+        r"(?i)\b(?:rundfunk|radio|deutschlandfunk|deutschlandradio|verlag|produktion|gmbh)|^(?:rbb|swr|wdr|ndr|mdr|br|hr|sr|orf|srf|dlf)\b"
+    );
+    rx::split(rx!(r"\s*(?:,|&|/|\bund\b)\s*"), text)
+        .into_iter()
+        .map(|n| {
+            let n = n.trim();
+            n.strip_prefix("von ")
+                .or_else(|| n.strip_prefix("Von "))
+                .unwrap_or(n)
+                .to_string()
+        })
+        .filter(|n| (1..=4).contains(&n.split_whitespace().count()) && !n.contains(':'))
+        .filter(|n| rx::search(station, n).is_none())
+        .collect()
+}
+
 /// Minutes from an extent like "1 CD (70 Min.)", "2 CDs (2 Std. 10 Min.)" (0 when it names none).
 fn marc_minutes(extent: &str) -> i64 {
     let hours = rx::search(rx!(r"(\d+)\s*(?:Std|h)\b"), extent)
@@ -1847,12 +1866,16 @@ pub fn from_dnb(rec: roxmltree::Node) -> Option<Value> {
         // statement of responsibility ("Martin Wehrle. Hörbuchbearb.: Anne Büntig …", "Hans Sarkowicz [und
         // weitere] (Hg.)", "A/B/C (Hrsg.)") are the authors, then the editors
         let resp = rx::sub(rx!(r"\[[^\]]*\]|\([^)]*\)"), &first("245", "c"), "");
-        let head = resp.split(['.', ';']).next().unwrap_or("");
-        for n in rx::split(rx!(r"\s*(?:,|&|/|\bund\b)\s*"), head) {
-            let n = n.trim().to_string();
-            if (1..=4).contains(&n.split_whitespace().count()) && !n.contains(':') {
-                add(&mut authors, n);
-            }
+        let mut parts = resp.split(['.', ';']);
+        let mut head = parts.next().unwrap_or("").trim();
+        // a broadcaster in front ("rbb, Rundfunk Berlin-Brandenburg ; von …") is followed by the author
+        if persons(head).is_empty()
+            && let Some(next) = parts.next().map(str::trim).filter(|p| p.starts_with("von "))
+        {
+            head = next;
+        }
+        for n in persons(head) {
+            add(&mut authors, n);
         }
         for n in editors {
             add(&mut authors, n);
@@ -1913,6 +1936,12 @@ pub fn from_dnb(rec: roxmltree::Node) -> Option<Value> {
         .filter(|f| subs(*f, "i").iter().any(|i| i.starts_with("Digitale Übertragung")))
         .flat_map(|f| subs(f, "w"))
         .find_map(|w| w.strip_prefix("(DE-101)").map(str::to_string));
+    // the library names itself as the publisher of its digital copies – it did not publish the audiobook
+    let publisher = if copy_of.is_some() && publisher == "Deutsche Nationalbibliothek" {
+        String::new()
+    } else {
+        publisher
+    };
     Some(book(
         "dnb",
         json!({
@@ -2946,6 +2975,28 @@ mod tests {
             r#"<?xml version="1.0" encoding="UTF-8"?><searchRetrieveResponse xmlns="http://www.loc.gov/zing/srw/"><records>{}</records></searchRetrieveResponse>"#,
             records.concat()
         )
+    }
+
+    #[test]
+    fn a_statement_of_responsibility_gives_persons_as_authors() {
+        let record = |resp: &str| {
+            let inner = format!(
+                r#"<datafield tag="245" ind1="1" ind2="0"><subfield code="a">Das Buch der Unruhe</subfield><subfield code="c">{resp}</subfield></datafield>"#
+            );
+            parse_dnb(&dnb_answer(&[dnb_record("1", &inner)])).unwrap().remove(0)["authors"].clone()
+        };
+        assert_eq!(
+            record("von Fernando Pessoa. Sprecher: Udo Samel"),
+            json!(["Fernando Pessoa"])
+        );
+        // a broadcaster produced it, it did not write it
+        assert_eq!(record("rbb, Rundfunk Berlin-Brandenburg"), json!([]));
+        assert_eq!(
+            record("rbb, Rundfunk Berlin-Brandenburg ; von Fernando Pessoa"),
+            json!(["Fernando Pessoa"])
+        );
+        assert_eq!(record("Deutschlandfunk Kultur. Fernando Pessoa"), json!([]));
+        assert_eq!(record("Cornelia Funke"), json!(["Cornelia Funke"]));
     }
 
     #[test]
