@@ -300,7 +300,8 @@ function renderAccount(d: StatsAccount, own: boolean): void {
   }
   $("#statsDetail").hidden = false;
   const span = d.period === "all" ? t("insgesamt") : t("im Zeitraum: {period}", { period: periodLabel() });
-  $("#statsReqNote").textContent = `${plural(d.requests.length, t("1 Hörbuch"), t("{n} Hörbücher", { n: d.requests.length }))} ${span}`;
+  const asked = d.requests.filter((r) => r.status !== "declined").length;    // as the tile above; declined ones are listed, not counted
+  $("#statsReqNote").textContent = `${plural(asked, t("1 Hörbuch"), t("{n} Hörbücher", { n: asked }))} ${span}`;
   $("#statsRequests").replaceChildren(...(d.requests.length ? d.requests.map(requestItem)
     : [el("li", { class: "empty" }, t("Nichts angefragt in diesem Zeitraum."))]));
   const linked = !!u.listen;

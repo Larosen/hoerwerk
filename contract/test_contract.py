@@ -945,7 +945,13 @@ class Requests(ContractTest):
         self.assertIn(status, (400, 409))                                  # the same book twice
         self.admin.call("POST", f'/api/requests/{item["id"]}/decline', {"reason": "gibt es schon"})
         self.assertEqual(eva.get(f'/api/requests/{item["id"]}')["status"], "declined")
-        self.assertIn("total", self.admin.get("/api/stats?period=all"))
+        # a declined request is counted as declined only – not as a book asked for (the month chart leaves it out too)
+        before = eva.get("/api/stats?period=all")["me"]
+        other = eva.call("POST", "/api/requests", {"book": {**self.BOOK, "asin": "B0VERTRAG9", "title": "Die Absage"}})
+        self.admin.call("POST", f'/api/requests/{other["id"]}/decline', {})
+        stats = eva.get("/api/stats?period=all")
+        self.assertEqual([stats["me"][k] - before[k] for k in ("books", "declined", "minutes")], [0, 1, 0])
+        self.assertEqual(stats["total"]["books"], sum(m["books"] for m in stats["months"]))
 
     def test_a_request_refuses_nonsense(self):
         base = {"title": "Unsinn", "authors": ["Anna Autorin"]}
