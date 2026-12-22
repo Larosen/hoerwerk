@@ -403,3 +403,29 @@ test("Personen-Fenster: „automatisch anfragen“ und der Folgen-Stand bleiben 
   await expect(page.locator("#personAuto")).not.toBeChecked();
   expect(errors).toEqual([]);
 });
+
+test("Anfragen: eine späte Antwort bringt eine gelöschte Anfrage nicht zurück", async ({ page }) => {
+  const item = { id: 1, book: book(1), status: "pending", created: 1, updated: 1, mine: true };
+  let items = [item], hold = false;
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((r) => { release = r; });
+  await page.route(/\/api\/requests(\?.*)?$/, async (r) => {
+    const answer = { ...EMPTY_LIST, items };
+    if (hold) { hold = false; await gate; }
+    await r.fulfill({ json: answer });
+  });
+  await page.route("**/api/requests/1", (r) => { items = []; return r.fulfill({ json: { ok: true } }); });
+  const errors = await open(page, "/requests");
+  await expect(page.locator("#requestList .request")).toHaveCount(1);
+  hold = true;
+  const asked = page.waitForRequest(/\/api\/requests$/);
+  await page.evaluate(() => { void (window as unknown as { loadRequests: () => Promise<void> }).loadRequests(); });   // a poll on its way
+  await asked;
+  await page.locator("#requestList .request").getByRole("button", { name: "Anfrage löschen" }).click();
+  await page.locator("#confirmOk").click();
+  await expect(page.locator("#requestList .request")).toHaveCount(0);
+  release();
+  await page.waitForTimeout(500);
+  await expect(page.locator("#requestList .request")).toHaveCount(0);
+  expect(errors).toEqual([]);
+});

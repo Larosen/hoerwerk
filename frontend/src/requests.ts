@@ -616,12 +616,14 @@ async function clearAvailable(done: BookRequest[]): Promise<void> {
 async function loadRequests(): Promise<void> {
   clearTimeout(requests.timer);
   await loadList($("#requestList"), async () => {
-    requests.data = await api<RequestList>("GET", "/api/requests");
+    // only the newest answer counts: one asked before a change (approve, delete) would show the old state again
+    requests.data = await api<RequestList>("GET", "/api/requests", undefined, { key: "requests" });
     for (const r of requests.data.items) requests.keys[requestKey(r.book)] = r.status;
     renderRequests();
   }, { count: 4, quiet: true });                    // polled: a failed round keeps the last state
   const busy = requests.data?.items.some((r) => ["searching", "downloading", "processing"].includes(r.status));
   const live = requests.data?.items.some((r) => r.live);
+  clearTimeout(requests.timer);                     // overlapping loads must not start a second round of polling
   if (!$("#viewRequests").hidden) requests.timer = setTimeout(loadRequests, live ? 5000 : busy ? 8000 : 30000);
 }
 
