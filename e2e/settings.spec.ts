@@ -436,3 +436,18 @@ test("Ungespeichert: Quellen und Anmeldedienst zählen mit – eine leere neue Z
   expect(await holdsTab(page)).toBe(false);
   expect(errors).toEqual([]);
 });
+
+test("Indexer: Name, Adresse und Schlüssel bleiben in jeder Fensterbreite lesbar", async ({ page }) => {
+  await open(page, "/settings/downloads");
+  await page.locator("#downloadsOn").check();             // the rows show only while downloads are on (not saved)
+  for (const width of [390, 780, 1024, 1220, 1440, 1920]) {
+    await page.setViewportSize({ width, height: 776 });
+    const row = page.locator("#indexerRows .indexer-row").first();
+    for (const name of ["name", "url", "apikey"]) {
+      const box = await row.locator(`[name=${name}]`).boundingBox();
+      expect(box!.width, `${name} at ${width} px`).toBeGreaterThanOrEqual(130);
+    }
+    const over = await row.evaluate((r) => r.scrollWidth - r.clientWidth);
+    expect(over, `row wider than its place at ${width} px`).toBeLessThanOrEqual(0);
+  }
+});

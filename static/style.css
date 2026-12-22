@@ -463,24 +463,27 @@ table.results .c-act { width: 112px; text-align: right; }
 .rel-meta { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; margin-top: 3px; font-size: 12px; }
 .rel-meta .tag { margin: 0; }
 .rel-meta a { color: var(--accent); }
-.indexer-rows { display: flex; flex-direction: column; gap: 6px; }
-.indexer-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr) minmax(0, 1.4fr) 92px auto; gap: 6px; align-items: center; }
-.indexer-row .row-tools { display: flex; align-items: center; gap: 10px; }
+/* Indexer: name, address, key and categories in a line, the switches below – stacked by the width of the list,
+   not of the window (the settings page is much narrower than the window) */
+.indexer-rows { display: flex; flex-direction: column; gap: 6px; container: indexers / inline-size; }
+.indexer-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr) minmax(0, 1fr) 84px; gap: 6px; align-items: center;
+  padding: 10px 0; border-bottom: 1px solid var(--border); }
+.indexer-row .row-tools { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
 .indexer-row .row-tools .check { font-size: 12.5px; color: var(--muted); white-space: nowrap; }
 .indexer-row .check.first { font-size: 12.5px; color: var(--muted); white-space: nowrap; }
 .indexer-row input { width: 100%; }
 .indexer-row input[type=checkbox] { width: auto; margin: 0 4px 0 0; }
 dialog#sourcesDialog { width: min(760px, calc(100vw - 32px)); }
-
-@media (max-width: 900px) {
+@container indexers (max-width: 559px) {
   /* narrow: name and categories, then address and key on their own line, the switches in one row below */
-  .indexer-row { grid-template-columns: minmax(0, 1fr) 84px; padding: 10px 0; border-bottom: 1px solid var(--border); }
+  .indexer-row { grid-template-columns: minmax(0, 1fr) 84px; }
   .indexer-row input[name=url], .indexer-row input[name=apikey] { grid-column: 1 / -1; }
   .indexer-row input[name=categories] { grid-column: 2; grid-row: 1; }
-  .indexer-row .check, .indexer-row .icon-btn { grid-column: auto; }
-  .indexer-row { grid-template-areas: none; }
-  .indexer-row > .check, .indexer-row > .icon-btn { justify-self: start; }
-  .indexer-row .row-tools { grid-column: 1 / -1; }
+  .indexer-row .row-tools { gap: 6px 8px; }
+  .indexer-row .row-tools > :last-child { margin-left: auto; }     /* "remove" at the end, also on a second line */
+}
+
+@media (max-width: 900px) {
   table.results .c-num:nth-child(3), table.results th:nth-child(3), table.results .c-num:nth-child(4), table.results th:nth-child(4) { display: none; }
   .rel-title { white-space: normal; word-break: break-all; }
 }
