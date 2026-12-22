@@ -31,6 +31,9 @@ function personLinks(names: string[] | undefined, kind: PersonKind, b?: Book, ma
   return out;
 }
 
+/** Which person was opened (or language asked for) last: an earlier answer that arrives later is dropped. */
+let personRun = 0;
+
 /** The person window: follow (or not), and tick books to request. */
 async function openPerson(kind: PersonKind, name: string, language: string): Promise<void> {
   const d = $<HTMLDialogElement>("#personDialog");
@@ -41,6 +44,11 @@ async function openPerson(kind: PersonKind, name: string, language: string): Pro
   for (const r of document.querySelectorAll<HTMLInputElement>("#personLang input")) r.checked = r.value === language;
   d.returnValue = "";
   if (!d.open) d.showModal();
+  // nothing of the person before: their follow state, and their "request new books automatically" tick
+  auto.checked = false;
+  follow.textContent = t("Folgen");
+  follow.classList.add("primary");
+  $("#personFollowState").textContent = "";
   let res: WorksAnswer | null = null;
   let rows: { v: Book; cb: HTMLInputElement; taken: string }[] = [];
 
@@ -63,8 +71,12 @@ async function openPerson(kind: PersonKind, name: string, language: string): Pro
     $("#personInfo").textContent = t("Lade die Hörbücher …");
     $("#personBooks").replaceChildren();
     ok.disabled = true;
-    try { res = await api<WorksAnswer>("POST", "/api/follows/works", { kind, name, language: lang }); }
-    catch (e) { $("#personInfo").textContent = errMsg(e); return; }
+    const mine = ++personRun;
+    let answer: WorksAnswer;
+    try { answer = await api<WorksAnswer>("POST", "/api/follows/works", { kind, name, language: lang }); }
+    catch (e) { if (mine === personRun) $("#personInfo").textContent = errMsg(e); return; }
+    if (mine !== personRun) return;
+    res = answer;
     showFollow();
     if (res.follow?.fresh.length) void api("PUT", `/api/follows/${res.follow.id}`, {}).catch(() => undefined);
     rows = res.books.map((v) => {
@@ -148,10 +160,11 @@ async function openPerson(kind: PersonKind, name: string, language: string): Pro
 }
 
 /** Entdecken → Gefolgt: everybody the account follows, with what came of it. */
-async function renderFollows(): Promise<void> {
+async function renderFollows(fresh = false): Promise<void> {
   const list = $("#discoverList");
   await loadList(list, async () => {
     const res = await api<{ follows: Follow[] }>("GET", "/api/follows");
+    if (discover.section !== "follows") throw new SupersededError();    // another tab by now
     const name = el("input", { type: "search", placeholder: t("Name, z. B. Theodor Fontane"), "aria-label": t("Name") });
     const kind = el("select", { "aria-label": t("Autor oder Sprecher") },
       el("option", { value: "author" }, t("Autor")), el("option", { value: "narrator" }, t("Sprecher")));
@@ -181,7 +194,7 @@ async function renderFollows(): Promise<void> {
         f.added ? el("span", { class: "muted small" }, plural(f.added, t("Bisher 1 Hörbuch angefragt"), t("Bisher {n} Hörbücher angefragt", { n: f.added }))
           + (f.recent.length ? ": " + f.recent.slice(0, 3).join(", ") : "")) : null,
         f.fresh.length ? el("span", { class: "small" }, t("Neu: {titles}", { titles: f.fresh.slice(0, 3).join(", ") })) : null,
-        f.note ? el("span", { class: "err small" }, f.note) : null,
+        f.note ? el("span", { class: "err small" }, recorded(f.note)) : null,
         el("span", { class: "muted small" }, f.checked ? t("Zuletzt nachgesehen {when}", { when: fmtAgo(f.checked) }) : t("Wird heute zum ersten Mal nachgesehen"))),
       el("div", { class: "s-actions" },
         el("button", { type: "button", class: "btn small", onclick: () => openPerson(f.kind, f.name, f.language) }, t("Hörbücher ansehen")),
@@ -192,5 +205,5 @@ async function renderFollows(): Promise<void> {
     list.replaceChildren(el("li", { class: "follow-intro" }, add,
       el("p", { class: "muted small" }, t("Einmal am Tag sieht Hörwerk bei Audible nach. Ein neues Hörbuch wird für dich angefragt – mit deinem Monatslimit und, wenn nötig, der Freigabe. Auf einer Karte führt ein Tipp auf den Namen von Autor oder Sprecher hierher."))),
     ...(cards.length ? cards : [el("li", { class: "empty" }, t("Du folgst noch niemandem."))]));
-  }, { count: 3, kind: "card" });
+  }, { count: 3, kind: "card", fresh });
 }

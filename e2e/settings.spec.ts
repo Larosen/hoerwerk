@@ -315,3 +315,34 @@ test("Anmeldung & Sicherheit: lässt sich der Anbieter nicht laden, steht der Fe
   await expect(page.locator("#ssoSave")).toBeEnabled();
   await expect(page.locator("#ssoState")).toHaveText("Nicht eingerichtet");
 });
+
+test("Systemprüfung direkt geöffnet: die Live-Verbindung wird erst beurteilt, wenn sie sich entschieden hat", async ({ page }) => {
+  await open(page, "/settings/general");
+  // a connection that takes a moment (slow line, far away): the check must not call it broken meanwhile
+  await page.route("**/api/events?*", async (r) => {
+    await new Promise((done) => setTimeout(done, 1500));
+    await r.continue().catch(() => { /* the page was left */ });
+  });
+  await page.goto("/settings/health");
+  await expect(page.locator("#healthList")).toContainText("Live-Aktualisierung funktioniert");
+  await expect(page.locator("#healthList")).not.toContainText("Live-Aktualisierung funktioniert nicht");
+});
+
+test("Englisch: Gründe, die der Server früher notiert hat, stehen auch auf Englisch da", async ({ page }) => {
+  await open(page, "/settings/general");
+  await put(page, { language: "en" });
+  try {
+    await page.reload();
+    const words = await page.evaluate(() => (window as unknown as { recorded: (s: string) => string }).recorded(
+      "Schon in der Bibliothek: Funke/Tintenherz (2003) (gleicher Autor und Titel) – bitte entscheiden"));
+    expect(words).toBe("Already in the library: Funke/Tintenherz (2003) (same author and title) – please decide");
+    await page.route("**/api/follows", (r) => r.fulfill({ json: { follows: [{ id: 1, kind: "author", name: "Ida", language: "de", auto: false,
+      since: 1, checked: 1, added: 0, recent: [], fresh: [], note: "Audible nicht erreichbar: timeout" }] } }));
+    await page.evaluate(() => localStorage.setItem("br:discoverSection", JSON.stringify("follows")));
+    await page.goto("/discover");
+    await expect(page.locator(".follow-card .err")).toHaveText("Audible unreachable: timeout");
+  } finally {
+    await put(page, { language: "de" });
+    await page.evaluate(() => localStorage.removeItem("br:discoverSection"));
+  }
+});

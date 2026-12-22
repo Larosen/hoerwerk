@@ -150,3 +150,26 @@ test("Eigenes Cover: nach dem Hochladen zeigt die Bibliothek das neue Bild, nich
   await expect.poll(shown).toBe(24);
   expect(errors).toEqual([]);
 });
+
+test("„Alle auswählen“ verspricht Löschen nur, wo es danach auch angeboten wird", async ({ page }) => {
+  await open(page);
+  const list = Array.from({ length: 30 }, (_, i) => ({ path: `A/Buch ${i}`, title: `Buch ${i}`, authors: ["A"], series: null, series_position: null,
+    asin: null, format: "m4b", files: 1 }));
+  let total = 30;
+  await page.route(/\/api\/library\/books\?/, (r) => r.fulfill({ json: { total, books: list.slice(0, 2) } }));
+  await page.route("**/api/events*", (r) => r.abort());
+  await page.goto("/books");
+  await page.locator("#bookFilter").getByRole("button", { name: /Bibliothek/ }).click();
+  await page.locator("#libRows .lib-check input").first().check();
+  // all 30 of 30: "Löschen" is locked for that – the question must not offer it
+  await page.locator("#libBar").getByRole("button", { name: "Alle (30)" }).click();
+  await expect(page.locator("#confirmText")).toHaveText("Alle 30 Treffer auswählen?");
+  await page.locator("#confirmDialog").getByRole("button", { name: "Abbrechen" }).click();
+  // a part of a larger library (a search): deleting them all at once is possible, and it says so
+  total = 3;
+  await page.getByRole("searchbox", { name: "Bibliothek durchsuchen" }).fill("Buch");
+  await expect(page.locator("#libRows .lib-check input").first()).not.toBeChecked();
+  await page.locator("#libRows .lib-check input").first().check();
+  await page.locator("#libBar").getByRole("button", { name: "Alle (3)" }).click();
+  await expect(page.locator("#confirmText")).toHaveText("Alle 3 Treffer auswählen? Damit lassen sich danach alle auf einmal löschen.");
+});

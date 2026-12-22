@@ -169,6 +169,7 @@ async function refreshHealthTile(): Promise<void> {
   if (!tile || !line) return;
   try {
     const res = await api<HealthAnswer>("GET", "/api/diagnostics");
+    await liveSettled();
     const { text, level } = healthSummary([...res.checks, ...browserChecks(res)]);
     line.textContent = text;
     tile.dataset.level = level;
@@ -181,6 +182,7 @@ async function runHealth(): Promise<void> {
   $("#healthSummary").textContent = t("Prüfe …");
   let res: HealthAnswer;
   try { res = await api<HealthAnswer>("GET", "/api/diagnostics"); } catch (e) { $("#healthSummary").textContent = errMsg(e); return; }
+  await liveSettled();
   const checks = [...res.checks, ...browserChecks(res)];
   renderHealth(checks);
   // the connected services answer one after the other – each result is added as it comes
