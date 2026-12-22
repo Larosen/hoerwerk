@@ -1106,9 +1106,9 @@ class Requests(ContractTest):
                 # track numbers against the order of the file names: a person looks first
                 deliver(self.server.inbox, release, {"01.mp3": {"track": "2"}, "02.mp3": {"track": "1"}})
 
-                def in_review():
+                def in_review(name=release):
                     return next((j for j in self.admin.get("/api/audiobooks")["jobs"]
-                                 if j["name"] == release and j["status"] == "review"), None)
+                                 if j["name"] == name and j["status"] == "review"), None)
                 job = self.admin.wait(in_review, 60, what="the download waiting for a decision")
                 self.assertEqual(job["hints"]["request_id"], r["id"])
                 self.admin.call("POST", f'/api/audiobooks/{job["id"]}/{action}')
