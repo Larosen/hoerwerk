@@ -273,3 +273,34 @@ test("Englisch: „an audiobook“", async ({ page }) => {
   const catalog = await (await page.request.get("/i18n/en.json")).json() as Record<string, string>;
   expect(Object.values(catalog).filter((v) => /\ba audiobook/i.test(v))).toEqual([]);
 });
+
+test("Konten: jede Aktion ist ohne seitliches Scrollen erreichbar – Karten, wo es eng ist, sonst die Tabelle", async ({ page }) => {
+  await signIn(page);
+  await page.request.post("/api/users", { headers: OWN, data: { name: "Großmutter Annemarie", password: MIA.password } });
+  try {
+    for (const language of ["de", "en"]) {
+      await page.request.put("/api/settings", { headers: OWN, data: { language } });
+      for (const width of [390, 780, 1024, 1220, 1280, 1920]) {
+        await page.setViewportSize({ width, height: 776 });
+        await page.goto("/settings/users");
+        await page.locator("#userRows tr td").first().waitFor();
+        const out = await page.locator("#userRows").evaluate((body) => {
+          const wrap = body.closest<HTMLElement>(".table-wrap")!;
+          const box = wrap.getBoundingClientRect();
+          return {
+            scrolls: wrap.scrollWidth - wrap.clientWidth,
+            cut: [...body.querySelectorAll<HTMLElement>("button, input, select")].filter((c) => {
+              const r = c.getBoundingClientRect();
+              return !r.width || r.left < box.left - 1 || r.right > Math.min(box.right, window.innerWidth) + 1;
+            }).map((c) => c.title || c.textContent || c.getAttribute("aria-label")),
+            table: getComputedStyle(body.closest("table")!).display === "table",
+          };
+        });
+        expect([out.scrolls, out.cut], `${language} ${width} px`).toEqual([0, []]);
+        expect(out.table, `${language}: table at ${width} px`).toBe(width >= 1920);
+      }
+    }
+  } finally {
+    await page.request.put("/api/settings", { headers: OWN, data: { language: "de" } });
+  }
+});

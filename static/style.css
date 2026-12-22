@@ -1561,6 +1561,22 @@ table.users th, table.users td { padding: 6px 5px; }
 table.users th { white-space: normal; line-height: 1.2; }
 table.users input.quota { width: 56px; }
 
+/* Konten: where the table does not fit (it needs about 680px), one card per account – no action out of reach */
+.table-wrap.accounts { container: accounts / inline-size; }
+@container accounts (max-width: 699px) {
+  .accounts table.users, .accounts table.users tbody { display: block; }
+  .accounts table.users thead { display: none; }
+  .accounts table.users tr { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 2px 18px;
+    padding: 12px; margin-bottom: 10px; border: 1px solid var(--border); border-radius: 10px; }
+  .accounts table.users td { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 4px 0;
+    border: 0; min-width: 0; min-height: 34px; }
+  .accounts table.users td[data-label]::before { content: attr(data-label); color: var(--muted); font-size: 12.5px; font-weight: 400; }
+  .accounts table.users td.c-name { grid-column: 1 / -1; display: block; min-height: 0; font-size: 14.5px; overflow-wrap: anywhere; }
+  .accounts table.users td.c-act { grid-column: 1 / -1; justify-content: flex-end; flex-wrap: wrap; }
+  /* the loading placeholder is one row of one cell */
+  .accounts table.users td:only-child { grid-column: 1 / -1; }
+}
+
 /* Statistik: the full height of the bars is marked with its value (the bars start at 0) */
 .month-chart .axis-top { position: absolute; top: 18px; left: 0; right: 0; border-top: 1px dashed var(--border); pointer-events: none; }
 .month-chart .axis-top span { position: absolute; left: 0; bottom: 2px; font-size: 11px; color: var(--faint); font-variant-numeric: tabular-nums; }
