@@ -378,3 +378,28 @@ test("Reihe und Person: eine späte Antwort ersetzt nicht das, was inzwischen ge
   await expect(page.locator("#seriesTitle")).toContainText("Reihe FAST");
   expect(errors).toEqual([]);
 });
+
+test("Personen-Fenster: „automatisch anfragen“ und der Folgen-Stand bleiben nicht von der vorigen Person", async ({ page }) => {
+  await discoverMocks(page, [book(1), { ...book(2), authors: ["Otto Anders"] }]);
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((r) => { release = r; });
+  await page.route("**/api/follows/works", async (r) => {
+    const { name } = r.request().postDataJSON() as { name: string };
+    const followed = name === "Fia Fix";
+    if (!followed) await gate;
+    await r.fulfill({ json: { books: [], language: "de",
+      follow: followed ? { id: 1, kind: "author", name, language: "de", auto: true, since: 1, checked: 1, added: 0, recent: [], fresh: [], note: "" } : null } });
+  });
+  const errors = await open(page, "/discover");
+  await page.getByRole("button", { name: "Fia Fix" }).first().click();
+  await expect(page.locator("#personAuto")).toBeChecked();
+  await page.locator("#personDialog").getByRole("button", { name: "Schließen" }).first().click();
+  await page.getByRole("button", { name: "Otto Anders" }).first().click();
+  await expect(page.locator("#personFollowState")).toHaveText("");           // still loading: nothing of Fia Fix
+  await expect(page.locator("#personFollow")).toHaveText("Folgen");
+  await expect(page.locator("#personAuto")).not.toBeChecked();
+  release();
+  await expect(page.locator("#personFollowState")).toHaveText("Nicht gefolgt.");
+  await expect(page.locator("#personAuto")).not.toBeChecked();
+  expect(errors).toEqual([]);
+});

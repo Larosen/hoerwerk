@@ -44,6 +44,11 @@ async function openPerson(kind: PersonKind, name: string, language: string): Pro
   for (const r of document.querySelectorAll<HTMLInputElement>("#personLang input")) r.checked = r.value === language;
   d.returnValue = "";
   if (!d.open) d.showModal();
+  // nothing of the person before: their follow state, and their "request new books automatically" tick
+  auto.checked = false;
+  follow.textContent = t("Folgen");
+  follow.classList.add("primary");
+  $("#personFollowState").textContent = "";
   let res: WorksAnswer | null = null;
   let rows: { v: Book; cb: HTMLInputElement; taken: string }[] = [];
 
