@@ -66,6 +66,19 @@ pub async fn status(app: Arc<App>, _: Req, _: Params) -> Reply {
     }
 }
 
+/// The finished jobs the list leaves out, page by page.
+pub async fn finished(app: Arc<App>, req: Req, _: Params) -> Reply {
+    let limit = match req.query.get("limit").map(|l| l.parse::<usize>()) {
+        None => 50,
+        Some(Ok(n)) if n > 0 => n.min(200),
+        Some(_) => return error(400, t("Ungültige Daten", &[])),
+    };
+    json_reply(
+        app.pipeline
+            .finished(req.query.get("after").map_or("", String::as_str), limit),
+    )
+}
+
 pub async fn paths(app: Arc<App>, req: Req, _: Params) -> Reply {
     let s = app.settings();
     // what is typed in the form, also when it is empty (saving an empty template files by the default one – that

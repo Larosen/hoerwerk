@@ -344,6 +344,31 @@ fn json_response(status: StatusCode, v: &Value, extra: &[(String, String)], clos
     )
 }
 
+/// Answers from this size on are sent compressed; a few bytes are not worth it.
+const PACK_FROM: usize = 1024;
+
+/// A JSON answer, gzip-compressed when it is long enough and the browser takes it (lists of books shrink to a tenth).
+fn packed_json(
+    h: &HeaderMap,
+    status: StatusCode,
+    v: &Value,
+    mut extra: Vec<(String, String)>,
+    close: bool,
+) -> Response<Body> {
+    let text = v.to_string();
+    let mut body = Bytes::from(text);
+    if body.len() >= PACK_FROM {
+        extra.push(("Vary".into(), "Accept-Encoding".into()));
+        if takes_gzip(h)
+            && let Some(z) = gzip(&body, flate2::Compression::fast())
+        {
+            extra.push(("Content-Encoding".into(), "gzip".into()));
+            body = z;
+        }
+    }
+    respond(status, "application/json; charset=utf-8", body, &extra, close)
+}
+
 fn simple(status: u16, message: &str) -> Response<Body> {
     json_response(
         StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_REQUEST),
@@ -370,9 +395,21 @@ fn compressible(ctype: &str) -> bool {
     ctype.starts_with("text/") || ctype.contains("javascript") || ctype.contains("json") || ctype.contains("svg")
 }
 
-fn gzip(data: &[u8]) -> Option<Bytes> {
+/// Does the browser take gzip? ("gzip;q=0" says no.)
+fn takes_gzip(h: &HeaderMap) -> bool {
+    header_str(h, "accept-encoding").split(',').any(|e| {
+        let mut parts = e.split(';').map(str::trim);
+        parts.next() == Some("gzip")
+            && !parts.any(|p| {
+                p.strip_prefix("q=")
+                    .is_some_and(|q| q.parse::<f64>().is_ok_and(|q| q <= 0.0))
+            })
+    })
+}
+
+fn gzip(data: &[u8], level: flate2::Compression) -> Option<Bytes> {
     use std::io::Write;
-    let mut enc = flate2::write::GzEncoder::new(Vec::with_capacity(data.len() / 3), flate2::Compression::best());
+    let mut enc = flate2::write::GzEncoder::new(Vec::with_capacity(data.len() / 3), level);
     enc.write_all(data).ok()?;
     let out = enc.finish().ok()?;
     (out.len() < data.len()).then(|| Bytes::from(out))
@@ -397,11 +434,8 @@ fn cacheable(h: &HeaderMap, ctype: &str, etag: &str, raw: &Bytes, gz: Option<&By
     if unchanged {
         return respond(StatusCode::NOT_MODIFIED, ctype, Bytes::new(), &extra, false);
     }
-    let takes_gzip = header_str(h, "accept-encoding")
-        .split(',')
-        .any(|e| e.split(';').next().map(str::trim) == Some("gzip"));
     match gz {
-        Some(z) if takes_gzip => {
+        Some(z) if takes_gzip(h) => {
             extra.push(("Content-Encoding".into(), "gzip".into()));
             respond(StatusCode::OK, ctype, z.clone(), &extra, false)
         }
@@ -419,7 +453,7 @@ fn cacheable_text(h: &HeaderMap, ctype: &str, text: String) -> Response<Body> {
     let gz = if header_str(h, "if-none-match").contains(&etag) {
         None
     } else {
-        gzip(&raw)
+        gzip(&raw, flate2::Compression::best())
     };
     cacheable(h, ctype, &etag, &raw, gz.as_ref())
 }
@@ -464,7 +498,7 @@ fn static_file(app: &App, rel: &str, h: &HeaderMap) -> Response<Body> {
                 .map(|d| d.as_nanos())
                 .unwrap_or(0);
             let gz = if compressible(&ctype) && data.len() > 1024 {
-                gzip(&data)
+                gzip(&data, flate2::Compression::best())
             } else {
                 None
             };
@@ -817,7 +851,7 @@ async fn handle(app: Arc<App>, peer: SocketAddr, req: Request) -> Response<Body>
         app.audit(&user_name, &ip, &format!("{method} {path}"), "");
     }
     match reply {
-        Reply::Json(status, v, extra) => json_response(status, &v, &extra, route.raw_body),
+        Reply::Json(status, v, extra) => packed_json(h, status, &v, extra, route.raw_body),
         Reply::Raw(status, ctype, body, extra) => respond(status, ctype, body, &extra, false),
         Reply::Stream(stream) => {
             let mut r = Response::builder()

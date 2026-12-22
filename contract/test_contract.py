@@ -2280,10 +2280,111 @@ class Processing(ContractTest):
         return name, pw
 
 
+class JobList(unittest.TestCase):
+    """The list of jobs is asked for all the time and pushed with every change: it stays small, however many books
+    are finished. What only an opened job shows comes with the job itself."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.s = Server({"METRICS_TOKEN": "prom-token-12345"}).start()
+        cls.s.stop()
+        db = sqlite3.connect(os.path.join(cls.s.config, "hoerwerk.db"))
+        for i in range(200):
+            db.execute("INSERT INTO jobs(id, kind, status, source, created, updated, data) VALUES(?,?,?,?,?,?,?)", cls.job(i, "done"))
+        db.execute("INSERT INTO jobs(id, kind, status, source, created, updated, data) VALUES(?,?,?,?,?,?,?)", cls.job(200, "review"))
+        db.execute("INSERT INTO jobs(id, kind, status, source, created, updated, data) VALUES(?,?,?,?,?,?,?)", cls.job(201, "failed"))
+        db.commit()
+        db.close()
+        cls.s.start()
+        cls.admin = Client(cls.s, ADMIN["name"], ADMIN["password"])
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.s.cleanup()
+
+    @staticmethod
+    def job(i, status):
+        """One as it is stored after a real run: five hits with their descriptions, a folder of forty files. Finished in
+        the order of their numbers, but queued the other way round."""
+        text = "Ein Roman über eine lange Reise, die anders endet, als alle gedacht haben. " * 8
+        book = {"asin": f"B0{i:08d}", "title": f"Das Buch Nummer {i}", "subtitle": "Roman", "authors": ["Anna Autorin"],
+                "narrators": ["Sven Sprecher"], "series": "Die Reihe", "series_position": str(i), "runtime_min": 600,
+                "release_date": "2020-01-01", "cover_url": f"https://images.example/{i}.jpg", "match": {"score": 0.97},
+                "region": "de", "url": "https://shop.example/x", "publisher": "Verlag", "language": "german",
+                "genres": ["Belletristik", "Roman"], "description": text, "source": "audible", "isbn": None}
+        ident, source = f"{i:010x}", f"/inbox/Anna Autorin - Das Buch Nummer {i}"
+        data = {"id": ident, "source": source, "rel": source[7:], "name": source[7:], "origin": "inbox", "status": status,
+                "message": "Abgelegt", "progress": 1.0, "files": [f"CD {n // 10 + 1}/{n:02d} - Das Buch Nummer {i}.mp3" for n in range(40)],
+                "duration": 36000.0, "hints": {"query": f"Das Buch Nummer {i}", "title": f"Das Buch Nummer {i}", "author": "Anna Autorin"},
+                "candidates": [{**book, "asin": f"B{n}{i:08d}"} for n in range(5)], "match": None if status == "review" else book,
+                "region": "de", "dest": f"/library/Anna Autorin/Das Buch Nummer {i}" if status == "done" else None,
+                "error": "Kaputt" if status == "failed" else None, "log": ["10:00:00 Abgelegt"], "created": 5000.0 - i,
+                "updated": 10000.0 + i, "converted_info": {"bitrate": "64k", "chapters": 40}, "stage": "done"}
+        return ident, "audiobook", status, source, data["created"], data["updated"], json.dumps(data)
+
+    def raw(self, path, **headers):
+        status, h, body = self.s.request("GET", path, headers=headers, cookie=self.admin.cookie)
+        self.assertEqual(status, 200)
+        return h, body
+
+    def test_the_list_is_small(self):
+        _, body = self.raw("/api/audiobooks")
+        self.assertLess(len(body), 100_000)
+        d = json.loads(body)
+        self.assertEqual((d["done"], d["review"]), (200, 1))
+        done = [j for j in d["jobs"] if j["status"] == "done"]
+        self.assertEqual([j["name"][-3:] for j in done[:3]], ["199", "198", "197"])       # finished last comes first
+        self.assertLess(len(done), 50)
+        self.assertEqual([j["status"] for j in d["jobs"][:2]], ["review", "failed"])      # what is open stands above
+        # what the card shows is there, the rest only with the job itself
+        self.assertEqual((done[0]["match"]["title"], done[0]["file_count"]), ("Das Buch Nummer 199", 40))
+        for key in ("candidates", "files", "log"):
+            self.assertNotIn(key, done[0])
+        self.assertNotIn("description", done[0]["match"])
+        failed = d["jobs"][1]
+        self.assertEqual((failed["candidate_count"], "candidates" in failed), (5, False))
+        self.assertEqual(len(self.admin.get(f"/api/audiobooks/{failed['id']}")["candidates"]), 5)
+        # a decision needs the hits at once
+        self.assertEqual(len(d["jobs"][0]["candidates"]), 5)
+        self.assertIn("description", d["jobs"][0]["candidates"][0])
+
+    def test_the_finished_ones_page_by_page(self):
+        jobs = [j for j in self.admin.get("/api/audiobooks")["jobs"] if j["status"] == "done"]
+        while True:
+            page = self.admin.get(f"/api/audiobooks/finished?after={jobs[-1]['id']}&limit=60")
+            self.assertEqual(page["done"], 200)
+            self.assertLessEqual(len(page["jobs"]), 60)
+            if not page["jobs"]:
+                break
+            jobs += page["jobs"]
+        self.assertEqual([int(j["id"], 16) for j in jobs], list(range(199, -1, -1)))      # each one once, none missing
+        # the job is gone meanwhile: from the start, nobody misses one
+        page = self.admin.get("/api/audiobooks/finished?after=weg&limit=2")
+        self.assertEqual([int(j["id"], 16) for j in page["jobs"]], [199, 198])
+        self.assertEqual(self.admin.call("GET", "/api/audiobooks/finished?limit=x", expect=None)[0], 400)
+
+    def test_answers_are_compressed(self):
+        import gzip as gz
+        h, plain = self.raw("/api/audiobooks")
+        self.assertIsNone(h.get("content-encoding"))
+        h, packed = self.raw("/api/audiobooks", **{"Accept-Encoding": "gzip, deflate, br"})
+        self.assertEqual((h.get("content-encoding"), h.get("vary")), ("gzip", "Accept-Encoding"))
+        self.assertEqual(json.loads(gz.decompress(packed))["done"], json.loads(plain)["done"])
+        self.assertLess(len(packed), 20_000)
+        # not worth it for a few bytes – and refused is refused
+        self.assertIsNone(self.raw("/api/health", **{"Accept-Encoding": "gzip"})[0].get("content-encoding"))
+        self.assertIsNone(self.raw("/api/audiobooks", **{"Accept-Encoding": "gzip;q=0"})[0].get("content-encoding"))
+
+    def test_the_numbers_still_count_every_job(self):
+        _, body = self.raw("/api/metrics", Authorization="Bearer prom-token-12345")
+        self.assertIn('hoerwerk_jobs{status="done"} 200\n', body.decode())
+        self.assertIn('hoerwerk_jobs{status="failed"} 1\n', body.decode())
+
+
 class Live(ContractTest):
     def test_events_stream(self):
         c = http.client.HTTPConnection("127.0.0.1", self.server.port, timeout=10)
-        c.request("GET", "/api/events?topics=audiobooks,library",
+        c.request("GET", "/api/events?topics=audiobooks,library,progress",
                   headers={"Host": f"127.0.0.1:{self.server.port}", "Cookie": self.admin.cookie})
         r = c.getresponse()
         self.assertEqual(r.status, 200)
@@ -2295,9 +2396,9 @@ class Live(ContractTest):
                 seen.add(line.split(":", 1)[1].strip())
             if line.startswith("data:") and seen:
                 json.loads(line[5:])                                       # every event carries JSON
-            if seen >= {"audiobooks", "library"}:
+            if seen >= {"audiobooks", "library", "progress"}:
                 break
-        self.assertEqual(seen, {"audiobooks", "library"})
+        self.assertEqual(seen, {"audiobooks", "library", "progress"})
         c.close()
 
     def test_logs(self):

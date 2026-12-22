@@ -102,6 +102,7 @@ async function pollBench(): Promise<void> {
 }
 
 onLive("audiobooks", () => { queueMicrotask(renderBench); });
+onLive("progress", () => { queueMicrotask(renderBench); });
 document.addEventListener("visibilitychange", () => { if (!document.hidden) void pollBench(); });
 window.matchMedia("(min-width: 780px)").addEventListener("change", renderBench);
 void pollBench();

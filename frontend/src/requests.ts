@@ -176,6 +176,7 @@ const requests = {
   seenBefore: store.get<number>("requestsSeen", 0), // last visit: what arrived after it is "Neu"
   marked: false,
   focus: 0,                                 // a request to show (picked on the Werkbank): scrolled to once it is drawn
+  lit: "", litUntil: 0,                     // the request a link led to, highlighted for a moment
   linked: false,                             // … asked for in the address (a push message)
 };
 
@@ -557,12 +558,11 @@ function renderRequests(): void {
   $("#requestList").replaceChildren(...(items.length ? items
     : [el("li", { class: "empty" }, d.items.length ? t("Nichts in dieser Ansicht.")
       : t("Noch keine Anfragen. Such ein Hörbuch unter „Suchen“ oder stöbere in „Entdecken“."))]));
-  if (requests.focus && !$("#viewRequests").hidden) {
-    requests.focus = 0;
-    if (wanted) spotlight($("#requestList").querySelector(`[data-req="${wanted.id}"]`));
-    else if (requests.linked) toast(t("Diese Anfrage gibt es nicht mehr."), "info");
-    requests.linked = false;
-  }
+  if ($("#viewRequests").hidden) return;             // shown once the page is there
+  if (requests.focus && !wanted && requests.linked) toast(t("Diese Anfrage gibt es nicht mehr."), "info");
+  requests.focus = 0;
+  requests.linked = false;
+  keepLit(requests, wanted?.id, (id) => $("#requestList").querySelector(`[data-req="${id}"]`));
 }
 
 /** Open "Anfragen" at one request (from the Werkbank) – a series card unfolds to that volume. */

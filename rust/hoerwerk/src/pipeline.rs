@@ -46,6 +46,22 @@ const SUSPICIOUS_EXTS: [&str; 26] = [
     ".exe", ".com", ".bat", ".cmd", ".scr", ".pif", ".msi", ".dll", ".ps1", ".vbs", ".vbe", ".js", ".jse", ".wsf",
     ".hta", ".lnk", ".jar", ".apk", ".sh", ".py", ".app", ".dmg", ".iso", ".reg", ".docm", ".xlsm",
 ];
+/// Finished jobs in the list itself; the older ones come page by page (`finished`).
+const DONE_LISTED: usize = 25;
+
+/// What the card of a job shows of its book – the rest comes with the job itself.
+const LISTED_MATCH_KEYS: [&str; 9] = [
+    "asin",
+    "title",
+    "authors",
+    "narrators",
+    "series",
+    "series_position",
+    "runtime_min",
+    "cover_url",
+    "source",
+];
+
 const CANDIDATE_KEYS: [&str; 23] = [
     "asin",
     "title",
@@ -203,6 +219,15 @@ pub struct Job {
     pub alert: Option<String>,
 }
 
+/// Finished jobs, the one finished last on top.
+fn by_finish(mut done: Vec<JobRef>) -> Vec<JobRef> {
+    done.sort_by_cached_key(|slot| {
+        let j = slot.lock();
+        std::cmp::Reverse(((j.updated * 1000.0) as i64, j.id.clone()))
+    });
+    done
+}
+
 fn new_id() -> String {
     let mut b = [0u8; 5];
     rand::rng().fill_bytes(&mut b);
@@ -297,26 +322,51 @@ impl Job {
 
     pub fn to_dict(&self, full: bool) -> Value {
         let mut d = serde_json::to_value(self).unwrap_or(json!({}));
-        d["progress"] = json!((self.progress * 10000.0).round_ties_even() / 10000.0);
+        d["progress"] = json!(rounded(self.progress));
         if !full {
             if let Some(o) = d.as_object_mut() {
                 o.remove("log");
             }
-            d["candidates"] = Value::Array(
-                self.candidates
-                    .iter()
-                    .map(|c| {
-                        let mut m: Map<String, Value> = CANDIDATE_KEYS
-                            .iter()
-                            .map(|k| (k.to_string(), c.get(*k).cloned().unwrap_or(Value::Null)))
-                            .collect();
-                        m.insert("id".into(), json!(candidate_id(c)));
-                        Value::Object(m)
-                    })
-                    .collect(),
-            );
+            d["candidates"] = self.candidates_shown();
         }
         d
+    }
+
+    /// The job as the list shows it. The hits and files stay with the job itself (`to_dict`): they were nine tenths
+    /// of a list that is sent again with every change. Only a job that waits for a decision brings its hits along.
+    fn listed(&self) -> Value {
+        let mut d = json!({
+            "id": self.id, "source": self.source, "rel": self.rel, "name": self.name, "origin": self.origin,
+            "status": self.status, "stage": self.stage, "message": self.message,
+            "progress": rounded(self.progress), "duration": self.duration, "hints": self.hints,
+            "match": self.matched, "region": self.region, "cover": self.cover, "dest": self.dest,
+            "error": self.error, "created": self.created, "updated": self.updated,
+            "converted_info": self.converted_info, "duplicate": self.duplicate, "pack": self.pack,
+            "file_count": self.files.len(), "candidate_count": self.candidates.len(),
+        });
+        if let Some(alert) = &self.alert {
+            d["alert"] = json!(alert);
+        }
+        if self.status == "review" {
+            d["candidates"] = self.candidates_shown();
+        } else if let Some(m) = d["match"].as_object_mut() {
+            m.retain(|k, _| LISTED_MATCH_KEYS.contains(&k.as_str()));
+        }
+        d
+    }
+
+    fn candidates_shown(&self) -> Value {
+        self.candidates
+            .iter()
+            .map(|c| {
+                let mut m: Map<String, Value> = CANDIDATE_KEYS
+                    .iter()
+                    .map(|k| (k.to_string(), c.get(*k).cloned().unwrap_or(Value::Null)))
+                    .collect();
+                m.insert("id".into(), json!(candidate_id(c)));
+                Value::Object(m)
+            })
+            .collect()
     }
 
     fn hint(&self, k: &str) -> String {
@@ -326,6 +376,10 @@ impl Job {
             other => other.to_string(),
         }
     }
+}
+
+fn rounded(progress: f64) -> f64 {
+    (progress * 10000.0).round_ties_even() / 10000.0
 }
 
 /// A job and what belongs to it at runtime only.
@@ -1189,14 +1243,16 @@ impl Pipeline {
 
     fn status_inner(&self, app: &App) -> Value {
         let s = app.settings();
-        let mut jobs: Vec<Value> = self.all().iter().map(|slot| slot.lock().to_dict(false)).collect();
-        jobs.sort_by(|a, b| {
-            b["created"]
-                .as_f64()
-                .unwrap_or(0.0)
-                .partial_cmp(&a["created"].as_f64().unwrap_or(0.0))
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
+        // what is open first (the newest on top), then what was finished last
+        let (done, mut open): (Vec<JobRef>, Vec<JobRef>) =
+            self.all().into_iter().partition(|slot| slot.lock().status == "done");
+        open.sort_by(|a, b| b.lock().created.total_cmp(&a.lock().created));
+        let done = by_finish(done);
+        let jobs: Vec<Value> = open
+            .iter()
+            .chain(done.iter().take(DONE_LISTED))
+            .map(|slot| slot.lock().listed())
+            .collect();
         let watch = self.watch.lock().unwrap_or_else(|p| p.into_inner());
         let waiting: Vec<Value> = watch
             .seen
@@ -1218,8 +1274,46 @@ impl Pipeline {
             "library_ok": !self.library.as_os_str().is_empty() && self.library.is_dir(),
             "last_scan": *self.last_scan.lock().unwrap_or_else(|p| p.into_inner()),
             "scan_note": self.scan_note.lock().unwrap_or_else(|p| p.into_inner()).text(),
-            "waiting": waiting, "jobs": jobs, "review": review, "ignored": ignored,
+            "waiting": waiting, "jobs": jobs, "review": review, "done": done.len(), "ignored": ignored,
         })
+    }
+
+    /// The finished jobs after the one with this id (the list holds only the newest), and how many there are in
+    /// all. An id that is gone meanwhile: from the start – rather one twice than one missing.
+    pub fn finished(&self, after: &str, limit: usize) -> Value {
+        let mut done = self.all();
+        done.retain(|slot| slot.lock().status == "done");
+        let done = by_finish(done);
+        let from = done.iter().position(|slot| slot.id() == after).map_or(0, |i| i + 1);
+        let jobs: Vec<Value> = done[from..]
+            .iter()
+            .take(limit)
+            .map(|slot| slot.lock().listed())
+            .collect();
+        json!({"jobs": jobs, "done": done.len()})
+    }
+
+    /// How many jobs there are in each state.
+    pub fn counts(&self) -> HashMap<String, usize> {
+        let mut out = HashMap::new();
+        for slot in self.all() {
+            *out.entry(slot.lock().status.clone()).or_default() += 1;
+        }
+        out
+    }
+
+    /// How far the running conversions are: a few numbers, sent instead of the whole list.
+    pub fn progress(&self) -> Value {
+        let jobs: Vec<Value> = self
+            .all()
+            .iter()
+            .filter_map(|slot| {
+                let j = slot.lock();
+                (j.status == "converting")
+                    .then(|| json!({"id": j.id, "progress": rounded(j.progress), "message": j.message}))
+            })
+            .collect();
+        json!({"jobs": jobs})
     }
 
     pub fn get(&self, id: &str) -> Option<JobRef> {
@@ -3812,7 +3906,7 @@ impl Pipeline {
                     j.message = msg;
                     j.updated = now();
                 }
-                a.publish("audiobooks");
+                a.publish("progress"); // only the numbers: not the whole list with every percent
             };
             let bitrate = sval(&s_, "bitrate", "auto");
             let mode = sval(&s_, "chapter_titles", "auto");

@@ -143,7 +143,10 @@ interface Duplicate {
 type BookStatus = "queued" | "matching" | "converting" | "review" | "tagging" | "done" | "failed" | "cancelled";
 interface AudiobookJob {
   id: string; source: string; rel: string; name: string; origin: string; status: BookStatus; stage: string;
-  message: string; progress: number; files: string[]; duration: number; hints: Hints; candidates: Book[];
+  message: string; progress: number; duration: number; hints: Hints;
+  file_count?: number; candidate_count?: number;
+  /** in the list only while a decision is waiting, otherwise only with the job itself (GET /api/audiobooks/{id}) */
+  candidates?: Book[]; files?: string[];
   match: Book | null; region: string | null; dest: string | null; error: string | null;
   converted_info: { bitrate?: string; chapters?: number; copied?: boolean }; duplicate: Duplicate | null;
   /** the files are far off the length of the book they clearly are (twice as long, a broken file, files missing) */
@@ -155,7 +158,8 @@ interface AudiobooksStatus {
   enabled: boolean; inbox: string; library: string; inbox_ok: boolean; library_ok: boolean;
   last_scan: number | null; scan_note: string; waiting: { name: string; since: number; ready_in: number }[];
   ignored?: string[];
-  jobs: AudiobookJob[]; review: number; queues?: { encode: QueueStat; io: QueueStat };
+  /** everything that is open and the newest finished ones; ``done`` counts all of those (the rest: /finished) */
+  jobs: AudiobookJob[]; review: number; done?: number; queues?: { encode: QueueStat; io: QueueStat };
 }
 interface LibraryStats { books: number; m4b: number; other: number; last_scan: number | null; scanning: boolean; trickle?: { on: boolean; left: number } }
 interface UnconvertedBook {
@@ -293,7 +297,15 @@ function spotlight(node: Element | null): void {
   node.classList.remove("spotlight");
   void (node as HTMLElement).offsetWidth;              // restart the glow when it is asked for again
   node.classList.add("spotlight");
-  setTimeout(() => node.classList.remove("spotlight"), 2400);
+  setTimeout(() => node.classList.remove("spotlight"), SPOTLIGHT_MS);
+}
+const SPOTLIGHT_MS = 2400;
+
+/** The entry a link led to stays in the light when its list is drawn again meanwhile (a live update, a second load):
+ *  the redraw replaced the node, and with it the glow and the scrolling. */
+function keepLit(list: { lit: string; litUntil: number }, key: string | number | undefined, find: (key: string) => Element | null): void {
+  if (key !== undefined) { list.lit = String(key); list.litUntil = Date.now() + SPOTLIGHT_MS; }
+  if (list.lit && Date.now() < list.litUntil) setTimeout(() => spotlight(find(CSS.escape(list.lit))), 0);
 }
 
 /** An icon from the sprite in index.html (``<symbol id="i-…">``). */

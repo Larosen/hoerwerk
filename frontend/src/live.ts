@@ -1,6 +1,8 @@
-// Live updates from the server (Server-Sent Events). Every topic pushes its full state when
-// something changes; the old polling loops only run while this connection is down.
-interface LiveTopics { audiobooks: AudiobooksStatus; library: LibraryStats }
+// Live updates from the server (Server-Sent Events). Every topic pushes its full state when something changes
+// (how far a conversion is has a topic of its own: a few numbers instead of the whole list with every percent);
+// the old polling loops only run while this connection is down.
+interface JobProgress { jobs: { id: string; progress: number; message: string }[] }
+interface LiveTopics { audiobooks: AudiobooksStatus; library: LibraryStats; progress: JobProgress }
 type LiveHandler = (data: never) => void;
 
 const live: { ok: boolean; handlers: Record<string, LiveHandler[]>; source: EventSource | null } = {

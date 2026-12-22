@@ -77,10 +77,8 @@ pub fn render(app: &App) -> String {
     .iter()
     .map(|s| (s.to_string(), 0.0))
     .collect();
-    for j in status["jobs"].as_array().into_iter().flatten() {
-        *jobs
-            .entry(j["status"].as_str().unwrap_or("").to_string())
-            .or_insert(0.0) += 1.0;
+    for (s, n) in app.pipeline.counts() {
+        jobs.insert(s, n as f64);
     }
     family(
         &mut out,

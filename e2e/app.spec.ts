@@ -9,6 +9,8 @@ declare const live: { ok: boolean };   // global of the page (frontend/src/live.
 declare let versionChecked: number;
 declare function pollBench(): Promise<void>;
 declare const books: { data: unknown };
+declare function renderBooks(): void;
+declare function renderRequests(): void;
 declare function applyBooks(d: unknown): void;   // global of the page (frontend/src/live.ts)
 
 function tone(path: string, seconds: number, tags: Record<string, string> = {}): void {
@@ -2089,12 +2091,17 @@ test("Push-Nachricht antippen: genau dieses Buch, genau diese Anfrage – auch w
   await expect(page.locator("#bookFilter .chip.on")).toContainText("Zu prüfen");
   await expect(card("ab12cd34ef")).toHaveClass(/spotlight/);
   await expect(card("aaaaaaaaaa")).not.toHaveClass(/spotlight/);
+  // a live update right after it draws the list again: the book stays in the light
+  await page.evaluate(() => renderBooks());
+  await expect(card("ab12cd34ef")).toHaveClass(/spotlight/);
   // the tab used last does not matter
   await page.locator("#bookFilter").getByRole("button", { name: /Bibliothek/ }).click();
   await page.goto("/books?job=cccccccccc");
   await expect(card("cccccccccc")).toHaveClass(/spotlight/);
   await page.goto("/requests?id=7");
   await expect(page).toHaveURL(/\/requests$/);
+  await expect(page.locator('#requestList [data-req="7"]')).toHaveClass(/spotlight/);
+  await page.evaluate(() => renderRequests());
   await expect(page.locator('#requestList [data-req="7"]')).toHaveClass(/spotlight/);
   // an old message: the page says that the book or the request is gone, instead of showing just anything
   await page.goto("/books?job=0123456789");
@@ -2108,8 +2115,70 @@ test("Push-Nachricht antippen: genau dieses Buch, genau diese Anfrage – auch w
   await page.locator("#loginForm").getByLabel("Passwort").fill(ADMIN.password);
   await page.locator("#loginForm").getByRole("button", { name: "Anmelden" }).click();
   await expect(page).toHaveURL(/\/books$/);
-  expect(errors.filter((e) => !e.includes("ERR_FAILED"))).toEqual([]);
+  // the browser notes the refused live connection – and, once, the answer that the old job is gone
+  expect(errors.filter((e) => !e.includes("ERR_FAILED"))).toEqual([expect.stringContaining("404")]);
   await ctx.close();
+});
+
+test("Viele fertige Aufträge: seitenweise, die Zahlen zählen alle, Treffer eines Fehlers erst beim Öffnen, Fortschritt ohne neue Liste", async ({ page }) => {
+  const errors = await open(page);
+  const id = (n: number) => String(n).padStart(10, "0");
+  const job = (n: number, status: string, extra = {}) => ({ id: id(n), source: `/inbox/Buch ${n}`, rel: `Buch ${n}`, name: `Buch ${n}`, origin: "inbox",
+    status, stage: "convert", message: "", progress: 0, file_count: 12, candidate_count: 1, duration: 3600, hints: {}, match: null, region: "de",
+    dest: status === "done" ? `/library/A/Buch ${n}` : null, error: status === "failed" ? "Kaputt" : null, converted_info: {}, duplicate: null, updated: n, ...extra });
+  let done = Array.from({ length: 80 }, (_, i) => job(80 - i, "done"));                        // Buch 80 was finished last
+  const busy = [job(900, "converting", { message: "Konvertiere 12 Dateien …", progress: 0.1 }), job(901, "failed")];
+  const asked: string[] = [];
+  await page.route(/\/api\/audiobooks(\?.*)?$/, (r) => { asked.push("list"); return r.fulfill({ json: { enabled: true, inbox: "/inbox", library: "/library",
+    inbox_ok: true, library_ok: true, last_scan: 1, scan_note: "", waiting: [], jobs: [...busy, ...done.slice(0, 25)], review: 0, done: done.length } }); });
+  await page.route("**/api/audiobooks/finished?*", (r) => {
+    const q = new URL(r.request().url()).searchParams;
+    const from = done.findIndex((j) => j.id === q.get("after")) + 1;
+    asked.push(`${q.get("after")}+${q.get("limit")}`);
+    return r.fulfill({ json: { jobs: done.slice(from, from + Number(q.get("limit"))), done: done.length } });
+  });
+  await page.route(`**/api/audiobooks/${id(901)}`, (r) => { asked.push("901"); return r.fulfill({ json: { ...job(901, "failed"), log: ["10:00:00 Kaputt"], files: [],
+    candidates: [{ id: "c1", asin: "B1", title: "Ein Treffer", authors: ["A"], narrators: [], match: { score: 0.5 }, runtime_min: 60, region: "de" }] } }); });
+  await page.route(`**/api/audiobooks/${id(2)}`, (r) => r.fulfill({ json: { ...job(2, "done"), log: [], files: [], candidates: [] } }));
+  await page.route(`**/api/audiobooks/${id(3)}`, (r) => r.request().method() === "DELETE"
+    ? (done = done.filter((j) => j.id !== id(3)), r.fulfill({ json: { ok: true } })) : r.fulfill({ json: { ...job(3, "done"), log: [], files: [], candidates: [] } }));
+  await page.route("**/api/events*", (r) => r.abort());                            // no live updates over the mocked lists
+  const filter = (name: RegExp) => page.locator("#bookFilter").getByRole("button", { name });
+  const cards = page.locator("#bookList .book");
+  await page.goto("/books");
+  await filter(/Aufträge/).click();
+  await expect(filter(/Aufträge/)).toContainText("82");
+  await expect(filter(/^Fertig/)).toContainText("80");
+  await expect(cards).toHaveCount(27);
+  await expect(page.locator("#bookList .lib-more")).toContainText("27 von 82");
+  await page.locator("#bookList .lib-more button").click();
+  await expect(cards).toHaveCount(77);
+  await page.locator("#bookList .lib-more button").click();
+  await expect(cards).toHaveCount(82);
+  await expect(page.locator("#bookList .lib-more")).toHaveCount(0);
+  await expect(cards.last()).toContainText("Buch 1");
+  // one of the older ones goes: the number and the list follow
+  await page.locator(`[data-job="${id(3)}"]`).getByRole("button", { name: "Aus Liste entfernen" }).click();
+  await expect(cards).toHaveCount(81);
+  await expect(filter(/^Fertig/)).toContainText("79");
+  await expect(page.locator(`[data-job="${id(2)}"]`)).toHaveCount(1);
+  // the hits of a failed job are fetched when it is opened, once
+  await page.locator(`[data-job="${id(901)}"]`).getByRole("button", { name: "Details" }).click();
+  await expect(page.locator(`[data-job="${id(901)}"] .cands li`)).toHaveCount(1);
+  await expect(page.locator(`[data-job="${id(901)}"] .facts`)).toContainText("12");
+  expect(asked.filter((x) => x === "901")).toHaveLength(1);
+  // a link to a finished job far down the list finds it
+  await page.goto(`/books?job=${id(2)}`);
+  await expect(page.locator(`[data-job="${id(2)}"]`)).toHaveClass(/spotlight/);
+  // progress moves the bar in place
+  const running = page.locator(`[data-job="${id(900)}"]`);
+  await page.evaluate(([job]) => { document.querySelector(`[data-job="${job}"]`)!.setAttribute("data-same", "1");
+    (window as unknown as { showProgress: (p: unknown) => void }).showProgress({ jobs: [{ id: job, progress: 0.57, message: "Gleich fertig" }] }); }, [id(900)]);
+  await expect(running.locator(".badge")).toHaveText("Konvertiert 57%");
+  await expect(running.locator(".book-msg")).toHaveText("Gleich fertig");
+  await expect(running.locator(".bar i")).toHaveAttribute("style", /57%/);
+  await expect(running).toHaveAttribute("data-same", "1");
+  expect(errors.filter((e) => !e.includes("ERR_FAILED"))).toEqual([]);
 });
 
 for (const [label, size] of [["Desktop", { width: 1440, height: 900 }], ["Handy", { width: 390, height: 844 }]] as const) {

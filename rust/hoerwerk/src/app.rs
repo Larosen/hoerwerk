@@ -251,6 +251,7 @@ impl App {
                 s
             }
             "library" => self.library.stats(),
+            "progress" => self.pipeline.progress(),
             _ => Value::Null,
         }
     }
@@ -300,8 +301,8 @@ impl App {
         out
     }
 
-    pub fn topics(&self) -> [&'static str; 2] {
-        ["audiobooks", "library"]
+    pub fn topics(&self) -> [&'static str; 3] {
+        ["audiobooks", "library", "progress"]
     }
 
     /// Live updates of the library index reach the browser (called once the app is shared).
