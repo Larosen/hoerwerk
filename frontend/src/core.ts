@@ -63,6 +63,9 @@ function recorded(text: string | null | undefined, depth = 0): string {
     break;
   }
   // "host: reason" – where it went wrong stays, what went wrong is translated
+  // "path (reason)": the path stays, the reason in the brackets (words of the catalog, in lower case) is translated
+  const tail = /^(.*) \(([a-zäöü][^()]* [^()]*)\)$/s.exec(s);
+  if (out === s && tail && I18N.text[tail[2]]) out = `${tail[1]} (${I18N.text[tail[2]]})`;
   const colon = s.lastIndexOf(": ");
   if (out === s && colon > 0) out = s.slice(0, colon + 2) + recorded(s.slice(colon + 2), depth + 1);
   if (recordedSeen.size < 2000) recordedSeen.set(s, out);
