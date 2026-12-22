@@ -2298,5 +2298,10 @@
   "Vorschau ansehen …": "Show preview …",
   "Wo ein Buch liegt und wohin es käme. Es wird nichts überschrieben, und verschoben wird nur, was angehakt ist.": "Where a book is and where it would go. Nothing is overwritten, and only what is ticked is moved.",
   "{n} Bücher verschieben": "Move {n} books",
-  "{n} Bücher verschoben": "{n} books moved"
+  "{n} Bücher verschoben": "{n} books moved",
+  "Im Ordnernamen steht ein Trennzeichen aus den Tags (\\)": "The folder name carries a separator from the tags (\\)",
+  "Der Ordner trägt einen Windows-Kurznamen": "The folder carries a Windows short name",
+  "Sammelordner statt Autor": "A catch-all folder instead of the author",
+  "Autor und Titel in einem Ordner": "Author and title in one folder",
+  "Dieselbe ASIN wie ein Buch mit anderem Titel – eine Zuordnung ist vermutlich falsch": "The same ASIN as a book with another title – one of the two is probably matched wrongly"
 }

@@ -27,7 +27,8 @@ const VERSION: i64 = 8;
 const LONG_BOOK: f64 = 1800.0;
 
 /// (code, points lost) – the score is 100 minus these.
-const WEIGHTS: [(&str, i64); 11] = [
+const WEIGHTS: [(&str, i64); 12] = [
+    ("asin_shared", 20),
     ("copies", 30),
     ("leftovers", 5),
     ("chapters", 35),
@@ -48,7 +49,7 @@ pub fn group_of(code: &str) -> Option<&'static str> {
         // "no_chapters" has no tile: renaming cannot add chapters to a book that has none
         "chapters" | "chapters_part" => Some("chapters"),
         "no_cover" | "no_year" | "no_narrator" => Some("details"),
-        "no_asin" | "runtime_off" => Some("match"),
+        "no_asin" | "runtime_off" | "asin_shared" => Some("match"),
         "copies" | "leftovers" => Some("duplicates"),
         _ => None,
     }
@@ -109,7 +110,14 @@ pub fn judge(entry: &Value, book: &Value, chapters: &[Chapter], duration: f64, n
 
 /// The findings a person (or the tool, when it is sure there is nothing to do) can settle for a book: what is
 /// settled is not shown, not offered for tidying up and not touched by the automatic matching.
-pub const SETTLEABLE: [&str; 5] = ["no_asin", "runtime_off", "no_cover", "no_year", "no_narrator"];
+pub const SETTLEABLE: [&str; 6] = [
+    "no_asin",
+    "runtime_off",
+    "asin_shared",
+    "no_cover",
+    "no_year",
+    "no_narrator",
+];
 /// Settled by "fine as it is" on the chapters only: nothing else (an own cover, a decision about the match) says anything
 /// about the names of the chapters.
 pub const SETTLEABLE_CHAPTERS: [&str; 2] = ["chapters", "chapters_part"];
@@ -372,10 +380,14 @@ impl Health {
 
     /// path -> (score, findings) of the books looked at so far; `runtimes` (asin -> Audible's minutes) adds the
     /// online finding where Audible's data is known.
-    pub fn snapshot(&self, runtimes: &HashMap<String, i64>) -> HashMap<String, (i64, Vec<String>)> {
+    pub fn snapshot(
+        &self,
+        runtimes: &HashMap<String, i64>,
+        shared: &std::collections::HashSet<String>,
+    ) -> HashMap<String, (i64, Vec<String>)> {
         self.lock()
             .iter()
-            .map(|(p, i)| (p.clone(), i.effective(runtimes, &self.settled_codes(p))))
+            .map(|(p, i)| (p.clone(), self.found(p, i, runtimes, shared)))
             .collect()
     }
 
@@ -405,12 +417,29 @@ impl Health {
         out
     }
 
-    pub fn why(&self, rel: &str, runtimes: &HashMap<String, i64>) -> Value {
+    /// The findings of one book, also the one only the whole library shows: its ASIN is on another title too.
+    fn found(
+        &self,
+        rel: &str,
+        item: &Item,
+        runtimes: &HashMap<String, i64>,
+        shared: &std::collections::HashSet<String>,
+    ) -> (i64, Vec<String>) {
+        let settled = self.settled_codes(rel);
+        let (score, mut issues) = item.effective(runtimes, &settled);
+        if shared.contains(rel) && !settled.iter().any(|c| c == "asin_shared") {
+            issues.push("asin_shared".to_string());
+            return (score_of(&issues), issues);
+        }
+        (score, issues)
+    }
+
+    pub fn why(&self, rel: &str, runtimes: &HashMap<String, i64>, shared: &std::collections::HashSet<String>) -> Value {
         let items = self.lock();
         let Some(i) = items.get(rel) else {
             return json!({"findings": [], "runtime": null});
         };
-        let (_, findings) = i.effective(runtimes, &self.settled_codes(rel));
+        let (_, findings) = self.found(rel, i, runtimes, shared);
         let runtime = if findings.iter().any(|f| f == "runtime_off") {
             json!({"file": (i.duration / 60.0).round() as i64, "audible": runtimes.get(&i.asin).copied().unwrap_or(0)})
         } else {
@@ -516,6 +545,7 @@ impl Health {
     /// lowrated (from Audible's ratings).
     pub fn status(&self, app: &App) -> Value {
         let folders = crate::folders::plan(app).len();
+        let shared = app.library.asin_clashes();
         let items = self.lock();
         let entries = app.library.entries();
         let known: std::collections::HashSet<String> = entries
@@ -527,8 +557,7 @@ impl Health {
         let mut in_folder: std::collections::HashSet<String> = std::collections::HashSet::new();
         let mut n = 0;
         for (p, i) in items.iter().filter(|(p, _)| known.contains(*p)) {
-            let settled = self.settled_codes(p);
-            let (_, issues) = i.effective(&runtimes, &settled);
+            let (_, issues) = self.found(p, i, &runtimes, &shared);
             n += 1;
             for g in ["chapters", "details", "match"] {
                 if in_group(&issues, g) {
@@ -981,7 +1010,11 @@ mod tests {
         // after two weeks the tool looks at its own decision again – the book does not come back as a finding for that
         health.lock_settled().get_mut("A/Buch").unwrap().at -= 15.0 * 86400.0;
         assert_eq!(health.needing_help(), ["A/Buch"]);
-        assert!(health.snapshot(&HashMap::new())["A/Buch"].1.is_empty());
+        assert!(
+            health.snapshot(&HashMap::new(), &Default::default())["A/Buch"]
+                .1
+                .is_empty()
+        );
         // an admin's stays, and the tool cannot take it over or shorten it
         health.settle(&db, "A/Buch", &["no_asin", "no_year"], "admin");
         health.settle(&db, "A/Buch", &["no_narrator"], "auto");

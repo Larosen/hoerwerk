@@ -122,6 +122,7 @@ pub async fn books(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply
         }
     };
     let runtimes = app.ratings.runtimes();
+    let shared = app.library.asin_clashes();
     let moves = if issue == "folders" && req.is_admin() {
         crate::folders::plan(&app)
     } else {
@@ -135,7 +136,7 @@ pub async fn books(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply
         sort,
         &crate::library::Extra {
             folders: &folders,
-            health: &app.health.snapshot(&runtimes),
+            health: &app.health.snapshot(&runtimes, &shared),
             ratings: &app.ratings.snapshot(),
             issue,
             admin: req.is_admin(),
@@ -150,7 +151,7 @@ pub async fn books(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply
     // a tidy-up list says of every book why it is on it (admins only, like the list itself)
     if req.is_admin() && !issue.is_empty() && !ids_only {
         for b in v["books"].as_array_mut().into_iter().flatten() {
-            let why = app.health.why(b["path"].as_str().unwrap_or(""), &runtimes);
+            let why = app.health.why(b["path"].as_str().unwrap_or(""), &runtimes, &shared);
             b["findings"] = why["findings"].clone();
             b["runtime"] = why["runtime"].clone();
             if let Some(m) = moves.iter().find(|m| Some(m.path.as_str()) == b["path"].as_str()) {
@@ -639,7 +640,7 @@ pub async fn enrich(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Repl
         } else {
             // with why the book is on the tidy-up lists: "nothing to add" alone does not say why it is there
             crate::enrich::plan(&a, &r).map(|mut v| {
-                let why = a.health.why(&r, &a.ratings.runtimes());
+                let why = a.health.why(&r, &a.ratings.runtimes(), &a.library.asin_clashes());
                 v["findings"] = why["findings"].clone();
                 v["runtime"] = why["runtime"].clone();
                 v

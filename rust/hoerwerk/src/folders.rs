@@ -1,8 +1,10 @@
 //! The tidy-up task "Ordner": book folders that stand in the wrong place because of how another tool named them – a
-//! translator among the authors of the folder. Nothing moves by itself: there is a preview (where the book is and
+//! translator among the authors, an unresolved tag separator, a Windows short name, a heap like "Div", author and
+//! title in one folder. Nothing moves by itself: there is a preview (where the book is and
 //! where it would go), and only the books a person confirms are moved, one after the other, never over anything.
 //!
-//! Only the offending part of a path is changed; how somebody arranged the rest of their folders stays.
+//! Where only one name is wrong, only that part of the path changes – how somebody arranged the rest stays; a folder
+//! that is wrong as a whole goes where the folder template would put a new book.
 
 use std::collections::{HashMap, HashSet};
 use std::os::unix::ffi::OsStrExt;
@@ -44,44 +46,110 @@ impl Move {
     }
 }
 
-/// The name a folder above a book should have – None when it is right.
-fn right_folder_name(name: &str, authors: &[String]) -> Option<(String, &'static str)> {
-    let clean = crate::audible::strip_roles(name);
-    if clean != name {
-        // only a translator stood there: the book's own authors take the place
-        let clean = if clean.is_empty() { authors.join(", ") } else { clean };
-        return (!clean.is_empty()).then(|| (filing::sanitize(&clean), "translator"));
+/// A Windows/Samba short name ("NEBOA1~T"): the real name of the folder got lost on the way.
+fn is_short_name(name: &str) -> bool {
+    static SHORT: std::sync::LazyLock<regex_lite::Regex> = std::sync::LazyLock::new(|| {
+        regex_lite::Regex::new(r"^[^a-z\s~]{1,6}~[0-9A-Z](?:\.[^a-z\s]{1,3})?$").expect("valid regex")
+    });
+    SHORT.is_match(name)
+}
+
+/// The name a folder should have, when only its name is wrong: (name, why). `above`: a folder above the book's own
+/// (where an author stands – a title may well end in "- Vorwort").
+fn right_folder_name(name: &str, authors: &[String], above: bool) -> Option<(String, Vec<&'static str>)> {
+    let mut why = Vec::new();
+    let mut clean = name.to_string();
+    if name.contains('\\') {
+        clean = crate::audible::unseparated(&clean);
+        why.push("separator");
     }
-    None
+    if above {
+        let stripped = crate::audible::strip_roles(&clean);
+        if stripped != clean {
+            // only a translator stood there: the book's own authors take the place
+            clean = if stripped.is_empty() {
+                authors.join(", ")
+            } else {
+                stripped
+            };
+            why.push("translator");
+        }
+    }
+    (!why.is_empty() && !clean.is_empty()).then(|| (filing::sanitize(&clean), why))
+}
+
+/// Why the whole path is not "author/title": sorted into a heap ("Div"), or both in one folder ("Author - Title").
+fn not_author_title(parts: &[&str], authors: &[String]) -> Option<&'static str> {
+    if parts.len() > 1 && crate::library::is_catch_all(parts[0]) {
+        return Some("catchall");
+    }
+    let [only] = parts else { return None };
+    let (author, _) = crate::words::split_author_title(only)?;
+    let known = crate::words::surnames(authors);
+    let named = crate::words::surnames(&crate::words::names_of(&[&author]));
+    (!named.is_disjoint(&known)).then_some("flat")
 }
 
 /// Where a book should be instead: (folder relative to the library, why) – None when it is where it belongs.
-fn wanted(entry: &Value, root: &Path) -> Option<(String, Vec<&'static str>)> {
+/// `place` is where the folder template would put it (asked only for folders that are wrong as a whole).
+fn wanted(entry: &Value, root: &Path, place: &dyn Fn(&Value) -> PathBuf) -> Option<(String, Vec<&'static str>)> {
     let path = s(entry, "path");
     if path.is_empty() || path == "." {
         return None;
     }
-    let mut parts: Vec<String> = path.split('/').map(str::to_string).collect();
-    let authors = strs(&entry["authors"]);
-    let mut reasons = Vec::new();
-    let above = parts.len() - 1;
-    for part in &mut parts[..above] {
-        if let Some((clean, why)) = right_folder_name(part, &authors) {
-            *part = clean;
-            if !reasons.contains(&why) {
-                reasons.push(why);
-            }
-        }
+    let parts: Vec<&str> = path.split('/').collect();
+    let (title, authors) = (s(entry, "title"), strs(&entry["authors"]));
+    let last = parts[parts.len() - 1];
+    // without a real author and title there is no better place to name
+    let known = !title.is_empty()
+        && !authors.is_empty()
+        && !authors
+            .iter()
+            .any(|a| crate::library::is_catch_all(a) || is_short_name(a));
+    let short = parts.iter().any(|p| is_short_name(p));
+    let whole = not_author_title(&parts, &authors).or_else(|| short.then_some("shortname"));
+    if let Some(why) = whole.filter(|_| known && !(short && title == last)) {
+        let full = place(entry);
+        // a short name of the book's own folder only: the folders above stay as they are arranged
+        let target = if why == "shortname" && !parts[..parts.len() - 1].iter().any(|p| is_short_name(p)) {
+            root.join(parts[..parts.len() - 1].join("/")).join(full.file_name()?)
+        } else {
+            full
+        };
+        let target = respelled(root, &target)?;
+        return (target != path).then(|| (target, vec![why]));
     }
+    let above = parts.len() - 1;
+    let mut reasons = Vec::new();
+    let fixed: Vec<String> = parts
+        .iter()
+        .enumerate()
+        .map(|(i, part)| match right_folder_name(part, &authors, i < above) {
+            Some((clean, why)) => {
+                for w in why {
+                    if !reasons.contains(&w) {
+                        reasons.push(w);
+                    }
+                }
+                clean
+            }
+            None => part.to_string(),
+        })
+        .collect();
     if reasons.is_empty() {
         return None;
     }
-    // an author or series folder that is there already under another spelling is used
-    let last = parts.pop()?;
-    let parent = root.join(parts.join("/"));
-    let parent = filing::reuse_existing_where(root, &parent, &|d| right_folder_name(d, &[]).is_none());
-    let target = rel_of(root, &parent.join(last));
+    let target = respelled(root, &root.join(fixed.join("/")))?;
     (target != path).then_some((target, reasons))
+}
+
+/// The target relative to the library, with the author or series folders that are there already under another
+/// spelling (not the book's own folder: that would merge two books).
+fn respelled(root: &Path, target: &Path) -> Option<String> {
+    let parent = filing::reuse_existing_where(root, target.parent()?, &|d| {
+        right_folder_name(d, &[], true).is_none() && !is_short_name(d) && !crate::library::is_catch_all(d)
+    });
+    Some(rel_of(root, &parent.join(target.file_name()?)))
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {
@@ -128,7 +196,7 @@ fn in_the_way(root: &Path, from: &str, to: &str, all: &[String]) -> Option<(&'st
 }
 
 /// Every book folder that would move, with what stands in the way of each.
-pub fn propose(entries: &[Value], root: &Path) -> Vec<Move> {
+pub fn propose(entries: &[Value], root: &Path, place: &dyn Fn(&Value) -> PathBuf) -> Vec<Move> {
     if root.as_os_str().is_empty() {
         return Vec::new();
     }
@@ -136,7 +204,7 @@ pub fn propose(entries: &[Value], root: &Path) -> Vec<Move> {
     let mut out: Vec<Move> = entries
         .iter()
         .filter_map(|e| {
-            let (target, reasons) = wanted(e, root)?;
+            let (target, reasons) = wanted(e, root, place)?;
             let path = s(e, "path").to_string();
             let conflict = in_the_way(root, &path, &target, &all);
             Some(Move {
@@ -166,8 +234,33 @@ pub fn propose(entries: &[Value], root: &Path) -> Vec<Move> {
     out
 }
 
+/// The place the folder template of the settings names for a library book – as filing a new book would.
+fn template_place(app: &App, settings: &serde_json::Map<String, Value>, entry: &Value) -> PathBuf {
+    let root = &app.library.root;
+    let folder = root.join(s(entry, "path"));
+    // what the template may name beyond the index (year, publisher …) is in the file's tags
+    let mut book = crate::library::own_audio(&folder)
+        .iter()
+        .find(|f| f.to_lowercase().ends_with(".m4b"))
+        .map_or_else(|| json!({}), |f| crate::media::read_book(&folder.join(f)));
+    for k in ["title", "authors", "narrators", "series", "series_position", "asin"] {
+        if !entry[k].is_null() {
+            book[k] = entry[k].clone();
+        }
+    }
+    let template = settings
+        .get("ab_folder_template")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let title = crate::tagger::clean_title(&book, &Value::Object(settings.clone()));
+    filing::destination(root, &book, template, "", Some(&title)).0
+}
+
 pub fn plan(app: &App) -> Vec<Move> {
-    propose(&app.library.entries(), &app.library.root)
+    let settings = app.settings();
+    propose(&app.library.entries(), &app.library.root, &|e| {
+        template_place(app, &settings, e)
+    })
 }
 
 fn why_not(code: &str, other: &str) -> String {
@@ -363,7 +456,7 @@ mod tests {
         ];
         books.iter().for_each(|b| put(b));
         put("benedict jacka"); // there already, spelled differently: used
-        let moves = propose(&books.map(entry), &root);
+        let moves = propose(&books.map(entry), &root, &|_| root.clone());
         let got: Vec<(&str, &str)> = moves.iter().map(|m| (m.path.as_str(), m.target.as_str())).collect();
         assert_eq!(
             got,
@@ -373,6 +466,55 @@ mod tests {
             ]
         );
         assert!(moves.iter().all(|m| m.conflict.is_none()));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn odd_folders_go_to_the_place_the_template_names() {
+        let root = tmp("odd");
+        let book = |path: &str, title: &str, author: &str| json!({"path": path, "title": title, "authors": [author]});
+        let books = [
+            book(
+                "Benjamin von Stuckrad-Barre/NEBOA1~T",
+                "Noch wach?",
+                "Benjamin von Stuckrad-Barre",
+            ),
+            book("Camilla Läckberg\\/Die Eishexe", "Die Eishexe", "Camilla Läckberg"),
+            book("Div/Irgendwas", "Der Titel", "Anna Autorin"),
+            book("Andreas Gruber - Rachefrühling", "Rachefrühling", "Andreas Gruber"),
+            // nothing wrong: a title with a tilde or a dash, a folder that is no author, anthologies, unknown authors
+            book("Anna Autorin/Fern~ab", "Fern~ab", "Anna Autorin"),
+            book("Die drei Fragezeichen - Der Fluch", "Der Fluch", "Alfred Hitchcock"),
+            book("Diverse/Anthologie", "Anthologie", "Diverse"),
+            book("Div/Ohne Autor", "Ohne Autor", "Div"),
+            book("Anna Autorin/NOTAG~1", "NOTAG~1", "Anna Autorin"),
+        ];
+        for b in &books {
+            std::fs::create_dir_all(root.join(s(b, "path"))).unwrap();
+        }
+        let place = |e: &Value| filing::destination(&root, e, "", "", None).0;
+        let moves = propose(&books, &root, &place);
+        let got: Vec<(&str, &str, &str)> = moves
+            .iter()
+            .map(|m| (m.path.as_str(), m.target.as_str(), m.reasons[0]))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("Andreas Gruber - Rachefrühling", "Andreas Gruber/Rachefrühling", "flat"),
+                (
+                    "Benjamin von Stuckrad-Barre/NEBOA1~T",
+                    "Benjamin von Stuckrad-Barre/Noch wach",
+                    "shortname"
+                ),
+                (
+                    "Camilla Läckberg\\/Die Eishexe",
+                    "Camilla Läckberg/Die Eishexe",
+                    "separator"
+                ),
+                ("Div/Irgendwas", "Anna Autorin/Der Titel", "catchall"),
+            ]
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -392,7 +534,7 @@ mod tests {
             "C, X - Übersetzer/Reihe",
             "C, X - Übersetzer/Reihe/Band",
         ];
-        let moves = propose(&books.map(entry), &root);
+        let moves = propose(&books.map(entry), &root, &|_| root.clone());
         let why: Vec<Option<&str>> = moves.iter().map(|m| m.conflict.as_ref().map(|c| c.0)).collect();
         assert_eq!(why, [Some("same"), Some("same"), Some("exists"), Some("nested"), None]);
         // an empty folder at the target is not replaced either (a plain rename would)

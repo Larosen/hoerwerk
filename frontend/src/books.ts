@@ -16,8 +16,8 @@ const COPY_WHY: Record<"asin" | "title" | "series", () => string> = {
 };
 /** The findings of each tidy-up tile, and how each is said to a person. */
 const TILE_FINDINGS: Record<string, string[]> = {
-  chapters: ["chapters", "chapters_part"], details: ["no_cover", "no_year", "no_narrator"], match: ["no_asin", "runtime_off"],
-  folders: ["folder_translator"],
+  chapters: ["chapters", "chapters_part"], details: ["no_cover", "no_year", "no_narrator"], match: ["no_asin", "runtime_off", "asin_shared"],
+  folders: ["folder_translator", "folder_separator", "folder_shortname", "folder_catchall", "folder_flat"],
 };
 function findingText(code: string, runtime?: { file: number; audible: number } | null): string {
   switch (code) {
@@ -32,6 +32,11 @@ function findingText(code: string, runtime?: { file: number; audible: number } |
     case "no_year": return t("Kein Jahr");
     case "no_narrator": return t("Kein Sprecher");
     case "folder_translator": return t("Im Ordnernamen steht ein Übersetzer");
+    case "folder_separator": return t("Im Ordnernamen steht ein Trennzeichen aus den Tags (\\)");
+    case "folder_shortname": return t("Der Ordner trägt einen Windows-Kurznamen");
+    case "folder_catchall": return t("Sammelordner statt Autor");
+    case "folder_flat": return t("Autor und Titel in einem Ordner");
+    case "asin_shared": return t("Dieselbe ASIN wie ein Buch mit anderem Titel – eine Zuordnung ist vermutlich falsch");
     default: return "";
   }
 }
@@ -275,6 +280,7 @@ interface LibraryBook {
   path: string; title: string; authors: string[]; names?: string[]; series: string | null;
   series_position: string | null; asin: string | null; format: string; files: number; mtime?: number; cover?: boolean; cover_v?: number;
   rating?: number; ratings?: number;
+  unabridged?: boolean;               // "(Ungekürzt)" stood behind the title
   settled?: boolean | "chapters";     // an admin said "fine as it is" (or gave it an own cover): Hörwerk leaves it alone – "chapters": only their names
   copies?: { path: string; why: "asin" | "title" | "series" }[];
   findings?: string[];                                    // in a tidy-up list: why the book is on it
@@ -518,6 +524,7 @@ function libraryAsBook(b: LibraryBook): Book {
   return {
     asin: b.asin, title: b.title || b.path, authors: b.authors || [], series: b.series, series_position: b.series_position,
     cover_url: b.cover ? `/api/library/cover?path=${encodeURIComponent(b.path)}&v=${encodeURIComponent(coverVersion(b))}` : null,
+    format_type: b.unabridged ? "unabridged" : undefined,
     source: b.asin ? "audible" : "library", owned: { path: b.path, title: b.title, authors: b.authors || [], why: "", count: 1 },
   };
 }

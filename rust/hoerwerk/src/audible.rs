@@ -407,6 +407,12 @@ pub fn split_authors(names: &[String]) -> (Vec<String>, Vec<String>) {
     (authors, translators)
 }
 
+/// A name as tags and folders carry it without the separator that was never resolved ("Camilla Läckberg\").
+pub fn unseparated(list: &str) -> String {
+    let out = sub(rx!(r"\s*\\+\s*[;,]?\s*"), list, ", ");
+    out.trim().trim_matches(',').trim().to_string()
+}
+
 /// A name list without the translators, editors, illustrators … in it, as folders and tags of other tools write them
 /// ("Benedict Jacka, Michelle Gyo - Übersetzer"). Untouched (character for character) when nobody has such a role –
 /// "Karl - Heinz Ott" has none. "" when nobody else is in it.
@@ -3453,6 +3459,20 @@ mod tests {
         assert!(other <= 0.8, "{other}");
         let folge = json!({"title": "Das Beste aus Stenkelfeld - Folge 1", "author": "Stenkelfeld", "query": ""});
         assert!(score(&book("Rauhe Zeiten"), &folge)["title"].as_f64().unwrap() <= 0.6);
+    }
+
+    #[test]
+    fn a_tag_separator_that_was_never_resolved_is_resolved() {
+        use super::unseparated;
+        for (got, want) in [
+            ("Camilla Läckberg\\", "Camilla Läckberg"),
+            ("Camilla Läckberg\\;Henrik Fexeus", "Camilla Läckberg, Henrik Fexeus"),
+            ("Anna Autorin\\\\Bert Autor", "Anna Autorin, Bert Autor"),
+            ("Anna Autorin, Bert Autor", "Anna Autorin, Bert Autor"),
+            ("AC/DC", "AC/DC"),
+        ] {
+            assert_eq!(unseparated(got), want, "{got}");
+        }
     }
 
     #[test]

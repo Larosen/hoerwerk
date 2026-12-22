@@ -3078,6 +3078,66 @@ class FolderTidy(unittest.TestCase):
         self.assertEqual(family.call("POST", "/api/library/folders", {"moves": []}, expect=None)[0], 403)
 
 
+class OddFolders(unittest.TestCase):
+    """Library entries another tool left odd: a Windows short name, a backslash from an unresolved tag separator, a heap
+    folder, author and title in one folder, "(Ungekürzt)" in a title, two titles under one ASIN."""
+
+    def book(self, rel: str, album: str, artist: str, file: str = "audio.m4b", **tags) -> None:
+        tone(os.path.join(self.s.library, rel, file), tags={"album": album, "album_artist": artist, **tags})
+
+    def setUp(self):
+        self.s = Server()
+        self.book("Benjamin von Stuckrad-Barre/NEBOA1~T", "Noch wach? (Ungekürzt)", "Benjamin von Stuckrad-Barre")
+        self.book("Camilla Läckberg\\/Die Eishexe", "Die Eishexe", "Camilla Läckberg\\")
+        self.book("Div/Irgendwas", "Der Titel (Teil eins)", "Anna Autorin")
+        self.book("Andreas Gruber - Rachefrühling", "Rachefrühling", "Andreas Gruber")
+        self.s.start()
+        self.admin = Client(self.s, **ADMIN)
+        self.admin.wait(lambda: self.admin.get("/api/library")["books"] == 4, 30, what="library read")
+
+    def tearDown(self):
+        self.s.cleanup()
+
+    def books(self, query=""):
+        return {b["path"]: b for b in self.admin.get("/api/library/books" + query)["books"]}
+
+    def test_odd_entries_are_shown_cleanly_and_moved_after_a_preview(self):
+        books = self.books()
+        short = books["Benjamin von Stuckrad-Barre/NEBOA1~T"]
+        self.assertEqual((short["title"], short["unabridged"]), ("Noch wach?", True))
+        self.assertEqual(books["Div/Irgendwas"]["title"], "Der Titel (Teil eins)")
+        self.assertEqual(books["Camilla Läckberg\\/Die Eishexe"]["authors"], ["Camilla Läckberg"])
+        plan = self.admin.get("/api/library/folders")["items"]
+        self.assertEqual(
+            {i["path"]: (i["target"], i["reasons"], i["conflict"]) for i in plan},
+            {"Benjamin von Stuckrad-Barre/NEBOA1~T": ("Benjamin von Stuckrad-Barre/Noch wach", ["shortname"], None),
+             "Camilla Läckberg\\/Die Eishexe": ("Camilla Läckberg/Die Eishexe", ["separator"], None),
+             "Div/Irgendwas": ("Anna Autorin/Der Titel (Teil eins)", ["catchall"], None),
+             "Andreas Gruber - Rachefrühling": ("Andreas Gruber/Rachefrühling", ["flat"], None)})
+        res = self.admin.call("POST", "/api/library/folders",
+                              {"moves": [{"path": i["path"], "target": i["target"]} for i in plan]})
+        self.assertEqual(res["failed"], [])
+        self.assertEqual(self.admin.get("/api/library/folders")["items"], [])
+        self.assertEqual(sorted(os.listdir(self.s.library)),
+                         ["Andreas Gruber", "Anna Autorin", "Benjamin von Stuckrad-Barre", "Camilla Läckberg"])
+
+    def test_one_asin_on_two_titles_is_reported_until_called_fine(self):
+        for n in ("", " 2"):
+            self.book("Tom Autor/True Crime" + n, "True Crime" + n, "Tom Autor", file="audio.mp3",
+                      asin="B0DBMGW97D")
+        self.admin.call("POST", "/api/library/scan", {})
+        both = {"Tom Autor/True Crime", "Tom Autor/True Crime 2"}
+        self.admin.wait(lambda: both <= set(self.books()), 30, what="rescan")
+        shared = lambda: {p for p, b in self.books("?issue=match").items() if "asin_shared" in b["findings"]}
+
+        def reported():
+            self.admin.call("POST", "/api/library/check", {"on": True})     # looks at what is not looked at yet
+            return shared() == both
+        self.admin.wait(reported, 60, what="both reported")
+        self.admin.call("POST", "/api/library/settle", {"paths": sorted(both), "task": "match"})
+        self.assertEqual(shared(), set())
+
+
 def bare_mp3(seconds: float = 1.5) -> bytes:
     """MPEG audio without any tag, to put hand-made tags around it."""
     return subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", f"sine=f=440:d={seconds}", "-ar", "22050",
