@@ -194,7 +194,7 @@ async function renderFollows(fresh = false): Promise<void> {
         f.added ? el("span", { class: "muted small" }, plural(f.added, t("Bisher 1 Hörbuch angefragt"), t("Bisher {n} Hörbücher angefragt", { n: f.added }))
           + (f.recent.length ? ": " + f.recent.slice(0, 3).join(", ") : "")) : null,
         f.fresh.length ? el("span", { class: "small" }, t("Neu: {titles}", { titles: f.fresh.slice(0, 3).join(", ") })) : null,
-        f.note ? el("span", { class: "err small" }, f.note) : null,
+        f.note ? el("span", { class: "err small" }, recorded(f.note)) : null,
         el("span", { class: "muted small" }, f.checked ? t("Zuletzt nachgesehen {when}", { when: fmtAgo(f.checked) }) : t("Wird heute zum ersten Mal nachgesehen"))),
       el("div", { class: "s-actions" },
         el("button", { type: "button", class: "btn small", onclick: () => openPerson(f.kind, f.name, f.language) }, t("Hörbücher ansehen")),
