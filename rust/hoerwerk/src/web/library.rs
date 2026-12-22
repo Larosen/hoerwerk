@@ -133,6 +133,7 @@ pub async fn books(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply
             issue,
             admin: req.is_admin(),
             settled: &app.health.settled_by_hand(),
+            chapters_settled: &app.health.chapters_settled(),
         },
     );
     // "Doppelt": also what can go out of the folders (second copies, leftovers), for one "tidy up" click
@@ -514,8 +515,9 @@ fn set_cover(app: &Arc<App>, rel: &str, folder: &Path, data: Vec<u8>, ctype: &st
     Ok(())
 }
 
-/// `POST /api/library/settle {paths, undo}` – the admin says "fine as it is" about books: no match, no details and
-/// no length finding is shown for them any more and the automatic matching leaves them alone. `undo` takes the
+/// `POST /api/library/settle {paths, task, undo}` – the admin says "fine as it is" about books: no match, no details and
+/// no length finding is shown for them any more and the automatic matching leaves them alone; under the task "chapters"
+/// it is only about the names of the chapters, without a task about both. `undo` takes the
 /// decision back. Decided by hand, it stays – also when the files change. Admins.
 pub async fn settle(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
     let undo = req.get("undo") == &Value::Bool(true);
@@ -532,12 +534,22 @@ pub async fn settle(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Repl
     if paths.is_empty() {
         return error(400, t("Ungültige Daten", &[]));
     }
+    // said under a task it is about that task; without one (the menu of a book) about everything
+    let task = req.str("task");
+    if !matches!(task.as_str(), "" | "chapters" | "details" | "match" | "lowrated") {
+        return error(400, t("Ungültige Daten", &[]));
+    }
     let mut changed = 0;
     for rel in paths.iter().filter(|p| app.library.entry(p).is_some()) {
         if undo {
             app.health.unsettle(&app.db, rel);
         } else {
-            app.health.settle(&app.db, rel, &crate::health::SETTLEABLE, "admin");
+            if task != "chapters" {
+                app.health.settle(&app.db, rel, &crate::health::SETTLEABLE, "admin");
+            }
+            if task.is_empty() || task == "chapters" {
+                app.health.settle_chapters(&app.db, rel);
+            }
         }
         changed += 1;
     }

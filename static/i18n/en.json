@@ -2260,5 +2260,6 @@
  "„{word}“ im Namen": "“{word}” in the name",
  "„{word}“ fehlt im Namen": "“{word}” is missing in the name",
  "Hörspiel oder Lesung? Der Name sagt es nicht": "Radio play or reading? The name does not say",
- "Kapitel aufräumen geht nur bei einer M4B": "Tidying chapters only works for an M4B"
+ "Kapitel aufräumen geht nur bei einer M4B": "Tidying chapters only works for an M4B",
+ "Die Kapitelnamen von {n} Hörbüchern so lassen? Sie stehen dann nicht mehr unter „Kapitel“, auch nach einem Update.": "Leave the chapter names of {n} audiobooks as they are? They are then no longer listed under “Chapters”, not even after an update."
 }

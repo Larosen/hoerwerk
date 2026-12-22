@@ -22,7 +22,7 @@ use crate::text::{self, t};
 
 const KEY: &str = "library_check";
 /// bump when the rules change – also the ones for chapter names in `chapters.rs`: every book is looked at again
-const VERSION: i64 = 7;
+const VERSION: i64 = 8;
 /// A book longer than this without chapters is hard to navigate.
 const LONG_BOOK: f64 = 1800.0;
 
@@ -96,16 +96,10 @@ pub fn judge(entry: &Value, book: &Value, chapters: &[Chapter], duration: f64, n
         } else {
             let titles: Vec<&str> = chapters.iter().map(|c| c.title.as_str()).collect();
             let lang = Pipeline::chapter_lang(entry, name);
-            let cleaned = crate::chapters::clean_titles(&titles, &Pipeline::known_names(entry), &lang);
-            let changed = cleaned
-                .names
-                .iter()
-                .zip(&titles)
-                .filter(|(a, b)| a.as_str() != **b)
-                .count();
-            if changed * 2 >= titles.len() {
+            let faults = crate::chapters::faults(&titles, &Pipeline::known_names(entry), &lang);
+            if faults * 2 >= titles.len() {
                 out.push("chapters");
-            } else if changed > 0 {
+            } else if faults > 0 {
                 out.push("chapters_part");
             }
         }
@@ -116,6 +110,9 @@ pub fn judge(entry: &Value, book: &Value, chapters: &[Chapter], duration: f64, n
 /// The findings a person (or the tool, when it is sure there is nothing to do) can settle for a book: what is
 /// settled is not shown, not offered for tidying up and not touched by the automatic matching.
 pub const SETTLEABLE: [&str; 5] = ["no_asin", "runtime_off", "no_cover", "no_year", "no_narrator"];
+/// Settled by "fine as it is" on the chapters only: nothing else (an own cover, a decision about the match) says anything
+/// about the names of the chapters.
+pub const SETTLEABLE_CHAPTERS: [&str; 2] = ["chapters", "chapters_part"];
 const SETTLED_KEY: &str = "library_settled";
 /// What the tool settled by itself (nothing sure to add) is looked at again after this long – new releases appear;
 /// what an admin or an uploaded cover settled stays.
@@ -124,6 +121,9 @@ const AUTO_SETTLED_FOR: f64 = 14.0 * 86400.0;
 /// A decision about a book: which findings are settled, by whom ("admin", "cover", "auto") and when.
 #[derive(Clone)]
 struct Settled {
+    /// an admin said "fine as it is" about the names of the chapters – a decision of its own: neither an own cover nor
+    /// one about the match touches it, and older decisions know nothing of it
+    chapters: bool,
     codes: Vec<String>,
     why: String,
     at: f64,
@@ -226,6 +226,7 @@ impl Health {
                 settled.insert(
                     path.clone(),
                     Settled {
+                        chapters: v["k"] == true,
                         codes: v["c"]
                             .as_array()
                             .into_iter()
@@ -257,7 +258,13 @@ impl Health {
 
     /// The findings that are settled for a book: they are not shown.
     fn settled_codes(&self, rel: &str) -> Vec<String> {
-        self.lock_settled().get(rel).map_or_else(Vec::new, |s| s.codes.clone())
+        self.lock_settled().get(rel).map_or_else(Vec::new, |s| {
+            let mut codes = s.codes.clone();
+            if s.chapters {
+                codes.extend(SETTLEABLE_CHAPTERS.iter().map(|c| c.to_string()));
+            }
+            codes
+        })
     }
 
     /// The settled findings the tool need not look at now: what it settled by itself is due again after a while. The
@@ -278,6 +285,29 @@ impl Health {
             .collect()
     }
 
+    /// The books whose chapters a person called fine as they are.
+    pub fn chapters_settled(&self) -> std::collections::HashSet<String> {
+        self.lock_settled()
+            .iter()
+            .filter(|(_, s)| s.chapters)
+            .map(|(p, _)| p.clone())
+            .collect()
+    }
+
+    /// "Fine as it is" about the names of a book's chapters.
+    pub fn settle_chapters(&self, db: &Db, rel: &str) {
+        self.lock_settled()
+            .entry(rel.to_string())
+            .or_insert_with(|| Settled {
+                chapters: false,
+                codes: Vec::new(),
+                why: "auto".into(),
+                at: text::now(),
+            })
+            .chapters = true;
+        self.save_settled(db);
+    }
+
     /// Settle findings of a book. `why`: "admin" (said so), "cover" (uploaded an own cover: the book is the
     /// admin's own work) or "auto" (the tool looked and has nothing sure to add). A decision by hand is never
     /// replaced by an automatic one, only widened.
@@ -285,6 +315,7 @@ impl Health {
         {
             let mut all = self.lock_settled();
             let entry = all.entry(rel.to_string()).or_insert_with(|| Settled {
+                chapters: false,
                 codes: Vec::new(),
                 why: why.to_string(),
                 at: text::now(),
@@ -316,7 +347,7 @@ impl Health {
         let map: serde_json::Map<String, Value> = self
             .lock_settled()
             .iter()
-            .map(|(p, s)| (p.clone(), json!({"c": s.codes, "w": s.why, "t": s.at})))
+            .map(|(p, s)| (p.clone(), json!({"c": s.codes, "w": s.why, "t": s.at, "k": s.chapters})))
             .collect();
         let _ = db.put(SETTLED_KEY, &Value::Object(map));
     }
@@ -734,6 +765,104 @@ mod tests {
         assert_eq!(score_of(&[]), 100);
     }
 
+    /// The check reports what is wrong with a name, not how the rules of today would write it: else every better rule
+    /// puts books back on the list that were fine (35 of them after 1.4.0).
+    #[test]
+    fn another_way_to_write_a_chapter_is_no_finding() {
+        crate::text::set_language("de");
+        let book = json!({"release_date": "2016"});
+        let look = |title: &str, names: &[&str]| {
+            let e = json!({"format": "m4b", "cover": true, "asin": "B0", "title": title, "authors": ["Anna Autorin"], "narrators": ["N"]});
+            judge(&e, &book, &ch(names), 9000.0, title)
+        };
+        for names in [
+            &["1. Kapitel", "2. Kapitel", "3. Kapitel"][..],
+            &["Kap. 6 Das Kabinett", "Kap. 7 Der Garten", "Kap. 8 Der Turm"],
+            &["Kapitel :1 Der Anfang", "Kapitel 2: Die Mitte", "Kapitel 3: Das Ende"],
+            &["Kapitel Dreissig Der Hof", "Kapitel Einunddreissig Der Wald"],
+            &["Chapter 1", "Chapter 2", "Chapter 3"],
+            &["Prolog", "Bible John", "3: Der Junge", "4: Bible John"],
+            &["01 - Prolog", "02 - Der Hof", "03 - Epilog"],
+            &["Ausblick", "Ausblick", "Der Hof", "Das Ende"],
+            &[
+                "Der Anfang",
+                "Woche 4 Raus aus dem Angstkreislauf mit den Gedanken spielen, die Nerven beruhigen und ruhen",
+            ],
+        ] {
+            assert!(
+                look("Der Roman", names).is_empty(),
+                "{names:?} → {:?}",
+                look("Der Roman", names)
+            );
+        }
+        // these say nothing or repeat the title
+        for names in [
+            &[
+                "01 - Achtsam morden (2019)",
+                "02 - Achtsam morden (2019)",
+                "03 - Achtsam morden (2019)",
+            ][..],
+            &["Track 01", "Track 02", "Track 03"],
+            &["001", "002", "003"],
+            &[
+                "Der Sammler 103545913",
+                "Die Experten 103545924",
+                "Der Journalist 103546031",
+            ],
+            &["Achtsam morden: Der Hof", "Achtsam morden: Das Labor"],
+            &["x", "x", "x"],
+        ] {
+            assert_eq!(look("Achtsam morden", names), ["chapters"], "{names:?}");
+        }
+        let few = ["Prolog", "Der Hof", "Track 03", "Das Labor", "Der Turm", "Epilog"];
+        assert_eq!(look("Achtsam morden", &few), ["chapters_part"]);
+    }
+
+    /// What the chapter rules make of 400 fixed lists, one entry per version of the check. The rules changed once
+    /// without a new version: for a week the list showed the old result, then everything came at once.
+    const RULES: &[(i64, &str)] = &[(8, "109c1be3fe8f65ca")];
+
+    #[test]
+    fn other_chapter_rules_need_a_new_version_of_the_check() {
+        use sha2::{Digest, Sha256};
+        crate::text::set_language("de");
+        let (lists, known) = crate::chapters::rule_fixes::corpus();
+        let mut sum = Sha256::new();
+        for names in &lists {
+            let c = crate::chapters::clean_titles(names, &known, "de");
+            sum.update(format!("{:?}{}", c.names, crate::chapters::faults(names, &known, "de")));
+        }
+        let now = hex::encode(sum.finalize())[..16].to_string();
+        assert_eq!(
+            RULES.last(),
+            Some(&(VERSION, now.as_str())),
+            "the chapter rules give other results: raise VERSION and add the new pair to RULES (when only the lists of the \
+             test changed, replace the last pair)"
+        );
+        assert!(RULES.windows(2).all(|w| w[0].0 < w[1].0));
+    }
+
+    /// Whatever Hörwerk made of a book's chapters is no finding – now or after the next change of the version.
+    #[test]
+    fn a_renamed_book_stays_off_the_list() {
+        crate::text::set_language("de");
+        let table: Value = serde_json::from_str(include_str!("../../../contract/golden/chapter_names.json")).unwrap();
+        for case in table.as_array().unwrap() {
+            let title = case["known"][0].as_str().unwrap_or("Ganz anders");
+            let author = case["known"][1].as_str().unwrap_or("Anna Autorin");
+            let e = json!({"format": "m4b", "cover": true, "asin": "B0", "title": title, "authors": [author], "narrators": ["N"],
+                           "language": if case["lang"] == "en" { "english" } else { "german" }});
+            let want: Vec<&str> = case["want"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(Value::as_str)
+                .collect();
+            let found = judge(&e, &json!({"release_date": "2016"}), &ch(&want), 9000.0, title);
+            assert!(found.is_empty(), "{}: {found:?}", case["why"]);
+        }
+    }
+
     #[test]
     fn chapters_that_repeat_the_title_are_the_worst_finding() {
         let book = json!({"release_date": "2016"});
@@ -787,9 +916,15 @@ mod tests {
             other: false,
             files: Vec::new(),
         };
-        // "fine as it is": the match and the details are settled, the chapters are another task
+        // an own cover settles the match and the details – it says nothing about the chapters
         let settled: Vec<String> = SETTLEABLE.iter().map(|c| c.to_string()).collect();
         assert_eq!(item.effective(&HashMap::new(), &settled).1, ["chapters"]);
+        // "fine as it is" on the chapters settles just them
+        let chapters: Vec<String> = SETTLEABLE_CHAPTERS.iter().map(|c| c.to_string()).collect();
+        assert_eq!(
+            item.effective(&HashMap::new(), &chapters).1,
+            ["no_asin", "no_cover", "no_year"]
+        );
         // a length that contradicts Audible is settled as well
         let mut runtimes = HashMap::new();
         let with_asin = Item {

@@ -5,6 +5,13 @@ What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`)
 
 ## Unreleased
 
+### Fixed
+- **Books no longer come back under *Chapters* because the rules got better:** the check listed every book whose chapter names today's rules would write differently – "1. Kapitel", "Kap. 6 Das Kabinett" or "Chapter 1" are fine to read and were listed all the same (35 books in one library after 1.4.0). It now lists only what is wrong with a name: the book's title repeated, a bare track number, a catalogue id, nothing at all. The preview still offers the tidier form for a book you pick yourself.
+- ***Fine as it is* works under *Chapters*:** the button was offered there, but the book stayed on the list. It is a decision of its own – about the chapters only, kept over restarts and updates; an own cover does not make it, and earlier decisions about the match are not extended to it.
+- **Equal chapter names are only numbered when they follow each other:** "7 Uhr" on two days, "Der Junge" and "Bible John" taking turns or the same name for the first and the last chapter are names of their own and stay. When more than half of a book's names came up more than once, all of them were even replaced by "Kapitel 1, 2, 3 …". A name that ends in "Teil 1" gets no second part number.
+- "Kapitel 13: (Alp)Traumjob" keeps its colon.
+- The language for "Kapitel"/"Chapter" is no longer read from the words of a book's own title ("The German Wife").
+
 ## 1.4.0 – 2026-12-21
 
 The search for releases and the names of chapters have been gone over from the ground up, each with a table of

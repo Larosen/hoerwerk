@@ -77,6 +77,8 @@ pub struct Extra<'a> {
     pub admin: bool,
     /// the books an admin said "fine as it is" about (or gave an own cover): shown as such
     pub settled: &'a std::collections::HashSet<String>,
+    /// … and the ones whose chapters are fine as they are
+    pub chapters_settled: &'a std::collections::HashSet<String>,
 }
 
 pub struct LibraryIndex {
@@ -1124,6 +1126,10 @@ impl LibraryIndex {
                 if extra.admin && extra.settled.contains(s(&e, "path")) {
                     b["settled"] = json!(true);
                 }
+                // only the chapters: the rest may still be settled, too
+                else if extra.admin && extra.chapters_settled.contains(s(&e, "path")) {
+                    b["settled"] = json!("chapters");
+                }
                 if let Some(other) = copies.get(s(&e, "path")) {
                     b["copies"] = other.iter().map(|(p, why)| json!({"path": p, "why": why})).collect();
                 }
@@ -1486,6 +1492,7 @@ mod tests {
                     issue: "",
                     admin: true,
                     settled: &Default::default(),
+                    chapters_settled: &Default::default(),
                 },
             )["books"]
                 .as_array()
@@ -1511,6 +1518,7 @@ mod tests {
                 issue: "",
                 admin: true,
                 settled: &Default::default(),
+                chapters_settled: &Default::default(),
             },
         );
         assert_eq!(books["books"][0]["ratings"], 500);

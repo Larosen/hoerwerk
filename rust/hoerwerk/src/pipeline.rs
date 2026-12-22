@@ -4569,10 +4569,8 @@ impl Pipeline {
     pub(crate) fn chapter_lang(book: &Value, name: &str) -> String {
         [
             releases::book_language(book),
-            crate::usenet::release_info(name)["language"]
-                .as_str()
-                .unwrap_or("")
-                .to_string(),
+            // the folder of a book in the library is no release name: the title's own words mark no language
+            crate::matching::language(name, book).0,
             releases::guess_language(name),
         ]
         .into_iter()
@@ -5017,6 +5015,20 @@ mod tests {
         p.nas_bin.store(false, Ordering::SeqCst);
         assert!(p.nas_bins().is_empty());
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_language_of_a_books_chapters() {
+        // "ßen" was read as the mark "EN" once: these German books got "Chapter 1"
+        let lang = |title: &str| Pipeline::chapter_lang(&json!({"title": title, "authors": ["Anna Autorin"]}), title);
+        for title in ["Preußen", "Den Netten beißen die Hunde", "Bilder deiner großen Liebe"] {
+            assert_eq!(lang(title), "de", "{title}");
+        }
+        // the title's own words are no mark of a language
+        for title in ["The German Wife", "The French Girl", "The Spanish Love Deception"] {
+            assert_ne!(lang(title), "de", "{title}");
+            assert!(matches!(lang(title).as_str(), "" | "en"), "{title}: {}", lang(title));
+        }
     }
 
     #[test]

@@ -264,7 +264,7 @@ interface LibraryBook {
   path: string; title: string; authors: string[]; names?: string[]; series: string | null;
   series_position: string | null; asin: string | null; format: string; files: number; mtime?: number; cover?: boolean; cover_v?: number;
   rating?: number; ratings?: number;
-  settled?: boolean;     // an admin said "fine as it is" (or gave it an own cover): Hörwerk leaves it alone
+  settled?: boolean | "chapters";     // an admin said "fine as it is" (or gave it an own cover): Hörwerk leaves it alone – "chapters": only their names
   copies?: { path: string; why: "asin" | "title" | "series" }[];
   findings?: string[];                                    // in a tidy-up list: why the book is on it
   runtime?: { file: number; audible: number } | null;     // … and both lengths (minutes) when the length is the reason
@@ -404,9 +404,8 @@ function rowMenu(b: LibraryBook): HTMLElement {
     ] : []),
     [t("Besser suchen"), "refresh", () => { void upgradeLibraryBook(b); }],
     [t("Neu zuordnen"), "pencil", () => { void correctLibraryBook(b); }],
-    b.settled
-      ? [t("Wieder prüfen lassen"), "refresh", () => { void settleBooks([b.path], true); }]
-      : [t("Passt so – nichts vorschlagen"), "check", () => { void settleBooks([b.path], false); }],
+    ...(b.settled ? [[t("Wieder prüfen lassen"), "refresh", () => { void settleBooks([b.path], true); }] as [string, string, () => void]] : []),
+    ...(b.settled !== true ? [[t("Passt so – nichts vorschlagen"), "check", () => { void settleBooks([b.path], false); }] as [string, string, () => void]] : []),
   ];
   const menu = el("div", { class: "row-menu", role: "menu", hidden: true }, items.map(([label, ico, run]) =>
     el("button", { type: "button", role: "menuitem", class: "row-menu-item", onclick: () => { closeRowMenus(); run(); } }, icon(ico), label)));
@@ -1337,7 +1336,7 @@ function updateLibBar(): void {
   const zuordnen = has("match", "lowrated") ? el("button", { type: "button", class: "btn small" + (k ? " primary" : ""), title: t("Die ausgewählten Hörbücher neu erkennen lassen – sie warten danach unter „Zu prüfen“ nacheinander auf deine Wahl"),
     onclick: () => { void correctSelected(); } }, icon("pencil"), t("Neu zuordnen")) : null;
   const passt = has("chapters", "details", "match", "lowrated") ? el("button", { type: "button", class: "btn small", title: t("Die Bücher sind so richtig (eigene Aufnahmen, Mitschnitte, Bücher ohne Hörbuch im Handel): Hörwerk schlägt dafür nichts mehr vor und lässt sie in Ruhe"),
-    onclick: () => { void settleBooks([...books.libPicked], false); } }, icon("check"), t("Passt so")) : null;
+    onclick: () => { void settleBooks([...books.libPicked], false, k); } }, icon("check"), t("Passt so")) : null;
   // (nearly) the whole library ticked: no delete button – that is a click nobody means
   const loeschen = !has("duplicates", "lowrated") ? null
     : nearlyAll(n) ? el("span", { class: "muted small", title: t("Mehr als 80 % der Bibliothek ausgewählt – Löschen geht nur für kleinere Auswahlen") }, t("Löschen gesperrt"))
@@ -1364,12 +1363,16 @@ function nearlyAll(n: number): boolean {
 }
 
 /** "Passt so": these books are right as they are – no match, no missing details are suggested any more, and the
- *  automatic matching leaves them alone (also when their files change). `undo` takes the decision back. */
-async function settleBooks(paths: string[], undo: boolean): Promise<void> {
+ *  automatic matching leaves them alone (also when their files change). Said under a task it is about that task only
+ *  ("chapters": the names of the chapters). `undo` takes the decision back. */
+async function settleBooks(paths: string[], undo: boolean, task = ""): Promise<void> {
   if (!paths.length) return;
-  if (!undo && paths.length > 1 && !(await confirmBox(t("{n} Hörbücher so belassen? Hörwerk schlägt dafür keine Zuordnung und keine Ergänzung mehr vor und ändert sie nicht von selbst.", { n: paths.length }), t("Passt so")))) return;
+  const question = task === "chapters"
+    ? t("Die Kapitelnamen von {n} Hörbüchern so lassen? Sie stehen dann nicht mehr unter „Kapitel“, auch nach einem Update.", { n: paths.length })
+    : t("{n} Hörbücher so belassen? Hörwerk schlägt dafür keine Zuordnung und keine Ergänzung mehr vor und ändert sie nicht von selbst.", { n: paths.length });
+  if (!undo && paths.length > 1 && !(await confirmBox(question, t("Passt so")))) return;
   try {
-    const res = await api<{ changed: number }>("POST", "/api/library/settle", { paths, undo });
+    const res = await api<{ changed: number }>("POST", "/api/library/settle", { paths, undo, ...(task ? { task } : {}) });
     toast(undo ? t("Wird wieder geprüft") : plural(res.changed, t("1 Hörbuch bleibt, wie es ist"), t("{n} Hörbücher bleiben, wie sie sind", { n: res.changed })));
     books.libPicked.clear();
     updateLibBar();
@@ -1587,7 +1590,7 @@ async function previewEnrich(items: { path: string; title: string }[]): Promise<
   }
   progress.textContent = items.length > 1 ? plural(items.length, t("1 Hörbuch geprüft."), t("{n} Hörbücher geprüft.", { n: items.length })) : "";
   refresh();
-  settle.onclick = () => { d.close(); void settleBooks(left.filter((p) => !picks.get(p)?.box.checked), false); };
+  settle.onclick = () => { d.close(); void settleBooks(left.filter((p) => !picks.get(p)?.box.checked), false, "details"); };
   apply.onclick = async () => {
     // the server adds them one after the other – the window may close, and so may the page
     apply.disabled = true;
