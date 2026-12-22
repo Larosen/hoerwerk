@@ -1664,5 +1664,7 @@ input[aria-invalid="true"]:focus, textarea[aria-invalid="true"]:focus { box-shad
 .sso-check { display: flex; align-items: center; gap: 6px; margin-top: -4px; color: var(--muted); }
 .sso-check.ok { color: var(--ok); }
 .sso-check .ico { width: 15px; height: 15px; flex: none; }
-/* phone: the four tabs of the requests (and most of the others) side by side without cutting the last one */
-@media (max-width: 440px) { .filter-tabs { gap: 14px; } }
+/* phone: the four tabs of the requests (and most of the others) side by side without cutting the last one – with some
+   room to spare, as every phone brings its own font */
+@media (max-width: 440px) { .filter-tabs { gap: 10px; } .filter-tabs > .chip[aria-pressed] { font-size: 14px; gap: 4px; } }
+@media (max-width: 380px) { .filter-tabs { gap: 8px; } .filter-tabs > .chip[aria-pressed] { font-size: 13.5px; } }

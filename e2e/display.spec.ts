@@ -80,8 +80,15 @@ test("Anfragen am Handy: kein Reiter ist am Rand abgeschnitten", async ({ page }
       await open(page, "/requests");
       const tabs = page.locator("#requestFilter .chip");
       await expect(tabs).toHaveCount(4);
-      const over = await page.locator("#requestFilter").evaluate((bar) => bar.scrollWidth - bar.clientWidth);
-      expect(over, `${lang}: tabs cut off at the edge`).toBeLessThanOrEqual(0);
+      // every phone brings its own font: also with a wide one, and on a narrow phone
+      for (const width of [390, 360]) for (const font of ["", "DejaVu Sans"]) {
+        await page.setViewportSize({ width, height: 844 });
+        const over = await page.locator("#requestFilter").evaluate((bar, f) => {
+          if (f) document.documentElement.style.setProperty("--sans", `"${f}", sans-serif`); else document.documentElement.style.removeProperty("--sans");
+          return bar.scrollWidth - bar.clientWidth;
+        }, font);
+        expect.soft(over, `${lang}, ${width} px, ${font || "own font"}: tabs cut off at the edge`).toBeLessThanOrEqual(0);
+      }
     } finally { await language(page, "de"); }
   }
 });
