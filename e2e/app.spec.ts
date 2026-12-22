@@ -9,6 +9,8 @@ declare const live: { ok: boolean };   // global of the page (frontend/src/live.
 declare let versionChecked: number;
 declare function pollBench(): Promise<void>;
 declare const books: { data: unknown };
+declare function renderBooks(): void;
+declare function renderRequests(): void;
 declare function applyBooks(d: unknown): void;   // global of the page (frontend/src/live.ts)
 
 function tone(path: string, seconds: number, tags: Record<string, string> = {}): void {
@@ -1972,6 +1974,254 @@ test("Werkbank: ein Tipp auf den Eintrag springt zur Anfrage – auch zum Band i
   await expect(vol).toBeInViewport();
   expect(errors).toEqual([]);
 });
+
+for (const [label, size] of [["Desktop", { width: 1440, height: 900 }], ["Handy", { width: 390, height: 844 }]] as const) {
+  test(`Werkbank und Anfrage führen zur offenen Prüfung – ${label}`, async ({ page }) => {
+    const req = { id: 7, book: { title: "Das Buch der Unruhe", authors: ["Fernando Pessoa"] }, status: "processing", created: 1, updated: 1, mine: true,
+      history: [{ time: 1, text: "Wartet auf Prüfung durch einen Admin" }], live: { kind: "import", state: "review", progress: 0, job: "job7" } };
+    const job = (id: string, name: string, extra: object = {}) => ({ id, source: `/inbox/${name}`, rel: name, name, origin: "inbox", status: "review",
+      stage: "convert", message: "Kein sicherer Treffer", progress: 0, files: ["01.mp3"], duration: 3600, hints: {}, candidates: [], match: null,
+      region: "de", dest: null, error: null, converted_info: {}, duplicate: null, ...extra });
+    const jobs = [job("job7", "Das Buch der Unruhe 1", { hints: { request_id: 7, title: "Das Buch der Unruhe" } }),
+      job("job8", "Selbst abgelegt"),
+      ...Array.from({ length: 12 }, (_, i) => job(`d${i}`, `Fertiges ${i}`, { status: "done", message: "Abgelegt" }))];
+    await page.route("**/api/requests", (r) => r.fulfill({ json: { items: [req], may_search: true, pending: 0,
+      quota: { limit: null, used: 0, left: null, period: "month" } } }));
+    await page.route(/\/api\/audiobooks(\?.*)?$/, (r) => r.fulfill({ json: { enabled: true, inbox: "/inbox", library: "/library", inbox_ok: true,
+      library_ok: true, last_scan: 1, scan_note: "", waiting: [], jobs, review: 2 } }));
+    await page.route("**/api/events*", (r) => r.abort());                            // no live updates over the mocked list
+    await page.setViewportSize(size);
+    const errors = watchErrors(page);
+    expect((await page.request.post("/api/auth/login", { headers: OWN, data: { ...ADMIN, remember: false } })).status()).toBe(200);
+    const bench = page.locator("#workbench");
+    const reviewCard = page.locator('#bookList .book[data-job="job7"]');
+    const shownInReview = async (): Promise<void> => {
+      await expect(page).toHaveURL(/\/books$/);
+      await expect(page.locator("#bookFilter .chip.on")).toContainText("Zu prüfen");
+      await expect(reviewCard).toBeInViewport();
+      await expect(reviewCard).toHaveClass(/spotlight/);
+    };
+    // the entry on the bench: from each of these pages straight to the check of this book
+    for (const path of ["/requests", "/discover", "/books"]) {
+      await page.goto(path);
+      const entry = bench.locator(".wb-item", { hasText: "Das Buch der Unruhe" });
+      await expect(entry).toContainText("Wartet auf dich");
+      await expect(entry).toHaveClass(/waiting/);
+      await expect(entry.locator(".wb-bar")).toHaveCount(0);                          // nothing is running: no moving bar
+      await entry.click();
+      await shownInReview();
+    }
+    // a book put into the inbox by hand waits on the bench too
+    await expect(bench.locator(".wb-item", { hasText: "Selbst abgelegt" })).toHaveCount(1);
+    // the heading of the bench does what the first entry does (desktop – the phone's bar has no heading)
+    if (size.width >= 780) {
+      await page.goto("/requests");
+      await bench.locator("#workbenchHead").click();
+      await shownInReview();
+    }
+    // the request's card: "Jetzt prüfen" instead of a release search that cannot load anything now
+    await page.goto("/requests");
+    const card = page.locator('li.request[data-req="7"]');
+    await expect(card.getByRole("button", { name: "Releases" })).toHaveCount(0);
+    await expect(card).not.toContainText("Wartet auf Prüfung durch einen Admin");     // said once, and not to the admin about the admin
+    await card.getByRole("button", { name: "Jetzt prüfen" }).click();
+    await shownInReview();
+    expect(errors.filter((e) => !e.includes("ERR_FAILED"))).toEqual([]);
+  });
+}
+
+test("Prüfkarte: was an einem Treffer nicht passt, steht oben – und „Übernehmen“ ist dann nicht hervorgehoben", async ({ page }) => {
+  const cand = (title: string, runtime_min: number) => ({ id: "c1", asin: "B0UNRUHE01", title, authors: ["Fernando Pessoa"], region: "de",
+    source: "audible", runtime_min, match: { score: 0.83 } });
+  const job = (id: string, name: string, extra: object) => ({ id, source: `/inbox/${name}`, rel: name, name, origin: "inbox", status: "review",
+    stage: "convert", progress: 0, files: ["01.mp3"], duration: 258 * 60, hints: {}, match: null, region: "de", dest: null, error: null,
+    converted_info: {}, duplicate: null, ...extra });
+  const jobs = [
+    job("jobA", "Abweichend", { message: "Bitte prüfen: Laufzeit weicht 18 % ab (258 statt 313 min)",
+      hints: { doubt: "Laufzeit weicht 18 % ab (258 statt 313 min)" }, candidates: [cand("Das Buch der Unruhe", 313)] }),
+    job("jobB", "Kürzer als der Treffer", { message: "2 mögliche Treffer, keiner eindeutig", candidates: [cand("Lang", 313)] }),
+    job("jobC", "Passt", { message: "2 mögliche Treffer, keiner eindeutig", candidates: [cand("Passend", 260)] }),
+  ];
+  await page.route(/\/api\/audiobooks(\?.*)?$/, (r) => r.fulfill({ json: { enabled: true, inbox: "/inbox", library: "/library", inbox_ok: true,
+    library_ok: true, last_scan: 1, scan_note: "", waiting: [], jobs, review: 3 } }));
+  await page.route("**/api/events*", (r) => r.abort());                            // no live updates over the mocked list
+  const errors = watchErrors(page);
+  expect((await page.request.post("/api/auth/login", { headers: OWN, data: { ...ADMIN, remember: false } })).status()).toBe(200);
+  await page.goto("/books");
+  const card = (id: string) => page.locator(`#bookList .book[data-job="${id}"]`);
+  const take = (id: string) => card(id).getByRole("button", { name: "Übernehmen" });
+  await expect(card("jobA").locator(".book-msg")).toHaveText("Bitte prüfen: Laufzeit weicht 18 % ab (258 statt 313 min)");
+  await expect(card("jobA").locator(".book-msg")).toHaveClass(/doubt/);
+  await expect(take("jobA")).not.toHaveClass(/primary/);
+  await expect(take("jobB")).not.toHaveClass(/primary/);                              // 18 % shorter, whatever the message says
+  await expect(take("jobC")).toHaveClass(/primary/);
+  await expect(card("jobC").locator(".book-msg")).not.toHaveClass(/doubt/);
+  // the match rate: a bar with its number, on one line – on a phone too
+  for (const size of [{ width: 1280, height: 800 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(size);
+    const gauge = card("jobA").locator(".cand .score").first();
+    await expect.poll(() => gauge.evaluate((e) => getComputedStyle(e, "::before").width)).toBe("44px");
+    expect((await gauge.boundingBox())!.height).toBeLessThan(24);
+  }
+  expect(errors.filter((e) => !e.includes("ERR_FAILED"))).toEqual([]);
+});
+
+test("Push-Nachricht antippen: genau dieses Buch, genau diese Anfrage – auch wenn erst die Anmeldung kommt", async ({ browser }) => {
+  const ctx = await browser.newContext();
+  const page = await ctx.newPage();
+  const job = (id: string, name: string, status: string) => ({ id, source: `/inbox/${name}`, rel: name, name, origin: "inbox", status,
+    stage: "convert", message: "", progress: 0, files: ["01.mp3"], duration: 3600, hints: {}, candidates: [], match: null, region: "de",
+    dest: null, error: null, converted_info: {}, duplicate: null });
+  const jobs = [job("aaaaaaaaaa", "Ein anderes", "review"), job("ab12cd34ef", "Das gemeinte", "review"), job("cccccccccc", "Kaputt", "failed")];
+  const req = (id: number, status: string) => ({ id, book: { title: `Anfrage ${id}`, authors: ["A"] }, status, created: 1, updated: 1, mine: true, history: [] });
+  await page.route(/\/api\/audiobooks(\?.*)?$/, (r) => r.fulfill({ json: { enabled: true, inbox: "/inbox", library: "/library", inbox_ok: true,
+    library_ok: true, last_scan: 1, scan_note: "", waiting: [], jobs, review: 2 } }));
+  await page.route("**/api/requests", (r) => r.fulfill({ json: { items: [req(6, "searching"), req(7, "available")], may_search: true, pending: 0,
+    quota: { limit: null, used: 0, left: null, period: "month" } } }));
+  await page.route("**/api/events*", (r) => r.abort());                            // no live updates over the mocked lists
+  const errors = watchErrors(page);
+  const card = (id: string) => page.locator(`#bookList .book[data-job="${id}"]`);
+  // the phone is not signed in any more: the sign-in keeps what the message pointed at
+  await page.goto("/books?job=ab12cd34ef");
+  await expect(page).toHaveURL(/\/login\?next=/);
+  await page.locator("#loginForm").getByLabel("Name").fill(ADMIN.name);
+  await page.locator("#loginForm").getByLabel("Passwort").fill(ADMIN.password);
+  await page.locator("#loginForm").getByRole("button", { name: "Anmelden" }).click();
+  await expect(page).toHaveURL(/\/books$/);
+  await expect(page.locator("#bookFilter .chip.on")).toContainText("Zu prüfen");
+  await expect(card("ab12cd34ef")).toHaveClass(/spotlight/);
+  await expect(card("aaaaaaaaaa")).not.toHaveClass(/spotlight/);
+  // a live update right after it draws the list again: the book stays in the light
+  await page.evaluate(() => renderBooks());
+  await expect(card("ab12cd34ef")).toHaveClass(/spotlight/);
+  // the tab used last does not matter
+  await page.locator("#bookFilter").getByRole("button", { name: /Bibliothek/ }).click();
+  await page.goto("/books?job=cccccccccc");
+  await expect(card("cccccccccc")).toHaveClass(/spotlight/);
+  await page.goto("/requests?id=7");
+  await expect(page).toHaveURL(/\/requests$/);
+  await expect(page.locator('#requestList [data-req="7"]')).toHaveClass(/spotlight/);
+  await page.evaluate(() => renderRequests());
+  await expect(page.locator('#requestList [data-req="7"]')).toHaveClass(/spotlight/);
+  // an old message: the page says that the book or the request is gone, instead of showing just anything
+  await page.goto("/books?job=0123456789");
+  await expect(page.locator(".toast-item")).toContainText("nicht mehr bei den Aufträgen");
+  await page.goto("/requests?id=99");
+  await expect(page.locator(".toast-item")).toContainText("Diese Anfrage gibt es nicht mehr");
+  // nothing but the known details passes the sign-in
+  await ctx.clearCookies();
+  await page.goto("/login?next=" + encodeURIComponent("/books?job=<b>x</b>"));
+  await page.locator("#loginForm").getByLabel("Name").fill(ADMIN.name);
+  await page.locator("#loginForm").getByLabel("Passwort").fill(ADMIN.password);
+  await page.locator("#loginForm").getByRole("button", { name: "Anmelden" }).click();
+  await expect(page).toHaveURL(/\/books$/);
+  // the browser notes the refused live connection – and, once, the answer that the old job is gone
+  expect(errors.filter((e) => !e.includes("ERR_FAILED"))).toEqual([expect.stringContaining("404")]);
+  await ctx.close();
+});
+
+test("Viele fertige Aufträge: seitenweise, die Zahlen zählen alle, Treffer eines Fehlers erst beim Öffnen, Fortschritt ohne neue Liste", async ({ page }) => {
+  const errors = await open(page);
+  const id = (n: number) => String(n).padStart(10, "0");
+  const job = (n: number, status: string, extra = {}) => ({ id: id(n), source: `/inbox/Buch ${n}`, rel: `Buch ${n}`, name: `Buch ${n}`, origin: "inbox",
+    status, stage: "convert", message: "", progress: 0, file_count: 12, candidate_count: 1, duration: 3600, hints: {}, match: null, region: "de",
+    dest: status === "done" ? `/library/A/Buch ${n}` : null, error: status === "failed" ? "Kaputt" : null, converted_info: {}, duplicate: null, updated: n, ...extra });
+  let done = Array.from({ length: 80 }, (_, i) => job(80 - i, "done"));                        // Buch 80 was finished last
+  const busy = [job(900, "converting", { message: "Konvertiere 12 Dateien …", progress: 0.1 }), job(901, "failed")];
+  const asked: string[] = [];
+  await page.route(/\/api\/audiobooks(\?.*)?$/, (r) => { asked.push("list"); return r.fulfill({ json: { enabled: true, inbox: "/inbox", library: "/library",
+    inbox_ok: true, library_ok: true, last_scan: 1, scan_note: "", waiting: [], jobs: [...busy, ...done.slice(0, 25)], review: 0, done: done.length } }); });
+  await page.route("**/api/audiobooks/finished?*", (r) => {
+    const q = new URL(r.request().url()).searchParams;
+    const from = done.findIndex((j) => j.id === q.get("after")) + 1;
+    asked.push(`${q.get("after")}+${q.get("limit")}`);
+    return r.fulfill({ json: { jobs: done.slice(from, from + Number(q.get("limit"))), done: done.length } });
+  });
+  await page.route(`**/api/audiobooks/${id(901)}`, (r) => { asked.push("901"); return r.fulfill({ json: { ...job(901, "failed"), log: ["10:00:00 Kaputt"], files: [],
+    candidates: [{ id: "c1", asin: "B1", title: "Ein Treffer", authors: ["A"], narrators: [], match: { score: 0.5 }, runtime_min: 60, region: "de" }] } }); });
+  await page.route(`**/api/audiobooks/${id(2)}`, (r) => r.fulfill({ json: { ...job(2, "done"), log: [], files: [], candidates: [] } }));
+  await page.route(`**/api/audiobooks/${id(3)}`, (r) => r.request().method() === "DELETE"
+    ? (done = done.filter((j) => j.id !== id(3)), r.fulfill({ json: { ok: true } })) : r.fulfill({ json: { ...job(3, "done"), log: [], files: [], candidates: [] } }));
+  await page.route("**/api/events*", (r) => r.abort());                            // no live updates over the mocked lists
+  const filter = (name: RegExp) => page.locator("#bookFilter").getByRole("button", { name });
+  const cards = page.locator("#bookList .book");
+  await page.goto("/books");
+  await filter(/Aufträge/).click();
+  await expect(filter(/Aufträge/)).toContainText("82");
+  await expect(filter(/^Fertig/)).toContainText("80");
+  await expect(cards).toHaveCount(27);
+  await expect(page.locator("#bookList .lib-more")).toContainText("27 von 82");
+  await page.locator("#bookList .lib-more button").click();
+  await expect(cards).toHaveCount(77);
+  await page.locator("#bookList .lib-more button").click();
+  await expect(cards).toHaveCount(82);
+  await expect(page.locator("#bookList .lib-more")).toHaveCount(0);
+  await expect(cards.last()).toContainText("Buch 1");
+  // one of the older ones goes: the number and the list follow
+  await page.locator(`[data-job="${id(3)}"]`).getByRole("button", { name: "Aus Liste entfernen" }).click();
+  await expect(cards).toHaveCount(81);
+  await expect(filter(/^Fertig/)).toContainText("79");
+  await expect(page.locator(`[data-job="${id(2)}"]`)).toHaveCount(1);
+  // the hits of a failed job are fetched when it is opened, once
+  await page.locator(`[data-job="${id(901)}"]`).getByRole("button", { name: "Details" }).click();
+  await expect(page.locator(`[data-job="${id(901)}"] .cands li`)).toHaveCount(1);
+  await expect(page.locator(`[data-job="${id(901)}"] .facts`)).toContainText("12");
+  expect(asked.filter((x) => x === "901")).toHaveLength(1);
+  // a link to a finished job far down the list finds it
+  await page.goto(`/books?job=${id(2)}`);
+  await expect(page.locator(`[data-job="${id(2)}"]`)).toHaveClass(/spotlight/);
+  // progress moves the bar in place
+  const running = page.locator(`[data-job="${id(900)}"]`);
+  await page.evaluate(([job]) => { document.querySelector(`[data-job="${job}"]`)!.setAttribute("data-same", "1");
+    (window as unknown as { showProgress: (p: unknown) => void }).showProgress({ jobs: [{ id: job, progress: 0.57, message: "Gleich fertig" }] }); }, [id(900)]);
+  await expect(running.locator(".badge")).toHaveText("Konvertiert 57%");
+  await expect(running.locator(".book-msg")).toHaveText("Gleich fertig");
+  await expect(running.locator(".bar i")).toHaveAttribute("style", /57%/);
+  await expect(running).toHaveAttribute("data-same", "1");
+  expect(errors.filter((e) => !e.includes("ERR_FAILED"))).toEqual([]);
+});
+
+for (const [label, size] of [["Desktop", { width: 1440, height: 900 }], ["Handy", { width: 390, height: 844 }]] as const) {
+  test(`Prüfkarte eines Downloads für eine Anfrage: nur „Falsches Release“ liegt offen, der Rest sagt seine Folge – ${label}`, async ({ page }) => {
+    const job = (id: string, name: string, hints: object) => ({ id, source: `/inbox/${name}`, rel: name, name, origin: "inbox", status: "review",
+      stage: "convert", message: "Kein sicherer Treffer", progress: 0, files: ["01.mp3"], duration: 3600, hints, candidates: [], match: null,
+      region: "de", dest: null, error: null, converted_info: {}, duplicate: null });
+    const jobs = [job("req", "Angefragt", { request_id: 7 }), job("own", "Selbst abgelegt", {})];
+    const sent: string[] = [];
+    await page.route(/\/api\/audiobooks(\?.*)?$/, (r) => r.fulfill({ json: { enabled: true, inbox: "/inbox", library: "/library", inbox_ok: true,
+      library_ok: true, last_scan: 1, scan_note: "", waiting: [], jobs, review: 2 } }));
+    await page.route(/\/api\/audiobooks\/\w+\/[a-z-]+$/, (r) => { sent.push(new URL(r.request().url()).pathname); return r.fulfill({ json: { ok: true } }); });
+    await page.route("**/api/events*", (r) => r.abort());                            // no live updates over the mocked list
+    await page.setViewportSize(size);
+    const errors = watchErrors(page);
+    expect((await page.request.post("/api/auth/login", { headers: OWN, data: { ...ADMIN, remember: false } })).status()).toBe(200);
+    await page.goto("/books");
+    const card = (id: string) => page.locator(`#bookList .book[data-job="${id}"]`);
+    const button = (id: string, name: string) => card(id).locator(".book-tools").getByRole("button", { name, exact: true });
+    // a book put there by hand: as before
+    for (const name of ["Abbrechen", "Aus Eingang löschen", "Ignorieren"]) await expect(button("own", name)).toBeVisible();
+    // a download for a request: cancelling would block the release without saying so – there is no such button
+    await expect(button("req", "Falsches Release")).toBeVisible();
+    for (const name of ["Abbrechen", "Aus Eingang löschen", "Ignorieren"]) await expect(button("req", name)).toHaveCount(0);
+    const more = card("req").getByRole("button", { name: "Weitere Aktionen" });
+    await more.click();
+    await card("req").getByRole("menuitem", { name: "Aus Eingang löschen" }).click();
+    await expect(page.locator("#confirmText")).toContainText("sperrt dieses Release und sucht weiter");
+    await page.locator("#confirmDialog").getByRole("button", { name: "Abbrechen" }).click();
+    expect(sent).toEqual([]);
+    await more.click();
+    await card("req").getByRole("menuitem", { name: "Ignorieren" }).click();
+    await expect(page.locator("#confirmText")).toContainText("sperrt dieses Release und sucht weiter");
+    await page.locator("#confirmOk").click();
+    await expect.poll(() => sent).toEqual(["/api/audiobooks/req/ignore"]);
+    // the menu stays inside the window
+    await more.click();
+    const box = (await card("req").locator(".row-menu").boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(size.width);
+    expect(errors.filter((e) => !e.includes("ERR_FAILED"))).toEqual([]);
+  });
+}
 
 test("Löschen: Anfrage mit laufendem Download abbrechen, fertiges Hörbuch auch aus der Bibliothek, Fertige nur ausblenden", async ({ page }) => {
   const req = (id: number, title: string, status: string, live: object | null) => ({ id, book: { title, authors: ["A"] }, status, created: 1, updated: 1, mine: true, live });

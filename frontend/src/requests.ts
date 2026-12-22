@@ -16,6 +16,8 @@ interface BookRequest {
 interface RequestLive {
   kind: "download" | "import"; state: string; progress: number; done?: boolean; paused?: boolean;
   mb?: number | null; mbleft?: number | null; left?: string | null; speed?: number | null;
+  /** admins: the job in the pipeline behind an import */
+  job?: string | null;
 }
 /** The volumes of a series asked for at once share a group (one request against the quota, decided together). */
 interface RequestGroup { id: string; title: string; asin?: string | null; count: number }
@@ -57,12 +59,28 @@ const SAB_STATE: Record<string, () => string> = {
 };
 const IMPORT_STATE: Record<string, () => string> = {
   inbox: () => t("Download fertig – wartet auf den Eingang"),
-  review: () => IS_ADMIN ? t("Wartet auf deine Prüfung unter „Hörbücher“") : t("Wartet auf Prüfung durch einen Admin"),
+  review: () => IS_ADMIN ? t("Wartet auf deine Prüfung") : t("Wartet auf Prüfung durch einen Admin"),
   queued: () => t("Wartet auf die Umwandlung"),
   matching: () => t("Erkennt das Hörbuch"),
   converting: () => t("Wandelt in M4B um"),
   tagging: () => t("Schreibt Tags und Kapitel"),
 };
+
+/** The download is in and waits for a person's check: nothing else can happen to this request until then. */
+function inReview(r: BookRequest): boolean {
+  return r.status === "processing" && r.live?.kind === "import" && r.live.state === "review";
+}
+
+/** … and, for an admin, the job to check. */
+function reviewJob(r: BookRequest): string | null {
+  return IS_ADMIN && inReview(r) ? r.live?.job || null : null;
+}
+
+/** To the check of a request's download, under "Zu prüfen". */
+function openReview(job: string): void {
+  showJob(job);
+  setView("books");
+}
 
 /** "M4B · 64 kbit/s" of the book that is there. */
 function haveLabel(have?: { format?: string; kbps?: number } | null): string {
@@ -158,6 +176,8 @@ const requests = {
   seenBefore: store.get<number>("requestsSeen", 0), // last visit: what arrived after it is "Neu"
   marked: false,
   focus: 0,                                 // a request to show (picked on the Werkbank): scrolled to once it is drawn
+  lit: "", litUntil: 0,                     // the request a link led to, highlighted for a moment
+  linked: false,                             // … asked for in the address (a push message)
 };
 
 /** Same key as the server (bookrequests.book_key): ASIN, else title words + author surname. */
@@ -325,7 +345,12 @@ function requestCard(r: BookRequest): HTMLLIElement {
     actions.push(el("button", { type: "button", class: "btn small", onclick: () => decide(r, "decline") }, t("Ablehnen")));
   }
   const downloads = requests.data?.downloads !== false;
-  if (downloads && requests.data?.may_search && ["searching", "failed", "downloading", "processing"].includes(r.status)) {
+  const check = reviewJob(r);
+  if (check) {
+    actions.push(el("button", { type: "button", class: "btn small primary", onclick: () => openReview(check) }, icon("check"), t("Jetzt prüfen")));
+  }
+  // while a download waits for its check no release can be loaded: the window would be a dead end
+  if (downloads && requests.data?.may_search && ["searching", "failed", "downloading", "processing"].includes(r.status) && !inReview(r)) {
     actions.push(el("button", { type: "button", class: "btn small" + (toChoose(r) ? " primary" : ""), onclick: () => openReleases(r) },
       icon("search"), toChoose(r) ? t("Release wählen") : t("Releases")));
   }
@@ -341,7 +366,8 @@ function requestCard(r: BookRequest): HTMLLIElement {
     : downloads && r.status === "searching" && r.last_search ? t("Zuletzt gesucht {when} – nichts Passendes ({checked})", { when: fmtAgo(r.last_search),
       checked: plural(r.seen || 0, t("1 Release geprüft"), t("{n} Releases geprüft", { n: r.seen || 0 })) }) + (r.resting?.length ? " · " + restingText(r.resting) : "")
       : r.status === "downloading" && r.release ? r.release
-        : recorded(r.error || (last ? last.text : ""));
+        // the line above says already that it waits for a check
+        : recorded(r.error || (last && !inReview(r) ? last.text : ""));
   return el("li", { class: `request req-${r.status}`, "data-req": r.id },
     coverFor(b.cover_url, b.title, author, "cover"),
     el("div", { class: "s-body" },
@@ -415,6 +441,10 @@ function groupCard(members: BookRequest[]): HTMLLIElement {
   const order: RequestStatus[] = ["pending", "searching", "downloading", "processing", "available", "failed", "declined"];
   const pending = members.find((m) => m.status === "pending");
   const actions: (HTMLElement | null)[] = [];
+  const check = members.map(reviewJob).find((job) => job);
+  if (check) {
+    actions.push(el("button", { type: "button", class: "btn small primary", onclick: () => openReview(check) }, icon("check"), t("Jetzt prüfen")));
+  }
   if (IS_ADMIN && pending) {
     actions.push(el("button", { type: "button", class: "btn small primary", onclick: () => decide(pending, "approve") }, icon("check"), t("Reihe freigeben")));
     actions.push(el("button", { type: "button", class: "btn small", onclick: () => decide(pending, "decline") }, t("Ablehnen")));
@@ -452,6 +482,7 @@ function groupCard(members: BookRequest[]): HTMLLIElement {
 function volumeRow(r: BookRequest): HTMLLIElement {
   const b = r.book;
   const last = (r.history || [])[(r.history || []).length - 1];
+  const check = reviewJob(r);
   const detail = r.status === "declined" && r.reason ? r.reason : r.status === "downloading" && r.release ? r.release
     : recorded(r.error) || (r.status === "searching" && r.resting?.length ? restingText(r.resting)
       : !r.live && ["processing", "searching"].includes(r.status) && last ? recorded(last.text) : "");
@@ -461,7 +492,8 @@ function volumeRow(r: BookRequest): HTMLLIElement {
       detail ? el("span", { class: "muted small", title: detail }, detail) : null,
       liveInfo(r)),
     el("span", { class: `rtag req-${r.status}` }, REQ_STATUS[r.status]()),
-    requests.data?.downloads !== false && requests.data?.may_search && ["searching", "failed", "downloading", "processing"].includes(r.status)
+    check ? el("button", { type: "button", class: "btn small primary", onclick: () => openReview(check) }, t("Jetzt prüfen")) : null,
+    requests.data?.downloads !== false && requests.data?.may_search && ["searching", "failed", "downloading", "processing"].includes(r.status) && !inReview(r)
       ? el("button", { type: "button", class: "icon-btn", title: t("Releases"), onclick: () => openReleases(r) }, icon("search")) : null,
     requests.data?.downloads !== false && IS_ADMIN && ["failed", "searching"].includes(r.status)
       ? el("button", { type: "button", class: "icon-btn", title: t("Jetzt suchen"), onclick: () => decide(r, "retry") }, icon("refresh")) : null,
@@ -526,10 +558,11 @@ function renderRequests(): void {
   $("#requestList").replaceChildren(...(items.length ? items
     : [el("li", { class: "empty" }, d.items.length ? t("Nichts in dieser Ansicht.")
       : t("Noch keine Anfragen. Such ein Hörbuch unter „Suchen“ oder stöbere in „Entdecken“."))]));
-  if (requests.focus && !$("#viewRequests").hidden) {
-    requests.focus = 0;
-    if (wanted) spotlight($("#requestList").querySelector(`[data-req="${wanted.id}"]`));
-  }
+  if ($("#viewRequests").hidden) return;             // shown once the page is there
+  if (requests.focus && !wanted && requests.linked) toast(t("Diese Anfrage gibt es nicht mehr."), "info");
+  requests.focus = 0;
+  requests.linked = false;
+  keepLit(requests, wanted?.id, (id) => $("#requestList").querySelector(`[data-req="${id}"]`));
 }
 
 /** Open "Anfragen" at one request (from the Werkbank) – a series card unfolds to that volume. */
@@ -696,6 +729,8 @@ function releaseRow(r: BookRequest, x: JudgedRelease): HTMLTableRowElement {
 function initRequests(): void {
   requests.filter = store.get("requestFilter", "open");
   if (!(requests.filter in REQ_FILTERS)) requests.filter = "open";
+  requests.focus = Number(askedFor("requests", "id")) || 0;            // "/requests?id=…": the link of a push message
+  requests.linked = requests.focus > 0;
   initReleaseSort($("#releasesSort"), renderReleases);
   // an NZB found by hand (e.g. in the phone's downloads): to SABnzbd, the request follows the download
   const nzb = $<HTMLInputElement>("#releasesNzb");
@@ -727,7 +762,8 @@ function initRequests(): void {
     if ((e as CustomEvent<string>).detail === "requests") loadRequests(); else clearTimeout(requests.timer);
   });
   loadRequestKeys();
-  loadRequests();            // the badge with pending approvals, on every view
+  // the badge with pending approvals, on every view (this page itself loads its list when it is shown)
+  if (parseRoute(location.pathname).view !== "requests") loadRequests();
 }
 
 initRequests();

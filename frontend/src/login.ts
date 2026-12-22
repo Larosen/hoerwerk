@@ -31,7 +31,9 @@ let ticket = "";
 function nextPage(): string {
   const next = new URLSearchParams(location.search).get("next") || ssoNext || "";
   // a page of this app (the server sent the bookmark here and checks it again): never another site, never the API
-  return /^\/(?!api\/)[a-z]+(\/[a-z0-9]{1,20})?$/.test(next) ? next : "/";
+  // (with the one detail a link may ask for: "/books?job=…" of a push message; anything else is left out)
+  const m = /^(\/(?!api\/)[a-z]+(?:\/[a-z0-9]{1,20})?)(\?(?:job|id|issue)=[A-Za-z0-9_-]{1,40})?(?:[?&].*)?$/.exec(next);
+  return m ? m[1] + (m[2] || "") : "/";
 }
 
 let ssoNext = "";

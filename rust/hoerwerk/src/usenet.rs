@@ -1466,13 +1466,19 @@ impl Usenet {
     /// releases instead of one search per request (indexers with a daily limit run dry on the searches of many
     /// open requests; the feed is 1–5 calls a day).
     fn feed_items(&self, idx: &Newznab<'_>) -> Result<Vec<Value>> {
+        let stored = self.db.get(&format!("feed:{}", idx.id)).unwrap_or(json!({}));
+        if now() - stored["fetched"].as_f64().unwrap_or(0.0) < FEED_EVERY {
+            return Ok(stored["items"].as_array().cloned().unwrap_or_default());
+        }
+        self.read_feed(idx)
+    }
+
+    /// Reads the newest releases of an indexer now and adds them to its copy.
+    fn read_feed(&self, idx: &Newznab<'_>) -> Result<Vec<Value>> {
         let key = format!("feed:{}", idx.id);
         let stored = self.db.get(&key).unwrap_or(json!({}));
         let fetched = stored["fetched"].as_f64().unwrap_or(0.0);
         let mut items: Vec<Value> = stored["items"].as_array().cloned().unwrap_or_default();
-        if now() - fetched < FEED_EVERY {
-            return Ok(items);
-        }
         let mut fresh: Vec<Value> = Vec::new();
         let read = (|| -> Result<()> {
             for page in 0..FEED_PAGES {
@@ -1510,37 +1516,62 @@ impl Usenet {
         Ok(items)
     }
 
-    /// The daily read of all indexers in feed mode: each one whose copy is a day old (or missing) is read once – the
-    /// newest releases of its audiobook categories, a few pages – and the time of the newest read is returned (0 =
-    /// no indexer in feed mode). The caller then searches its old requests on the fresh copies. An indexer that is
-    /// resting or answers with an error is asked again later (an hour after a failure), not at every call.
+    /// The daily read of all indexers in feed mode: once a day all of them are read in one pass – the newest releases
+    /// of their audiobook categories, a few pages – and the time of that pass is returned (0 = no indexer in feed
+    /// mode). The caller then searches its old requests once on the fresh copies. The pass has a time of its own:
+    /// copies renewed each at its own hour made every old request search once per indexer. An indexer that is resting
+    /// or answers with an error gets its copy with a later search, without another round for all requests.
     pub fn refresh_feeds(&self) -> f64 {
-        let mut newest = 0.0f64;
-        for idx in self.tiers().into_iter().flatten().filter(|i| i.feed) {
-            let key = format!("feed:{}", idx.id);
-            let fetched = |me: &Self| me.db.get(&key).and_then(|v| v["fetched"].as_f64()).unwrap_or(0.0);
-            if self.paused(&idx.name) <= 0.0 {
-                match self.feed_items(&idx) {
-                    Ok(_) => {
-                        if idx.used_up() {
-                            self.pause(&idx.name, UNTIL_MIDNIGHT);
-                        }
+        const ROUND: &str = "feed:round";
+        let feeds: Vec<Newznab<'_>> = self.tiers().into_iter().flatten().filter(|i| i.feed).collect();
+        if feeds.is_empty() {
+            return 0.0;
+        }
+        let fetched = |idx: &Newznab<'_>| {
+            let copy = self.db.get(&format!("feed:{}", idx.id));
+            copy.and_then(|v| v["fetched"].as_f64()).unwrap_or(0.0)
+        };
+        let round = self.db.get(ROUND).unwrap_or(Value::Null);
+        // before the first pass: the copies that are there already count as one
+        let at = round["at"]
+            .as_f64()
+            .unwrap_or_else(|| feeds.iter().map(fetched).fold(0.0, f64::max));
+        let next = round["next"].as_f64().unwrap_or(at + FEED_EVERY);
+        // a day later – or at once for an indexer that has never been read
+        let ready = |idx: &Newznab<'_>| self.paused(&idx.name) <= 0.0;
+        if now() < next && !feeds.iter().any(|i| fetched(i) == 0.0 && ready(i)) {
+            return at;
+        }
+        let mut read = false;
+        for idx in feeds.iter().filter(|i| ready(i)) {
+            match self.read_feed(idx) {
+                Ok(_) => {
+                    read = true;
+                    if idx.used_up() {
+                        self.pause(&idx.name, UNTIL_MIDNIGHT);
                     }
-                    Err(UsenetError::RateLimited(_, wait)) => self.pause(&idx.name, wait),
-                    Err(UsenetError::Failed(e)) => {
-                        crate::text::warn("Indexer", &e);
-                        if fetched(self) == 0.0 {
-                            // nothing read yet: try again in an hour, not every few minutes
-                            let _ = self
-                                .db
-                                .put(&key, &json!({"fetched": now() - FEED_EVERY + 3600.0, "items": []}));
-                        }
+                }
+                Err(UsenetError::RateLimited(_, wait)) => self.pause(&idx.name, wait),
+                Err(UsenetError::Failed(e)) => {
+                    crate::text::warn("Indexer", &e);
+                    if fetched(idx) == 0.0 {
+                        // nothing read yet: try again in an hour, not every few minutes
+                        let _ = self.db.put(
+                            &format!("feed:{}", idx.id),
+                            &json!({"fetched": now() - FEED_EVERY + 3600.0, "items": []}),
+                        );
                     }
                 }
             }
-            newest = newest.max(fetched(self));
         }
-        newest
+        // none could be read: the old copies stand, the next try is in an hour
+        let (at, next) = if read {
+            (now(), now() + FEED_EVERY)
+        } else {
+            (at, now() + 3600.0)
+        };
+        let _ = self.db.put(ROUND, &json!({"at": at, "next": next}));
+        at
     }
 
     /// A search on the stored feed: every word of the query must be in the release name.
@@ -2193,6 +2224,83 @@ mod tests {
         let calls = calls.lock().unwrap();
         assert_eq!(calls.len(), 2);
         assert!(calls[1].contains("q=Frisch"), "{}", calls[1]);
+    }
+
+    /// Two indexers in feed mode whose copies are of different ages: they are renewed together, once a day – each
+    /// copy renewed on its own made every old request search twice a night.
+    #[test]
+    fn the_copies_of_all_feed_indexers_are_renewed_in_one_pass() {
+        crate::text::set_language("de");
+        let calls = Arc::new(Mutex::new(0));
+        let n = calls.clone();
+        let u = Usenet::with_getter(
+            Db::memory(),
+            Box::new(move |url: &str| {
+                if url.contains("t=caps") {
+                    return Ok(br#"<caps><categories><category id="3000" name="Audio"><subcat id="3030" name="Audiobook"/></category></categories></caps>"#.to_vec());
+                }
+                *n.lock().unwrap() += 1;
+                Ok(br#"<rss xmlns:newznab="http://www.newznab.com/DTD/2010/feeds/attributes/"><channel></channel></rss>"#.to_vec())
+            }),
+        );
+        u.update_config(&json!({"indexers": [{"name": "A", "url": "https://a.example", "apikey": "k1", "feed": true},
+                                             {"name": "B", "url": "https://b.example", "apikey": "k2", "feed": true}], "sab": {}}));
+        let ids: Vec<String> = u.tiers().into_iter().flatten().map(|i| i.id.clone()).collect();
+        let age = |id: &str, hours: f64| {
+            u.db.put(
+                &format!("feed:{id}"),
+                &json!({"fetched": now() - hours * 3600.0, "items": []}),
+            )
+            .unwrap();
+        };
+        age(&ids[0], 25.0);
+        age(&ids[1], 23.0);
+        // from before there was a common pass: the newer copy counts as the last one, an update searches nothing anew
+        assert!((now() - u.refresh_feeds() - 23.0 * 3600.0).abs() < 60.0);
+        assert_eq!(*calls.lock().unwrap(), 0);
+        u.db.put(
+            "feed:round",
+            &json!({"at": now() - 25.0 * 3600.0, "next": now() - 3600.0}),
+        )
+        .unwrap();
+        let round = u.refresh_feeds();
+        assert!(now() - round < 60.0);
+        assert_eq!(*calls.lock().unwrap(), 2, "both at once");
+        // later B's old time of day passes: nothing is read and there is no newer copy to search
+        age(&ids[1], 25.0);
+        assert_eq!(u.refresh_feeds(), round);
+        assert_eq!(*calls.lock().unwrap(), 2);
+        // a day after the round: the next one, again for both
+        u.db.put(
+            "feed:round",
+            &json!({"at": now() - 25.0 * 3600.0, "next": now() - 3600.0}),
+        )
+        .unwrap();
+        assert!(u.refresh_feeds() >= round);
+        assert_eq!(*calls.lock().unwrap(), 4);
+    }
+
+    /// An indexer that does not answer: tried again in an hour, not at every look, and no round for the requests.
+    #[test]
+    fn a_failed_daily_read_waits_an_hour() {
+        crate::text::set_language("de");
+        let calls = Arc::new(Mutex::new(0));
+        let n = calls.clone();
+        let u = Usenet::with_getter(
+            Db::memory(),
+            Box::new(move |_: &str| {
+                *n.lock().unwrap() += 1;
+                Err(UsenetError::Failed("weg".into()))
+            }),
+        );
+        u.update_config(
+            &json!({"indexers": [{"name": "A", "url": "https://a.example", "apikey": "k1", "feed": true}], "sab": {}}),
+        );
+        assert_eq!(u.refresh_feeds(), 0.0);
+        let asked = *calls.lock().unwrap();
+        assert!(asked > 0);
+        assert_eq!(u.refresh_feeds(), 0.0);
+        assert_eq!(*calls.lock().unwrap(), asked);
     }
 
     #[test]

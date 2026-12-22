@@ -1231,7 +1231,6 @@
  "Erkennt das Hörbuch": "Recognising the audiobook",
  "Wandelt in M4B um": "Converting to M4B",
  "Schreibt Tags und Kapitel": "Writing tags and chapters",
- "Wartet auf deine Prüfung unter „Hörbücher“": "Waiting for your review under “Audiobooks”",
  "Nur bei {name} gesucht": "Searched at {name} only",
  "Auch bei {names} suchen": "Also search at {names}",
  "Zuerst": "First",
@@ -2261,5 +2260,18 @@
  "„{word}“ fehlt im Namen": "“{word}” is missing in the name",
  "Hörspiel oder Lesung? Der Name sagt es nicht": "Radio play or reading? The name does not say",
  "Kapitel aufräumen geht nur bei einer M4B": "Tidying chapters only works for an M4B",
- "Die Kapitelnamen von {n} Hörbüchern so lassen? Sie stehen dann nicht mehr unter „Kapitel“, auch nach einem Update.": "Leave the chapter names of {n} audiobooks as they are? They are then no longer listed under “Chapters”, not even after an update."
+ "Die Kapitelnamen von {n} Hörbüchern so lassen? Sie stehen dann nicht mehr unter „Kapitel“, auch nach einem Update.": "Leave the chapter names of {n} audiobooks as they are? They are then no longer listed under “Chapters”, not even after an update.",
+ "Jetzt prüfen": "Review now",
+ "Wartet auf deine Prüfung": "Waiting for your review",
+ "Wartet auf den Eingang": "Waiting for the inbox",
+ "Wartet auf dich": "Waiting for you",
+ "Wird geprüft": "Being reviewed",
+ "Die Anfrage dazu sperrt dieses Release und sucht weiter.": "The request for it blocks this release and searches on.",
+ "Download von Hand aus dem Eingang gelöscht": "Download deleted from the inbox by hand",
+ "Download von Hand im Eingang ignoriert": "Download ignored in the inbox by hand",
+ "Jahr {year}, das Hörbuch ist von {own}": "Year {year}, the audiobook is from {own}",
+ "Teil {n}? Bitte ansehen": "Part {n}? Please take a look",
+ "„{name}“ im Eingang liegen lassen und nicht mehr beachten?": "Leave “{name}” in the inbox and take no more notice of it?",
+ "Diese Anfrage gibt es nicht mehr.": "This request no longer exists.",
+ "Dieses Hörbuch steht nicht mehr bei den Aufträgen – die Bibliothek zeigt alle fertigen.": "This audiobook is no longer among the jobs – the library shows all finished ones."
 }

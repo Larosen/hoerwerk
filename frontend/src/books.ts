@@ -51,7 +51,14 @@ const books = {
   focus: "",                                 // a job to show (picked on the Werkbank): scrolled to once it is drawn
   queries: {} as Record<string, string>,     // search box contents per job (survive re-renders)
   timer: undefined as number | undefined,
+  linked: "",                                // … asked for in the address (a push message)
   lastJson: "",
+  held: false,                               // a redraw waits for an open card menu to close
+  older: [] as AudiobookJob[],                // finished jobs beyond those the list brings along (loaded on demand)
+  olderMark: "",                              // … and what they were loaded for: changed = load them again
+  lit: "", litUntil: 0,                       // the job a link led to, highlighted for a moment
+  sought: "",                                 // the job of "focus" that is being looked for beyond the list
+  hits: new Map<string, Book[]>(),            // hits of opened jobs that are not waiting for a decision
   unconverted: null as UnconvertedBook[] | null,   // library books that are not one M4B yet
   unconvertedError: "",                             // why that list could not be loaded (shown in its place)
   picked: new Set<string>(),                  // selected paths in that list
@@ -111,9 +118,80 @@ function applyBooks(data: AudiobooksStatus, force = false): void {
   if (force || json !== books.lastJson) {
     books.lastJson = json;
     books.data = data;
+    if (books.older.length && books.olderMark !== olderMark(data)) loadOlder(books.older.length).catch(() => { /* the next update tries again */ });
     renderBooks();
   }
 }
+
+/** Finished jobs in all – also those the list leaves out. */
+function doneCount(d: AudiobooksStatus): number {
+  return Math.max(d.done || 0, d.jobs.filter((j) => j.status === "done").length);
+}
+
+/** The jobs of the list and the older finished ones loaded so far. */
+function knownJobs(d: AudiobooksStatus): AudiobookJob[] {
+  const listed = new Set(d.jobs.map((j) => j.id));
+  return [...d.jobs, ...books.older.filter((j) => !listed.has(j.id))];
+}
+
+function lastDone(d: AudiobooksStatus): string { return d.jobs.filter((j) => j.status === "done").pop()?.id || ""; }
+function olderMark(d: AudiobooksStatus): string { return `${lastDone(d)} ${doneCount(d)}`; }
+
+/** So many finished jobs after those of the list. One more finished or one deleted moves them all: loaded again. */
+async function loadOlder(count: number): Promise<void> {
+  const d = books.data;
+  if (!d) return;
+  const mark = olderMark(d);
+  books.olderMark = mark;
+  try {
+    const r = await api<{ jobs: AudiobookJob[] }>("GET",
+      "/api/audiobooks/finished?" + new URLSearchParams({ after: lastDone(d), limit: String(count) }), undefined, { key: "older-jobs" });
+    books.older = r.jobs;
+    renderBooks();
+  } catch (e) {
+    if (e instanceof SupersededError) return;
+    if (books.olderMark === mark) books.olderMark = "";     // the next update tries again
+    throw e;
+  }
+}
+
+/** A job that is not on the list: among the older finished ones – or gone (an old push message). */
+async function seekJob(id: string): Promise<void> {
+  books.sought = id;
+  const linked = books.linked === id;
+  books.linked = "";
+  try {
+    const j = await api<AudiobookJob>("GET", `/api/audiobooks/${encodeURIComponent(id)}`);
+    if (j.status === "done") await loadOlder(200); else await pollBooks(true);
+  } catch (e) {
+    if (books.focus === id) books.focus = "";
+    if (!linked) return;
+    if (e instanceof ApiError && e.status === 404) {
+      books.filter = "all";
+      toast(t("Dieses Hörbuch steht nicht mehr bei den Aufträgen – die Bibliothek zeigt alle fertigen."), "info");
+      renderBooks();
+    } else toast(errMsg(e), "error");
+  }
+}
+
+/** How far the running conversions are: moved in place, the list is not drawn again. */
+function showProgress(p: JobProgress): void {
+  for (const n of p.jobs) {
+    const j = books.data?.jobs.find((x) => x.id === n.id);
+    if (j?.status !== "converting") continue;
+    j.progress = n.progress;
+    j.message = n.message;
+    const card = document.querySelector<HTMLElement>(`#bookList [data-job="${CSS.escape(j.id)}"]`);
+    if (!card) continue;
+    const put = (what: string, text: string): void => { const node = card.querySelector(what); if (node) node.textContent = text; };
+    put(".badge", statusText(j));
+    put(".book-msg", recorded(j.message));
+    card.querySelector<HTMLElement>(".bar i")?.style.setProperty("width", `${percent(j)}%`);
+  }
+}
+
+function percent(j: AudiobookJob): number { return Math.round((j.progress || 0) * 100); }
+function statusText(j: AudiobookJob): string { return BOOK_STATUS[j.status] + (j.status === "converting" ? ` ${percent(j)}%` : ""); }
 
 async function pollBooks(force = false): Promise<void> {
   clearTimeout(books.timer);
@@ -128,6 +206,7 @@ async function pollBooks(force = false): Promise<void> {
   books.timer = setTimeout(pollBooks, busy && visible ? 1500 : visible ? 5000 : 15000);
 }
 onLive("audiobooks", (data) => applyBooks(data));
+onLive("progress", showProgress);
 /** The library changed: the list and the tidy-up numbers follow together (a corrected book replaces the old one
  *  without changing the count – the tiles used to keep the old number); a burst of changes is loaded once. */
 function refreshLibrary(st: LibraryStats): void {
@@ -162,15 +241,25 @@ function renderBooks(): void {
     books.lastJson = "";   // render on the next update instead
     return;
   }
-  const wanted = books.focus ? d.jobs.find((j) => j.id === books.focus) : undefined;
-  books.focus = "";
-  if (wanted && !(books.filter === "all" && !(books.hideDone && wanted.status === "done"))
+  // nor while a card's menu is open: it would vanish under the pointer
+  if (document.querySelector("#bookList .book .row-menu:not([hidden])")) {
+    books.lastJson = "";
+    books.held = true;     // drawn when the menu closes
+    return;
+  }
+  books.held = false;
+  const known = knownJobs(d);
+  const wanted = books.focus ? known.find((j) => j.id === books.focus) : undefined;
+  if (wanted) books.focus = books.linked = "";
+  else if (books.focus && books.sought !== books.focus) void seekJob(books.focus);
+  if (wanted?.status === "review") books.filter = "review";         // a check belongs to "Zu prüfen", not among 200 finished
+  else if (wanted && !(books.filter === "all" && !(books.hideDone && wanted.status === "done"))
     && !(books.filter === "active" && isActive(wanted.status)) && books.filter !== wanted.status) {
     books.filter = isActive(wanted.status) ? "active" : "all";      // the picked job must be on the list
   }
   renderInbox(d);
   if (!live.ok) loadLibraryStats();   // otherwise the live updates bring it
-  renderFilter(d.jobs);
+  renderFilter(d);
   const list = $("#bookList");
   // the library does not depend on the jobs: a live update (a conversion's progress, every few seconds) must not
   // rebuild and reload it – that threw a reader scrolling through it back to the top
@@ -185,7 +274,7 @@ function renderBooks(): void {
   list.dataset.view = books.filter;
   if (books.filter === "unconverted") { renderUnconverted(list); return; }
   if (books.filter === "library") { renderLibrary(list); return; }
-  const jobs = d.jobs.filter((j) => books.filter === "all" ? !(books.hideDone && j.status === "done")
+  const jobs = known.filter((j) => books.filter === "all" ? !(books.hideDone && j.status === "done")
     : (books.filter === "active" ? isActive(j.status)
       : books.filter === "failed" ? isTrouble(j) : j.status === books.filter));
   // new in the inbox, not started yet: visible right away, so nobody wonders whether the download arrived
@@ -223,12 +312,24 @@ function renderBooks(): void {
         onclick: (e: Event) => { void rematchAll(e.currentTarget as HTMLButtonElement); } }, icon("refresh"), t("Alle neu erkennen"))));
   }
   for (const j of jobs) list.append(bookCard(j));
-  if (wanted) setTimeout(() => spotlight(list.querySelector(`[data-job="${CSS.escape(wanted.id)}"]`)), 0);
+  // the finished ones beyond the list
+  const missing = doneCount(d) - known.filter((j) => j.status === "done").length;
+  if (missing > 0 && (books.filter === "done" || (books.filter === "all" && !books.hideDone))) {
+    list.append(el("li", { class: "lib-more" },
+      el("span", { class: "muted small" }, t("{shown} von {total}", { shown: jobs.length, total: jobs.length + missing })),
+      el("button", { type: "button", class: "btn small", onclick: (e: Event) => {
+        const btn = e.currentTarget as HTMLButtonElement;
+        btn.disabled = true;
+        loadOlder(books.older.length + 50).catch((err) => { toast(errMsg(err), "error"); btn.disabled = false; });
+      } }, t("Mehr anzeigen"))));
+  }
+  keepLit(books, wanted?.id, (id) => list.querySelector(`[data-job="${id}"]`));
 }
 
 /** Open "Hörbücher" at one job (from the Werkbank). */
 function showJob(id: string): void {
   books.focus = id;                          // the page change loads the list afresh and draws it with this job in view
+  books.sought = "";
 }
 
 /** Every book under "Zu prüfen" without a match: recognised again in the background, one after another. */
@@ -407,6 +508,11 @@ function rowMenu(b: LibraryBook): HTMLElement {
     ...(b.settled ? [[t("Wieder prüfen lassen"), "refresh", () => { void settleBooks([b.path], true); }] as [string, string, () => void]] : []),
     ...(b.settled !== true ? [[t("Passt so – nichts vorschlagen"), "check", () => { void settleBooks([b.path], false); }] as [string, string, () => void]] : []),
   ];
+  return actionMenu(items);
+}
+
+/** A "⋯" button with a menu of actions in words. */
+function actionMenu(items: [string, string, () => void][]): HTMLElement {
   const menu = el("div", { class: "row-menu", role: "menu", hidden: true }, items.map(([label, ico, run]) =>
     el("button", { type: "button", role: "menuitem", class: "row-menu-item", onclick: () => { closeRowMenus(); run(); } }, icon(ico), label)));
   const btn = el("button", { type: "button", class: "btn small ghost more", "aria-haspopup": "menu", "aria-expanded": "false",
@@ -731,14 +837,15 @@ function isTrouble(j: AudiobookJob): boolean {
   return j.status === "failed" || (j.status === "cancelled" && !j.duplicate);
 }
 
-function renderFilter(jobs: AudiobookJob[]): void {
+function renderFilter(d: AudiobooksStatus): void {
+  const jobs = d.jobs.filter((j) => j.status !== "done"), done = doneCount(d);
   // null = not loaded yet: no number (a "0" would claim an empty library)
   const counts: Record<BookFilter, number | null> = {
     // what the list shows: with the finished ones hidden, they do not count here ("Fertig" holds them)
-    all: books.hideDone ? jobs.filter((j) => j.status !== "done").length : jobs.length,
+    all: jobs.length + (books.hideDone ? 0 : done),
     review: jobs.filter((j) => j.status === "review").length,
     active: jobs.filter((j) => isActive(j.status)).length,
-    done: jobs.filter((j) => j.status === "done").length,
+    done,
     failed: jobs.filter(isTrouble).length,
     unconverted: books.unconverted ? books.unconverted.length : null,
     library: books.libTotal ?? null,
@@ -750,7 +857,7 @@ function renderFilter(jobs: AudiobookJob[]): void {
   $("#bookFilter").replaceChildren(...shown.map(([k, label]) => el("button", {
     type: "button", class: "chip" + (books.filter === k ? " on" : "") + (k === "review" && counts.review ? " attention" : ""),
     "aria-pressed": String(books.filter === k),
-    onclick: () => { books.filter = k; store.set("bookFilter", k); if (k === "unconverted") loadUnconverted(); renderBooks(); },
+    onclick: () => { books.focus = ""; books.filter = k; store.set("bookFilter", k); if (k === "unconverted") loadUnconverted(); renderBooks(); },
   }, label, ...(counts[k] === null ? [] : [" ", el("span", { class: "n" }, String(counts[k]))]))));
 }
 
@@ -779,8 +886,13 @@ function otherTitle(a: string, b: string): boolean {
   return wa.length > 0 && wb.length > 0 && !wa.some((w) => wb.includes(w));
 }
 
+/** A match that fits on paper but not quite: the reason stands on the card, nothing is suggested. */
+function inDoubt(j: AudiobookJob): boolean { return j.status === "review" && !!j.hints?.doubt; }
+
+/** The runtime of a hit is off by more than this share of its own: not the one to suggest (releases.rs RUNTIME_DOUBT). */
+const RUNTIME_DOUBT = 0.08;
+
 function bookCard(j: AudiobookJob): HTMLLIElement {
-  const pct = Math.round((j.progress || 0) * 100);
   const isOpen = books.open.has(j.id) || j.status === "review";
   const li = el("li", { class: "book " + j.status, "data-job": j.id });
   const m = j.match;
@@ -790,14 +902,15 @@ function bookCard(j: AudiobookJob): HTMLLIElement {
     el("div", { class: "book-main" },
       el("div", { class: "book-title" },
         el("span", { class: "name", title: j.source }, m?.title ? m.title : j.rel),
-        el("span", { class: "badge " + j.status }, BOOK_STATUS[j.status] + (j.status === "converting" ? ` ${pct}%` : ""))),
+        el("span", { class: "badge " + j.status }, statusText(j))),
       m?.title ? el("div", { class: "book-sub" }, [
         (m.authors || []).join(", "),
         m.series ? `${m.series}${m.series_position ? " " + m.series_position : ""}` : "",
         m.narrators?.length ? t("gelesen von {names}", { names: m.narrators.join(", ") }) : "",
       ].filter(Boolean).join(" · ")) : null,
-      el("div", { class: "book-msg" }, recorded(j.status === "failed" ? j.error || j.message : j.message)),
-      isActive(j.status) ? el("div", { class: "bar" }, el("i", { style: `width:${pct}%` })) : null,
+      el("div", { class: "book-msg" + (inDoubt(j) ? " doubt" : "") }, inDoubt(j) ? icon("alert") : null,
+        recorded(j.status === "failed" ? j.error || j.message : j.message)),
+      isActive(j.status) ? el("div", { class: "bar" }, el("i", { style: `width:${percent(j)}%` })) : null,
       // where it went – unless the message says so already ("Abgelegt: Autor/Titel/Titel.m4b")
       j.status === "done" && j.dest && !(j.message || "").includes(j.dest.split("/").pop() || j.dest)
         ? el("div", { class: "book-dest" }, "→ ", el("code", {}, j.dest)) : null,
@@ -807,7 +920,10 @@ function bookCard(j: AudiobookJob): HTMLLIElement {
   li.append(head);
 
   const tools = el("div", { class: "book-tools" });
-  if (isActive(j.status) || j.status === "review") {
+  // a download for a request: cancelling it would block the release and search on without saying so –
+  // "Falsches Release" says it, and it is the only thing offered up front
+  const forRequest = !!j.hints?.request_id && j.origin === "inbox" && j.status !== "done";
+  if ((isActive(j.status) || j.status === "review") && !forRequest) {
     tools.append(el("button", { class: "btn small ghost", onclick: () => bookAction(j, "cancel") }, t("Abbrechen")));
   }
   if (isTrouble(j)) {
@@ -850,7 +966,10 @@ function bookCard(j: AudiobookJob): HTMLLIElement {
     }, t("Falsche Fassung")));
   }
   if (!isActive(j.status)) {
-    if (j.origin === "inbox" && j.status !== "done") {
+    if (forRequest && j.status === "review") {
+      tools.append(actionMenu([[t("Aus Eingang löschen"), "x", () => { void deleteFromInbox(j); }],
+        [t("Ignorieren"), "inbox", () => { void ignoreInInbox(j); }]]));
+    } else if (j.origin === "inbox" && j.status !== "done") {
       // still in the inbox: really delete it – or leave it there and never pick it up again
       tools.append(el("button", { class: "btn small ghost danger", onclick: () => deleteFromInbox(j) }, t("Aus Eingang löschen")),
         el("button", { class: "btn small ghost", onclick: () => ignoreInInbox(j) }, t("Ignorieren")));
@@ -872,14 +991,15 @@ function bookCard(j: AudiobookJob): HTMLLIElement {
 function bookDetails(j: AudiobookJob): HTMLDivElement {
   const box = el("div", { class: "book-details" });
   const facts: [string, string][] = [
-    [t("Quelle"), j.source], [t("Dateien"), String(j.files?.length || 0)], [t("Laufzeit"), fmtDuration(j.duration)],
+    [t("Quelle"), j.source], [t("Dateien"), String(j.file_count ?? j.files?.length ?? 0)], [t("Laufzeit"), fmtDuration(j.duration)],
     [t("Suchbegriff"), j.hints?.query || "–"],
   ];
   if (j.converted_info?.bitrate) facts.push([t("Konvertierung"), t("{bitrate}, {n} Kapitel", { bitrate: j.converted_info.bitrate, n: j.converted_info.chapters ?? 0 })]);
   box.append(el("dl", { class: "facts" }, facts.flatMap(([k, v]) => [el("dt", {}, k), el("dd", {}, v)])));
   if (j.status === "review" && j.duplicate) box.append(duplicateBox(j, j.duplicate));
 
-  if (j.status === "review" || (j.candidates?.length && j.status !== "done")) {
+  const count = j.candidate_count ?? j.candidates?.length ?? 0;
+  if (j.status === "review" || (count && j.status !== "done")) {
     box.append(searchForm(j));
     const own = ownCoverUrl(j);
     if (own) {
@@ -889,8 +1009,10 @@ function bookDetails(j: AudiobookJob): HTMLDivElement {
       box.append(el("label", { class: "check keep-cover", title: t("Gilt für „Übernehmen“ und „Selbst eintragen“ – ohne Haken kommt das Cover vom Treffer") },
         box2, coverFor(own, ...jobCoverText(j), "thumb mini"), el("span", {}, t("Eigenes Cover behalten"))));
     }
-    if (j.candidates?.length) {
-      box.append(el("ul", { class: "cands" }, j.candidates.map((c, i) => candidate(j, c, i === 0 && !j.alert))));
+    const hits = j.candidates || books.hits.get(hitsKey(j));
+    if (!hits && count) box.append(laterHits(j));
+    else if (hits?.length) {
+      box.append(el("ul", { class: "cands" }, hits.map((c, i) => candidate(j, c, i === 0 && !j.alert))));
     } else {
       box.append(el("p", { class: "muted" }, t("Keine Treffer. Anders suchen, einen Link einfügen oder selbst eintragen.")));
     }
@@ -910,6 +1032,27 @@ function bookDetails(j: AudiobookJob): HTMLDivElement {
     box.append(log);
   }
   return box;
+}
+
+/** A new search brings other hits: they are kept for this one only. */
+function hitsKey(j: AudiobookJob): string { return `${j.id} ${j.candidate_count} ${j.hints?.query || ""}`; }
+
+/** The hits of a job nobody has to decide about are not part of the list: fetched when its card is opened. */
+function laterHits(j: AudiobookJob): HTMLElement {
+  const note = el("p", { class: "muted" }, t("Lade …"));
+  const load = async (): Promise<void> => {
+    try {
+      const full = await api<AudiobookJob>("GET", `/api/audiobooks/${encodeURIComponent(j.id)}`, undefined, { key: `hits-${j.id}` });
+      books.hits.set(hitsKey(j), full.candidates || []);
+      renderBooks();
+    } catch (e) {
+      if (e instanceof SupersededError) return;
+      note.replaceChildren(t("Laden fehlgeschlagen: {error}", { error: errMsg(e) }), " ",
+        el("button", { type: "button", class: "btn small", onclick: () => { void load(); } }, t("Erneut versuchen")));
+    }
+  };
+  void load();
+  return note;
 }
 
 const DUP_WHY: Record<string, string> = { asin: t("gleiche ASIN"), title: t("gleicher Autor und Titel"), series: t("gleiche Serie und Folge") };
@@ -1013,6 +1156,8 @@ function candidate(j: AudiobookJob, c: Book, best = false): HTMLLIElement {
   const diff = runtime && j.duration ? Math.abs(j.duration - runtime) / runtime : null;
   const score = Math.round((c.match?.score || 0) * 100);
   const narrators = c.narrators || [];
+  // the main button only where nothing speaks against this hit
+  const suggested = best && !c.mismatch && !inDoubt(j) && !j.hints?.request_conflict && (diff === null || diff <= RUNTIME_DOUBT);
   return el("li", { class: "cand" },
     coverFor(c.cover_url, c.title, (c.authors || [])[0]),
     el("div", { class: "cand-main" },
@@ -1039,7 +1184,7 @@ function candidate(j: AudiobookJob, c: Book, best = false): HTMLLIElement {
       el("span", { class: "score " + (score >= 80 ? "hi" : score >= 60 ? "mid" : "lo"), style: `--p:${score}%`, title: t("Übereinstimmung mit den Dateien") }, score + " %"),
       el("div", { class: "row gap" },
         el("button", { class: "btn small ghost", title: t("Angaben vor dem Übernehmen ändern"), onclick: () => manualBook(j, c) }, t("Bearbeiten …")),
-        el("button", { class: best && !c.mismatch ? "btn small primary" : "btn small accent", onclick: () => chooseBook(j, c) }, t("Übernehmen")))));
+        el("button", { class: suggested ? "btn small primary" : "btn small accent", onclick: () => chooseBook(j, c) }, t("Übernehmen")))));
 }
 
 async function decideConflict(j: AudiobookJob, what: "wrong-release" | "keep"): Promise<void> {
@@ -1734,6 +1879,7 @@ async function removeBook(j: AudiobookJob): Promise<void> {
   try {
     await api("DELETE", `/api/audiobooks/${j.id}`);
     books.open.delete(j.id);
+    books.older = books.older.filter((x) => x.id !== j.id);
     toast(t("Aus der Liste entfernt: {name}", { name: j.name }));
     pollBooks(true);
   } catch (e) { toast(errMsg(e), true); }
@@ -1741,7 +1887,7 @@ async function removeBook(j: AudiobookJob): Promise<void> {
 
 /** Delete the download itself (folder and files) from the inbox – it can't come back. */
 async function deleteFromInbox(j: AudiobookJob): Promise<void> {
-  if (!(await confirmBox(t("„{name}“ endgültig aus dem Eingang löschen? Die Dateien sind danach weg.", { name: j.name }), t("Löschen")))) return;
+  if (!(await confirmBox(t("„{name}“ endgültig aus dem Eingang löschen? Die Dateien sind danach weg.", { name: j.name }) + requestFollows(j), t("Löschen")))) return;
   try {
     await api("POST", `/api/audiobooks/${j.id}/delete-source`);
     books.open.delete(j.id);
@@ -1750,8 +1896,14 @@ async function deleteFromInbox(j: AudiobookJob): Promise<void> {
   } catch (e) { toast(errMsg(e), true); }
 }
 
+/** What throwing a download for a request out of the inbox does beyond the inbox. */
+function requestFollows(j: AudiobookJob): string {
+  return j.status === "review" && j.hints?.request_id ? " " + t("Die Anfrage dazu sperrt dieses Release und sucht weiter.") : "";
+}
+
 /** Leave the download in the inbox, but Hörwerk won't pick it up again. */
 async function ignoreInInbox(j: AudiobookJob): Promise<void> {
+  if (requestFollows(j) && !(await confirmBox(t("„{name}“ im Eingang liegen lassen und nicht mehr beachten?", { name: j.name }) + requestFollows(j), t("Ignorieren")))) return;
   try {
     await api("POST", `/api/audiobooks/${j.id}/ignore`);
     books.open.delete(j.id);
@@ -1813,14 +1965,15 @@ function initBooks(): void {
   $("#enrichCancel").addEventListener("click", () => $<HTMLDialogElement>("#enrichDialog").close());
   if (!IS_ADMIN) return;   // family accounts: search, discover, requests
   // a tidy-up list asked for in the address (a tapped ntfy message: "/books?issue=duplicates") opens right away
-  const issue = new URLSearchParams(location.search).get("issue") || "";
+  const issue = askedFor("books", "issue");
   if (TILES.some((x) => x.key === issue)) {
     books.filter = "library";
     books.libIssue = issue;
-    history.replaceState(history.state, "", location.pathname + location.hash);
   }
-  document.addEventListener("click", closeRowMenus);
-  document.addEventListener("keydown", (e) => { if (e.key === "Escape") closeRowMenus(); });
+  // … and so does one job ("/books?job=…")
+  books.focus = books.linked = askedFor("books", "job");
+  document.addEventListener("click", () => { closeRowMenus(); if (books.held) renderBooks(); });
+  document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeRowMenus(); if (books.held) renderBooks(); } });
   $("#scanBtn").addEventListener("click", async () => {
     try { await api("POST", "/api/audiobooks/scan"); toast(t("Eingang wird geprüft")); setTimeout(() => pollBooks(true), 800); }
     catch (e) { toast(errMsg(e), true); }

@@ -251,6 +251,7 @@ impl App {
                 s
             }
             "library" => self.library.stats(),
+            "progress" => self.pipeline.progress(),
             _ => Value::Null,
         }
     }
@@ -300,8 +301,8 @@ impl App {
         out
     }
 
-    pub fn topics(&self) -> [&'static str; 2] {
-        ["audiobooks", "library"]
+    pub fn topics(&self) -> [&'static str; 3] {
+        ["audiobooks", "library", "progress"]
     }
 
     /// Live updates of the library index reach the browser (called once the app is shared).
@@ -430,12 +431,14 @@ impl App {
 
     /// The newest pipeline job of a request.
     pub fn job_for_request(&self, rid: i64) -> Option<Value> {
+        // (looked up before the job is turned into its answer: the list is asked every few seconds, for every
+        // request that is being imported)
         self.pipeline
             .all()
             .iter()
             .rev()
+            .find(|j| j.lock().hints["request_id"].as_i64() == Some(rid))
             .map(|j| j.lock().to_dict(true))
-            .find(|j| j["hints"]["request_id"].as_i64() == Some(rid))
     }
 
     pub fn stopping(&self) -> bool {

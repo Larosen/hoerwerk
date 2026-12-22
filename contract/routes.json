@@ -15,6 +15,12 @@
   },
   {
    "method": "GET",
+   "path": "/api/audiobooks/finished",
+   "access": "admin",
+   "raw_body": false
+  },
+  {
+   "method": "GET",
    "path": "/api/audiobooks/paths",
    "access": "admin",
    "raw_body": false

@@ -408,5 +408,30 @@
 
   {"book": {"title": "Bibi Blocksberg, Folge 100: Die große Hexenparty", "authors": ["Klaus-P. Weigand"], "series": "Bibi Blocksberg", "source": "bookbeat", "language": "german"},
    "auto": ["Bibi Blocksberg - 100 - Die grosse Hexenparty", "Bibi.Blocksberg.Folge.100.German.MP3", "Bibi Blocksberg - Die große Hexenparty"],
-   "no": ["Bibi Blocksberg - 101 - Der weisse Hexenbesen", "Benjamin Bluemchen - 100 - Im Kindergarten"]}
+   "no": ["Bibi Blocksberg - 101 - Der weisse Hexenbesen", "Benjamin Bluemchen - 100 - Im Kindergarten"]},
+  {
+    "book": {
+      "title": "Das Buch der Unruhe",
+      "authors": [
+        "Fernando Pessoa"
+      ],
+      "narrators": [
+        "Udo Samel"
+      ],
+      "runtime_min": 313,
+      "language": "german",
+      "release_date": "2008-01-01"
+    },
+    "auto": [
+      "Fernando Pessoa - Das Buch der Unruhe (2008) MP3",
+      "Pessoa, Fernando - Das Buch der Unruhe 320"
+    ],
+    "choose": [
+      "Fernando Pessoa - Das Buch der Unruhe 1 (2006) MP3",
+      "Fernando Pessoa - Das Buch der Unruhe 2 (2006) MP3",
+      "Fernando Pessoa - Das Buch der Unruhe - Teil 1",
+      "Fernando.Pessoa.-.Das.Buch.der.Unruhe.1.German.MP3-GROUP"
+    ],
+    "no": []
+  }
 ]
