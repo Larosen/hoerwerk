@@ -231,6 +231,27 @@ test("Rundgang auf Englisch: kein deutscher Rest, keine Lücken", async ({ brows
   expect(found).toEqual([]);
 });
 
+test("Menü an den Umbruchstellen: alle Punkte untereinander, linksbündig und 40 px hoch", async ({ browser }) => {
+  // a smaller window, a split screen, a tablet held upright: the sidebar starts at 780 px
+  for (const width of [780, 834, 900]) {
+    for (const who of [ADMIN, FAMILY]) {
+      if (who === FAMILY) { const admin = await signIn(browser, ADMIN, WIDE); await ensureFamily(admin.page); await admin.ctx.close(); }
+      const { ctx, page } = await signIn(browser, who, { viewport: { width, height: 700 } });
+      await page.goto("/discover");
+      const rows = await page.locator("nav.tabs > a:visible").evaluateAll((links) => links.map((a) => {
+        const box = a.getBoundingClientRect(), icon = a.querySelector("svg")!.getBoundingClientRect();
+        return { name: a.textContent!.trim(), left: Math.round(box.left), icon: Math.round(icon.left), height: Math.round(box.height) };
+      }));
+      expect(rows.length, `menu at ${width} px`).toBeGreaterThan(2);
+      for (const row of rows) {
+        expect(row.height, `${row.name} at ${width} px`).toBe(40);
+        expect([row.left, row.icon], `${row.name} at ${width} px`).toEqual([rows[0].left, rows[0].icon]);
+      }
+      await ctx.close();
+    }
+  }
+});
+
 test("Rundgang im Dunkeln: jede Seite ohne Fehler", async ({ browser }) => {
   test.setTimeout(180_000);
   const { ctx, page, problems, quiet } = await signIn(browser, ADMIN, { ...WIDE, colorScheme: "dark" });

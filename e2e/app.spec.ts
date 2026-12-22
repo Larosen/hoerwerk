@@ -1973,6 +1973,61 @@ test("Werkbank: ein Tipp auf den Eintrag springt zur Anfrage – auch zum Band i
   expect(errors).toEqual([]);
 });
 
+for (const [label, size] of [["Desktop", { width: 1440, height: 900 }], ["Handy", { width: 390, height: 844 }]] as const) {
+  test(`Werkbank und Anfrage führen zur offenen Prüfung – ${label}`, async ({ page }) => {
+    const req = { id: 7, book: { title: "Das Buch der Unruhe", authors: ["Fernando Pessoa"] }, status: "processing", created: 1, updated: 1, mine: true,
+      history: [{ time: 1, text: "Wartet auf Prüfung durch einen Admin" }], live: { kind: "import", state: "review", progress: 0, job: "job7" } };
+    const job = (id: string, name: string, extra: object = {}) => ({ id, source: `/inbox/${name}`, rel: name, name, origin: "inbox", status: "review",
+      stage: "convert", message: "Kein sicherer Treffer", progress: 0, files: ["01.mp3"], duration: 3600, hints: {}, candidates: [], match: null,
+      region: "de", dest: null, error: null, converted_info: {}, duplicate: null, ...extra });
+    const jobs = [job("job7", "Das Buch der Unruhe 1", { hints: { request_id: 7, title: "Das Buch der Unruhe" } }),
+      job("job8", "Selbst abgelegt"),
+      ...Array.from({ length: 12 }, (_, i) => job(`d${i}`, `Fertiges ${i}`, { status: "done", message: "Abgelegt" }))];
+    await page.route("**/api/requests", (r) => r.fulfill({ json: { items: [req], may_search: true, pending: 0,
+      quota: { limit: null, used: 0, left: null, period: "month" } } }));
+    await page.route(/\/api\/audiobooks(\?.*)?$/, (r) => r.fulfill({ json: { enabled: true, inbox: "/inbox", library: "/library", inbox_ok: true,
+      library_ok: true, last_scan: 1, scan_note: "", waiting: [], jobs, review: 2 } }));
+    await page.route("**/api/events*", (r) => r.abort());                            // no live updates over the mocked list
+    await page.setViewportSize(size);
+    const errors = watchErrors(page);
+    expect((await page.request.post("/api/auth/login", { headers: OWN, data: { ...ADMIN, remember: false } })).status()).toBe(200);
+    const bench = page.locator("#workbench");
+    const reviewCard = page.locator('#bookList .book[data-job="job7"]');
+    const shownInReview = async (): Promise<void> => {
+      await expect(page).toHaveURL(/\/books$/);
+      await expect(page.locator("#bookFilter .chip.on")).toContainText("Zu prüfen");
+      await expect(reviewCard).toBeInViewport();
+      await expect(reviewCard).toHaveClass(/spotlight/);
+    };
+    // the entry on the bench: from each of these pages straight to the check of this book
+    for (const path of ["/requests", "/discover", "/books"]) {
+      await page.goto(path);
+      const entry = bench.locator(".wb-item", { hasText: "Das Buch der Unruhe" });
+      await expect(entry).toContainText("Wartet auf dich");
+      await expect(entry).toHaveClass(/waiting/);
+      await expect(entry.locator(".wb-bar")).toHaveCount(0);                          // nothing is running: no moving bar
+      await entry.click();
+      await shownInReview();
+    }
+    // a book put into the inbox by hand waits on the bench too
+    await expect(bench.locator(".wb-item", { hasText: "Selbst abgelegt" })).toHaveCount(1);
+    // the heading of the bench does what the first entry does (desktop – the phone's bar has no heading)
+    if (size.width >= 780) {
+      await page.goto("/requests");
+      await bench.locator("#workbenchHead").click();
+      await shownInReview();
+    }
+    // the request's card: "Jetzt prüfen" instead of a release search that cannot load anything now
+    await page.goto("/requests");
+    const card = page.locator('li.request[data-req="7"]');
+    await expect(card.getByRole("button", { name: "Releases" })).toHaveCount(0);
+    await expect(card).not.toContainText("Wartet auf Prüfung durch einen Admin");     // said once, and not to the admin about the admin
+    await card.getByRole("button", { name: "Jetzt prüfen" }).click();
+    await shownInReview();
+    expect(errors.filter((e) => !e.includes("ERR_FAILED"))).toEqual([]);
+  });
+}
+
 test("Löschen: Anfrage mit laufendem Download abbrechen, fertiges Hörbuch auch aus der Bibliothek, Fertige nur ausblenden", async ({ page }) => {
   const req = (id: number, title: string, status: string, live: object | null) => ({ id, book: { title, authors: ["A"] }, status, created: 1, updated: 1, mine: true, live });
   const deleted: string[] = [];

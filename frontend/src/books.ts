@@ -163,8 +163,9 @@ function renderBooks(): void {
     return;
   }
   const wanted = books.focus ? d.jobs.find((j) => j.id === books.focus) : undefined;
-  books.focus = "";
-  if (wanted && !(books.filter === "all" && !(books.hideDone && wanted.status === "done"))
+  if (wanted) books.focus = "";                   // not there yet (the list is older than the job): the next draw
+  if (wanted?.status === "review") books.filter = "review";         // a check belongs to "Zu prüfen", not among 200 finished
+  else if (wanted && !(books.filter === "all" && !(books.hideDone && wanted.status === "done"))
     && !(books.filter === "active" && isActive(wanted.status)) && books.filter !== wanted.status) {
     books.filter = isActive(wanted.status) ? "active" : "all";      // the picked job must be on the list
   }
@@ -750,7 +751,7 @@ function renderFilter(jobs: AudiobookJob[]): void {
   $("#bookFilter").replaceChildren(...shown.map(([k, label]) => el("button", {
     type: "button", class: "chip" + (books.filter === k ? " on" : "") + (k === "review" && counts.review ? " attention" : ""),
     "aria-pressed": String(books.filter === k),
-    onclick: () => { books.filter = k; store.set("bookFilter", k); if (k === "unconverted") loadUnconverted(); renderBooks(); },
+    onclick: () => { books.focus = ""; books.filter = k; store.set("bookFilter", k); if (k === "unconverted") loadUnconverted(); renderBooks(); },
   }, label, ...(counts[k] === null ? [] : [" ", el("span", { class: "n" }, String(counts[k]))]))));
 }
 

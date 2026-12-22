@@ -89,8 +89,9 @@ async fn sab_activity(app: &Arc<App>) -> Option<Value> {
 }
 
 /// What a running request is doing right now: SABnzbd's progress while it loads, the pipeline's while it
-/// is turned into an M4B. Only for requests in these states; nothing when SABnzbd does not answer.
-async fn live(app: &Arc<App>, reqs: &[Value]) -> HashMap<i64, Value> {
+/// is turned into an M4B. Only for requests in these states; nothing when SABnzbd does not answer. Admins also get
+/// the pipeline job behind it: one that waits for their check is one tap away.
+async fn live(app: &Arc<App>, reqs: &[Value], admin: bool) -> HashMap<i64, Value> {
     let mut out = HashMap::new();
     let sab = if reqs.iter().any(|r| r["status"] == "downloading") && app.usenet.has_sab() {
         sab_activity(app).await
@@ -120,14 +121,19 @@ async fn live(app: &Arc<App>, reqs: &[Value]) -> HashMap<i64, Value> {
             }
             Some("processing") => {
                 // no job yet: SABnzbd is done, the folder is not (yet) picked up from the inbox
-                let (state, progress) = app.job_for_request(id).map_or((json!("inbox"), json!(0)), |j| {
+                let job = app.job_for_request(id);
+                let (state, progress) = job.as_ref().map_or((json!("inbox"), json!(0)), |j| {
                     (j["status"].clone(), j["progress"].clone())
                 });
                 if matches!(
                     state.as_str(),
                     Some("inbox" | "queued" | "matching" | "converting" | "tagging" | "review")
                 ) {
-                    out.insert(id, json!({"kind": "import", "state": state, "progress": progress}));
+                    let mut seen = json!({"kind": "import", "state": state, "progress": progress});
+                    if admin && let Some(j) = &job {
+                        seen["job"] = j["id"].clone();
+                    }
+                    out.insert(id, seen);
                 }
             }
             _ => {}
@@ -140,7 +146,7 @@ pub async fn list(app: Arc<App>, req: Req, _: Params) -> Reply {
     let u = user(&req);
     let all = sees_all(&u);
     let raw = app.requests.list(&app, &u, all);
-    let now = live(&app, &raw).await;
+    let now = live(&app, &raw, is_admin(&req)).await;
     let items: Vec<Value> = raw
         .iter()
         .map(|r| {
