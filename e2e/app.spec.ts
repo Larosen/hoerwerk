@@ -2120,7 +2120,7 @@ test("Push-Nachricht antippen: genau dieses Buch, genau diese Anfrage – auch w
   await ctx.close();
 });
 
-test("Viele fertige Aufträge: seitenweise, die Zahlen zählen alle, Treffer eines Fehlers erst beim Öffnen, Fortschritt ohne neue Liste", async ({ page }) => {
+test("Viele fertige Aufträge: seitenweise, „Fertig“ zählt alle, Treffer eines Fehlers erst beim Öffnen, Fortschritt ohne neue Liste", async ({ page }) => {
   const errors = await open(page);
   const id = (n: number) => String(n).padStart(10, "0");
   const job = (n: number, status: string, extra = {}) => ({ id: id(n), source: `/inbox/Buch ${n}`, rel: `Buch ${n}`, name: `Buch ${n}`, origin: "inbox",
@@ -2147,7 +2147,7 @@ test("Viele fertige Aufträge: seitenweise, die Zahlen zählen alle, Treffer ein
   const cards = page.locator("#bookList .book");
   await page.goto("/books");
   await filter(/Aufträge/).click();
-  await expect(filter(/Aufträge/)).toContainText("82");
+  await expect(filter(/Aufträge/)).toHaveText("Aufträge 2");                       // only what is open
   await expect(filter(/^Fertig/)).toContainText("80");
   await expect(cards).toHaveCount(27);
   await expect(page.locator("#bookList .lib-more")).toContainText("27 von 82");
