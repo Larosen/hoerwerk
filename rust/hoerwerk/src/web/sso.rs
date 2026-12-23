@@ -593,19 +593,26 @@ fn finish(app: &App, cfg: &Config, flow: &Flow, iss: &str, code: &str) -> Result
             other => other,
         }
         .map_err(|e| ("token".to_string(), format!("ID token: {e:?}")))?;
-    // Authelia (and others) put name, e-mail and groups only into the userinfo answer
+    // Authelia (and others) put name, e-mail and groups only into the userinfo answer. A request that fails is no
+    // answer without them: going on would take the admin rights away or make an account under a stand-in name.
     let access = tokens.get("access_token").and_then(Value::as_str).unwrap_or("");
-    if !p.userinfo_endpoint.is_empty() && !access.is_empty() {
-        let info = http::get(&p.userinfo_endpoint)
-            .header("Authorization", &format!("Bearer {access}"))
-            .header("Accept", "application/json");
-        if let Ok(Value::Object(info)) = fetch_json(info) {
-            // the same person, or nothing of it (OpenID Connect Core 5.3.2)
-            if info.get("sub") != claims.get("sub") {
-                return fail("token", "userinfo is about another subject");
+    if !p.userinfo_endpoint.is_empty() {
+        match userinfo(&p, access) {
+            Ok(info) => {
+                // the same person, or nothing of it (OpenID Connect Core 5.3.2)
+                if info.get("sub") != claims.get("sub") {
+                    return fail("token", "userinfo is about another subject");
+                }
+                for (k, v) in info {
+                    claims.entry(k).or_insert(v);
+                }
             }
-            for (k, v) in info {
-                claims.entry(k).or_insert(v);
+            Err(e) => {
+                let sub = claims.get("sub").and_then(Value::as_str).unwrap_or("").trim();
+                let known = flow.link.is_some() || linked_user(app, &p.issuer, sub).is_some();
+                if !id_token_suffices(cfg, &claims, known) {
+                    return fail("unreachable", format!("userinfo: {e}"));
+                }
             }
         }
     }
@@ -629,6 +636,51 @@ fn finish(app: &App, cfg: &Config, flow: &Flow, iss: &str, code: &str) -> Result
     })
 }
 
+fn userinfo(p: &Provider, access: &str) -> Result<Map<String, Value>, String> {
+    if access.is_empty() {
+        return Err("no access token".into());
+    }
+    let call = http::get(&p.userinfo_endpoint)
+        .header("Authorization", &format!("Bearer {access}"))
+        .header("Accept", "application/json");
+    match fetch_json(call)? {
+        Value::Object(info) => Ok(info),
+        _ => Err("not an object".into()),
+    }
+}
+
+/// The names the provider may give the person, the first one counts.
+fn wanted_name(claims: &Map<String, Value>) -> String {
+    ["preferred_username", "nickname", "name"]
+        .iter()
+        .filter_map(|k| claims.get(*k).and_then(Value::as_str))
+        .map(str::trim)
+        .find(|n| !n.is_empty())
+        .unwrap_or("")
+        .to_string()
+}
+
+/// Whether the ID token alone carries all the settings ask about: the groups when a group is named, and a name
+/// unless the account is known already.
+fn id_token_suffices(cfg: &Config, claims: &Map<String, Value>, known: bool) -> bool {
+    let groups_needed = !cfg.admin_group.is_empty() || !cfg.allowed_group.is_empty();
+    (known || !wanted_name(claims).is_empty()) && (!groups_needed || claims.contains_key("groups"))
+}
+
+/// The account this identity is linked to.
+fn linked_user(app: &App, issuer: &str, sub: &str) -> Option<i64> {
+    app.db
+        .lock()
+        .query_row(
+            "SELECT user_id FROM sso_links WHERE issuer=? AND subject=?",
+            params![issuer, sub],
+            |r| r.get(0),
+        )
+        .optional()
+        .ok()
+        .flatten()
+}
+
 /// The account of these claims (None: linked to the account that asked). Creates one if that is switched on.
 fn account_for(
     app: &App,
@@ -643,17 +695,7 @@ fn account_for(
     if !cfg.allowed_group.is_empty() && !groups.contains(&cfg.allowed_group) {
         return fail("group", format!("not in the group {:?}", cfg.allowed_group));
     }
-    let linked: Option<i64> = app
-        .db
-        .lock()
-        .query_row(
-            "SELECT user_id FROM sso_links WHERE issuer=? AND subject=?",
-            params![issuer, sub],
-            |r| r.get(0),
-        )
-        .optional()
-        .ok()
-        .flatten();
+    let linked = linked_user(app, issuer, &sub);
     let add_link = |uid: i64, made: bool| -> Result<(), Fail> {
         app.db
             .lock()
@@ -671,10 +713,7 @@ fn account_for(
             None => add_link(me, false).map(|_| None),
         };
     }
-    let wanted_name = [s("preferred_username"), s("nickname"), s("name")]
-        .into_iter()
-        .find(|n| !n.is_empty())
-        .unwrap_or_default();
+    let wanted_name = wanted_name(claims);
     let uid = match linked {
         Some(uid) => uid,
         None => {
@@ -891,5 +930,23 @@ mod tests {
             let pw = usable_password(name, || format!("{}{}", oidc::random_token(), oidc::random_token()));
             assert!(crate::accounts::password_problems(&pw, name).is_empty(), "{name}: {pw}");
         }
+    }
+
+    #[test]
+    fn going_on_without_userinfo_only_when_the_id_token_says_it_all() {
+        let claims = |v: Value| v.as_object().cloned().unwrap();
+        let plain = Config::default();
+        let groups = Config {
+            admin_group: "chefs".into(),
+            ..Config::default()
+        };
+        let bare = claims(json!({"sub": "x"}));
+        let named = claims(json!({"sub": "x", "preferred_username": "Lotte"}));
+        let full = claims(json!({"sub": "x", "name": "Lotte", "groups": []}));
+        assert!(!id_token_suffices(&plain, &bare, false));
+        assert!(id_token_suffices(&plain, &bare, true));
+        assert!(id_token_suffices(&plain, &named, false));
+        assert!(!id_token_suffices(&groups, &named, true));
+        assert!(id_token_suffices(&groups, &full, false));
     }
 }

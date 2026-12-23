@@ -1,0 +1,106 @@
+"""Sign-in, sessions, single sign-on, settings import: black-box like test_contract.py."""
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import http.client
+import json
+import os
+import socket
+import threading
+import time
+import unittest
+import urllib.parse
+from concurrent.futures import ThreadPoolExecutor
+
+from harness import ADMIN, OWN, Client, FakeIdP, Server
+
+PASSWORD = "Kaffee Garten Hund Fahrrad"
+
+
+def code(secret: str, step: int = 0) -> str:
+    """The six digits of an authenticator app, `step` half minutes from now."""
+    key = base64.b32decode(secret + "=" * (-len(secret) % 8), casefold=True)
+    d = hmac.new(key, (int(time.time() // 30) + step).to_bytes(8, "big"), hashlib.sha1).digest()
+    o = d[-1] & 15
+    return f"{(int.from_bytes(d[o:o + 4], 'big') & 0x7FFFFFFF) % 1000000:06d}"
+
+
+class OwnServer(unittest.TestCase):
+    """A server of its own for every test: the brake against guessing counts per address."""
+
+    def setUp(self):
+        self.s = Server().start()
+        self.admin = Client(self.s, **ADMIN)
+
+    def tearDown(self):
+        self.s.cleanup()
+
+    def add(self, name, role="user"):
+        self.admin.call("POST", "/api/users", {"name": name, "password": PASSWORD, "role": role})
+        return next(u["id"] for u in self.admin.get("/api/users")["users"] if u["name"] == name)
+
+    def post(self, path, body, cookie=""):
+        status, _, raw = self.s.request("POST", path, body, headers=OWN, cookie=cookie)
+        return status, json.loads(raw)
+
+
+class Provider(OwnServer):
+    """Single sign-on with a provider that keeps name and groups in the userinfo answer."""
+
+    def setUp(self):
+        super().setUp()
+        self.idp = FakeIdP()
+        self.broken = ""                                       # "500", "hang" or "": how userinfo answers
+        handler = self.idp.server.RequestHandlerClass
+        real, outer = handler.do_GET, self
+
+        def do_GET(h):
+            if outer.broken and h.path.startswith("/userinfo"):
+                if outer.broken == "hang":
+                    time.sleep(12)                             # the server waits 10 s
+                return h.send(500, {"error": "server_error"})
+            return real(h)
+
+        handler.do_GET = do_GET
+
+    def tearDown(self):
+        self.idp.close()
+        super().tearDown()
+
+    def configure(self, **extra):
+        self.admin.call("PUT", "/api/sso", {"issuer": self.idp.issuer, "client_id": "hoerwerk",
+                                            "client_secret": "geheim-1234", "name": "Anbieter", **extra})
+
+    def sign_in(self, sub, info=None):
+        _, headers, _ = self.s.request("GET", "/api/auth/sso/start")
+        back = self.idp.authorize(headers["location"], sub, info)
+        status, headers, _ = self.s.request("GET", back, cookie=headers["set-cookie"].split(";")[0])
+        self.assertEqual(status, 303)
+        return headers["location"]
+
+    def accounts(self):
+        return {u["name"]: u["role"] for u in self.admin.get("/api/users")["users"]}
+
+    def test_a_failed_userinfo_request_changes_nothing(self):
+        self.configure(create=True, admin_group="chefs")
+        info = {"preferred_username": "Lotte", "groups": ["chefs"]}
+        self.assertEqual(self.sign_in("s-lotte", info), "/")
+        self.assertEqual(self.accounts()["Lotte"], "admin")
+        for broken in ("500", "hang"):
+            self.broken = broken
+            self.assertEqual(self.sign_in("s-lotte", info), "/login?sso_error=unreachable", broken)
+            self.assertEqual(self.accounts()["Lotte"], "admin", "not demoted")
+            # a first sign-in makes no account under a stand-in name
+            before = self.accounts()
+            self.assertEqual(self.sign_in("s-new", {"preferred_username": "Piet"}), "/login?sso_error=unreachable")
+            self.assertEqual(self.accounts(), before, broken)
+        with open(os.path.join(self.s.config, "logs", "auth.log"), encoding="utf-8") as fh:
+            self.assertIn("userinfo", fh.read())
+        self.broken = ""
+        self.assertEqual(self.sign_in("s-lotte", info), "/")
+
+
+if __name__ == "__main__":
+    unittest.main()
