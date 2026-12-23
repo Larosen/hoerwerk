@@ -810,6 +810,14 @@ pub async fn settings_put(app: Arc<App>, req: Req, _: HashMap<String, String>) -
         Ok(i) => i,
         Err(reply) => return reply,
     };
+    // the page asks this before it saves: would the other provider's address delete the saved secret?
+    if req.get("preview").as_bool() == Some(true) {
+        let lost = !old.secret.is_empty()
+            && req.str("client_secret").trim().is_empty()
+            && http::origin(&issuer) != http::origin(&old.issuer);
+        let dropped: &[&str] = if lost { &["SSO"] } else { &[] };
+        return json_reply(json!({"dropped": dropped}));
+    }
     // everything read from the request before the provider is asked (the request does not cross the await)
     let mut cfg = {
         let s = |k: &str| req.str(k).trim().to_string();

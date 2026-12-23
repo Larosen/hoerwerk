@@ -409,6 +409,15 @@ pub async fn notify_put(app: Arc<App>, req: Req, _: Params) -> Reply {
         return error(400, t("Ungültige Daten", &[]));
     }
     match app.notifier.prepare(&req.body) {
+        // the page asks this before it saves: would the change delete a saved token or password?
+        Ok(data) if req.body["preview"] == true => {
+            let dropped: &[&str] = if app.notifier.drops_secret(&req.body, &data) {
+                &["ntfy"]
+            } else {
+                &[]
+            };
+            json_reply(json!({"dropped": dropped}))
+        }
         Ok(data) => match app.notifier.commit(&data) {
             Ok(v) => json_reply(v),
             Err(e) => error(500, e),
@@ -480,7 +489,10 @@ pub async fn sources_get(app: Arc<App>, _: Req, _: Params) -> Reply {
 pub async fn sources_prowlarr(app: Arc<App>, req: Req, _: Params) -> Reply {
     let (a, url, key) = (app.clone(), req.str("url"), req.str("apikey"));
     if url.trim().is_empty() {
-        return error(400, t("Die Adresse von Prowlarr fehlt", &[]));
+        return field_error("prowlarr_url", t("Die Adresse von Prowlarr fehlt", &[]));
+    }
+    if let Err(message) = crate::http::check_address(&url, "http://tower:9696") {
+        return field_error("prowlarr_url", message);
     }
     let res = blocking(move || a.usenet.import_prowlarr(&url, &key)).await;
     match res {
@@ -502,6 +514,11 @@ pub async fn sources_put(app: Arc<App>, req: Req, _: Params) -> Reply {
         return error(400, t("Ungültige Daten", &[]));
     }
     // everything is checked before anything is written: a refused save stores nothing
+    if req.body["abs"].is_object()
+        && let Err(e) = crate::mediaservers::Abs::validate(&req.body["abs"])
+    {
+        return field_error("abs_url", e.message);
+    }
     if req.body["plex"].is_object()
         && let Err(e) = crate::mediaservers::Plex::validate(&req.body["plex"])
     {
@@ -509,6 +526,18 @@ pub async fn sources_put(app: Arc<App>, req: Req, _: Params) -> Reply {
     }
     if let Err(r) = crate::usenet::Usenet::validate(&req.body) {
         return field_error(&r.field, r.message);
+    }
+    // the page asks this before it saves: whose saved keys would the changed addresses delete?
+    if req.body["preview"] == true {
+        let mut dropped = Vec::new();
+        if req.body["abs"].is_object() && app.abs.drops_token(&req.body["abs"]) {
+            dropped.push("Audiobookshelf".to_string());
+        }
+        if req.body["plex"].is_object() && app.plex.drops_token(&req.body["plex"]) {
+            dropped.push("Plex".to_string());
+        }
+        dropped.extend(app.usenet.drops_keys(&req.body));
+        return json_reply(json!({"dropped": dropped}));
     }
     if req.body["abs"].is_object() {
         app.abs.update_config(&req.body["abs"]);
