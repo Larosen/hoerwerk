@@ -306,6 +306,9 @@ pub async fn tidy_chapters(app: Arc<App>, req: Req, _: Params) -> Reply {
 /// `POST /api/library/chapters/batch {paths}` – the chapter names of many books renamed on the server, one after the
 /// other: it goes on when the page is closed, and the tidy-up tiles show how far it is.
 pub async fn tidy_chapters_batch(app: Arc<App>, req: Req, _: Params) -> Reply {
+    if let Some(busy) = super::library::moving(&app) {
+        return busy;
+    }
     let Some(list) = req.get("paths").as_array() else {
         return error(400, t("Kein Hörbuch angegeben", &[]));
     };

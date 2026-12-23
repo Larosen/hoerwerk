@@ -1598,6 +1598,8 @@ table.users input.quota { width: 56px; }
 .folder-move dt { color: var(--muted); }
 .folder-move dd { margin: 0; overflow-wrap: anywhere; }
 .folder-move.blocked dl { color: var(--muted); }
+.folder-run { display: grid; gap: 8px; }
+.folder-run progress { width: 100%; }
 .enrich-proposal { display: flex; align-items: center; gap: 10px; white-space: normal; }
 .enrich-current { display: block; margin-top: 2px; }
 .abs-orphan { align-items: flex-start; padding: 6px 0; }

@@ -210,9 +210,10 @@ test("Ordner aufräumen: Vorschau mit altem und neuem Ort, verschoben wird nur d
     await page.getByRole("button", { name: "Vorschau ansehen …" }).click();
     const d = page.locator("#foldersDialog");
     await expect(d.locator(".folder-move")).toHaveCount(2);
-    await expect(d.locator(".folder-move").first()).toContainText("Tom Autor/Erstes");
-    await expect(d.locator(".folder-move").nth(1)).toContainText("Am Ziel liegt schon etwas: Tom Autor/Zweites");
-    await expect(d.locator(".folder-move").nth(1).locator("input")).toBeDisabled();
+    // what cannot move comes first
+    await expect(d.locator(".folder-move").first()).toContainText("Am Ziel liegt schon etwas: Tom Autor/Zweites");
+    await expect(d.locator(".folder-move").first().locator("input")).toBeDisabled();
+    await expect(d.locator(".folder-move").nth(1)).toContainText("Tom Autor/Erstes");
     expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
     // the server refuses: said, no success, the dialog stays and nothing has moved
     await page.route("**/api/library/folders", (r) => r.request().method() === "POST" ? r.fulfill({ status: 500, json: { error: "Platte voll" } }) : r.continue());
