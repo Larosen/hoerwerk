@@ -20,6 +20,8 @@ pub const DEFAULT_CATEGORIES: &str = "3030";
 const RATE_PAUSE: f64 = 15.0 * 60.0;
 const MAX_RESPONSE: u64 = 20 * 1024 * 1024;
 const CAPS_TTL: f64 = 24.0 * 3600.0;
+/// An indexer that did not answer is asked again this soon (not a day without its categories).
+const CAPS_RETRY: f64 = 600.0;
 const SECRET: &str = "apikey";
 
 #[derive(Debug)]
@@ -635,14 +637,18 @@ impl<'a> Newznab<'a> {
         let hit = CAPS.lock().unwrap_or_else(|p| p.into_inner()).get(&self.url).cloned();
         let found = match hit {
             Some((at, f)) if now() - at <= CAPS_TTL => f,
-            _ => {
-                let f = self
+            old => {
+                let (at, f) = match self
                     .call(&[("t", "caps".into())])
                     .and_then(|raw| audiobook_categories(&raw))
-                    .unwrap_or_default();
+                {
+                    Ok(f) => (now(), f),
+                    // what was known before stays in use
+                    Err(_) => (now() - CAPS_TTL + CAPS_RETRY, old.map(|o| o.1).unwrap_or_default()),
+                };
                 CAPS.lock()
                     .unwrap_or_else(|p| p.into_inner())
-                    .insert(self.url.clone(), (now(), f.clone()));
+                    .insert(self.url.clone(), (at, f.clone()));
                 f
             }
         };
@@ -2095,6 +2101,15 @@ mod tests {
 
     use super::*;
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn a_failed_caps_call_is_asked_again_after_minutes() {
+        let get: Box<Getter> = Box::new(|_| Err(UsenetError::Failed("down".into())));
+        let idx = Newznab::new("A", "http://capsfail.example", "k", "3030", &*get);
+        assert_eq!(idx.audiobook_cats(), ["3030", "3000"]);
+        let at = CAPS.lock().unwrap()[&idx.url].0;
+        assert!(at + CAPS_TTL - now() <= 900.0, "kept for a day");
+    }
 
     #[test]
     fn the_oldest_search_results_make_room_not_the_newest() {
