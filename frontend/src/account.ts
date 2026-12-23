@@ -130,6 +130,7 @@ async function openAccount(): Promise<void> {
     }
     $("#accountTitle").textContent = `${me.name} · ${me.role === "admin" ? t("Admin") : t("Nutzer")}`;
     ownPassword = (me as { own_password?: boolean }).own_password !== false;
+    $("#pwFieldset").hidden = !ownPassword;
     renderTotp(!!(me as { totp?: boolean }).totp);
     renderSsoAccount((me as { sso?: { name: string; linked: boolean; made: boolean } }).sso);
     void loadPrefs();

@@ -14,6 +14,7 @@ What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`)
 - **One ASIN on two different books is reported** under *Match*: "True Crime Neuseeland" and "True Crime Neuseeland 2" cannot both be the same title at Audible.
 
 ### Changed
+- **The import of settings checks what saving checks:** the public address, debug logging and the rule "Admins need a second factor" behave the same. A field this server cannot take is named after the import; everything else comes in.
 - **Book details without the shop:** when Audible no longer carries a book of your library, the details say so (instead of “could not be loaded just now”) and show description, narrators, year, publisher and length from the files – also when the shop is only unreachable.
 - **A file that cannot be read now stops the book:** it is named at the job instead of being left out quietly (an
   empty 0-byte file counts too). Files that hold nothing but tags, or have no sound and are tiny, are still skipped.
@@ -31,6 +32,14 @@ What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`)
 - **The list of audiobook jobs is small:** it was sent whole with every change and every percent of a conversion – about 2 MB with 200 finished jobs, on a phone too. It now holds what is open and the 25 finished last (*Show more* brings the others), without the hits and files only an opened job shows; a running conversion sends just its numbers. In a test with 200 finished books that is 27 KB instead of 1.7 MB. All longer answers of the server are sent compressed as well. What is open now stands above what is finished.
 
 ### Fixed
+- **A provider that cannot be reached changes nothing:** if reading the user information fails, signing in says so; nobody loses their admin rights and no account is created under a stand-in name.
+- **Guesses at passwords, codes and invitation links are counted one by one,** also when they arrive at the same moment; a family signing in at once is not blocked. A wrong code under *Account* counts like a wrong password.
+- **An empty field is no failed sign-in:** it is marked, and nothing is counted.
+- **"Stay signed in" no longer ends after 30 days** although Hörwerk is used daily.
+- **Live updates end with the session:** after signing out, a new password, disabling an account or changing its role.
+- **Upload:** names with `? : * " < > |` are accepted (those characters are replaced), a folder ending in `.part` is no longer lost, and a refused file says why.
+- **The log page no longer shows lines twice** with debug logging on.
+- **Accounts created by single sign-on can switch their second factor off again** (with a current code).
 - **A match chosen by hand stays chosen:** the book no longer returns to the *Match* tile right after filing because of a missing ASIN, another length, year or narrator – also when a restart came in between.
 - **"Fine as it is" goes along:** matching a book anew no longer forgets it. A book deleted or replaced as a duplicate takes these decisions with it, so another book at the same place does not inherit them.
 - **A library check started while one is running** is no longer dropped: it looks once more at what came in between.
