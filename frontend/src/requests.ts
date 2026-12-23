@@ -22,6 +22,8 @@ interface RequestLive {
 /** The volumes of a series asked for at once share a group (one request against the quota, decided together). */
 interface RequestGroup { id: string; title: string; asin?: string | null; count: number }
 interface SeriesAnswer { series: { asin: string; title: string; region: string }; books: (Book & { requested?: string | null })[] }
+/** `warning`: SABnzbd could not be told to stop the download. */
+interface Deleted { warning?: string | null }
 interface Quota { limit: number | null; used: number; left: number | null }
 interface RequestList { items: BookRequest[]; quota: Quota; sees_all: boolean; may_search: boolean; pending: number | null; interval: number;
   downloads?: boolean }
@@ -122,8 +124,8 @@ async function deleteRequest(r: BookRequest): Promise<void> {
     files = await confirmBox(t("Auch das Hörbuch „{title}“ aus der Bibliothek löschen?", { title }), t("Aus der Bibliothek löschen"));
   }
   try {
-    await api("DELETE", `/api/requests/${r.id}${files ? "?files=1" : ""}`);
-    toast(files ? t("Anfrage und Hörbuch gelöscht") : t("Anfrage gelöscht"));
+    const res = await api<Deleted>("DELETE", `/api/requests/${r.id}${files ? "?files=1" : ""}`);
+    toast(res.warning || (files ? t("Anfrage und Hörbuch gelöscht") : t("Anfrage gelöscht")), !!res.warning);
     loadRequests();
   } catch (e) { requestFailed(e); }
 }
@@ -167,6 +169,7 @@ const requests = {
   filter: "open",
   data: null as RequestList | null,
   keys: {} as Record<string, string>,
+  gone: new Set<string>(),                  // books whose request was deleted: what a list said before no longer holds
   current: null as BookRequest | null,
   releases: [] as JudgedRelease[],          // the open release window's list (re-sorted without searching again)
   releasesAsked: "",                        // … and what was asked for it (terms, errors, resting indexers)
@@ -190,31 +193,58 @@ function requestKey(b: Book): string {
 }
 
 async function loadRequestKeys(): Promise<void> {
-  try { requests.keys = (await api<{ keys: Record<string, string> }>("GET", "/api/requests/keys")).keys; } catch { /* marks only */ }
+  try {
+    const keys = (await api<{ keys: Record<string, string> }>("GET", "/api/requests/keys")).keys;
+    for (const k of Object.keys(requests.keys)) if (!(k in keys)) requests.gone.add(k);
+    for (const k of Object.keys(keys)) requests.gone.delete(k);
+    requests.keys = keys;
+    refreshRequestMarks();
+  } catch { /* marks only */ }
 }
 
-/** "Anfragen" on a book card / in the search – or the state of the existing request. */
-function requestButton(b: Book & { requested?: string | null }): HTMLElement {
-  const state = (b.requested || requests.keys[requestKey(b)]) as RequestStatus | undefined;
-  if (b.owned) return el("span", { class: "rtag ok" }, icon("check"), t("In der Bibliothek"));
-  if (state && state !== "declined") {
-    return el("span", { class: `rtag req-${state}`, title: t("Schon angefragt") }, REQ_STATUS[state]?.() || state);
+/** The state of a request for this book that is still under way. A failed, declined or fulfilled one does not stand in
+ *  the way of asking again (what is in the library says so by itself). */
+function requestState(b: Book & { requested?: string | null }): RequestStatus | undefined {
+  const key = requestKey(b);
+  const state = (requests.keys[key] || (requests.gone.has(key) ? undefined : b.requested)) as RequestStatus | undefined;
+  return state && OPEN_REQUEST.includes(state) ? state : undefined;
+}
+const OPEN_REQUEST: RequestStatus[] = ["pending", "searching", "downloading", "processing"];
+
+/** The book behind every "Anfragen" button or tag on the page, to draw it again when its request changes. */
+const markedBooks = new WeakMap<Element, Book & { requested?: string | null }>();
+function refreshRequestMarks(): void {
+  for (const mark of document.querySelectorAll("[data-reqkey]")) {
+    const b = markedBooks.get(mark);
+    if (b) mark.replaceWith(requestButton(b));
   }
-  const btn = el("button", { type: "button", class: "btn small primary", "data-reqkey": requestKey(b) }, t("Anfragen|Verb"));
-  btn.addEventListener("click", async () => {
-    btn.disabled = true;
-    try {
-      const r = await api<BookRequest>("POST", "/api/requests", { book: b });
-      requests.keys[requestKey(b)] = r.status;
-      // the same book may offer the button in more places (list card and detail column): all show the state now
-      for (const other of document.querySelectorAll<HTMLElement>("button[data-reqkey]")) {
-        if (other.dataset.reqkey === requestKey(b)) other.replaceWith(el("span", { class: `rtag req-${r.status}`, title: t("Schon angefragt") }, REQ_STATUS[r.status]()));
-      }
-      toast(r.status === "pending" ? t("Angefragt – wartet auf Freigabe") : t("Angefragt – Hörwerk sucht es jetzt"));
-      loadRequests();
-    } catch (e) { toast(errMsg(e), true); btn.disabled = false; }
-  });
-  return btn;
+}
+
+/** "Anfragen" on a book card / in the search – or the state of the request under way. */
+function requestButton(b: Book & { requested?: string | null }): HTMLElement {
+  if (b.owned) return el("span", { class: "rtag ok" }, icon("check"), t("In der Bibliothek"));
+  const state = requestState(b);
+  let mark: HTMLElement;
+  if (state) {
+    mark = el("span", { class: `rtag req-${state}`, title: t("Schon angefragt"), "data-reqkey": requestKey(b) }, REQ_STATUS[state]());
+  } else {
+    const btn = el("button", { type: "button", class: "btn small primary", "data-reqkey": requestKey(b) }, t("Anfragen|Verb"));
+    btn.addEventListener("click", async () => {
+      btn.disabled = true;
+      try {
+        const r = await api<BookRequest>("POST", "/api/requests", { book: b });
+        requests.keys[requestKey(b)] = r.status;
+        requests.gone.delete(requestKey(b));
+        // the same book may offer the button in more places (list card and detail column): all show the state now
+        refreshRequestMarks();
+        toast(r.status === "pending" ? t("Angefragt – wartet auf Freigabe") : t("Angefragt – Hörwerk sucht es jetzt"));
+        loadRequests();
+      } catch (e) { toast(errMsg(e), true); btn.disabled = false; }
+    });
+    mark = btn;
+  }
+  markedBooks.set(mark, b);
+  return mark;
 }
 
 // -- whole series ---------------------------------------------------------------
@@ -257,8 +287,8 @@ async function openSeries(b: Book): Promise<void> {
   if (mine !== seriesRun) return;
   $("#seriesTitle").replaceChildren(el("span", {}, t("Reihe „{series}“", { series: res.series.title || b.series || "" })), " ", langTag(b) || "");
   const rows = res.books.map((v) => {
-    const state = (v.requested || requests.keys[requestKey(v)]) as RequestStatus | undefined;
-    const taken = v.owned ? t("In der Bibliothek") : state && state !== "declined" ? REQ_STATUS[state]?.() || state : "";
+    const state = requestState(v);
+    const taken = v.owned ? t("In der Bibliothek") : state ? REQ_STATUS[state]() : "";
     const cb = el("input", { type: "checkbox", checked: !taken, disabled: !!taken });
     const row = el("label", { class: "check series-vol" + (taken ? " is-taken" : "") }, cb,
       coverFor(v.cover_url, v.title, (v.authors || [])[0]),
@@ -460,7 +490,11 @@ function groupCard(members: BookRequest[]): HTMLLIElement {
       const q = t("Reihe „{title}“ löschen – alle {n} Bände? Laufende Downloads werden abgebrochen, fertige Hörbücher bleiben in der Bibliothek.",
         { title: g.title, n: members.length });
       if (!(await confirmBox(q, t("Löschen")))) return;
-      try { await api("DELETE", `/api/requests/${first.id}?group=1`); loadRequests(); } catch (e) { requestFailed(e); }
+      try {
+        const res = await api<Deleted>("DELETE", `/api/requests/${first.id}?group=1`);
+        if (res.warning) toast(res.warning, true);
+        loadRequests();
+      } catch (e) { requestFailed(e); }
     } }, icon("x"), t("Reihe löschen")));
   }
   const vols = el("details", { class: "group-vols" },
@@ -620,8 +654,12 @@ async function loadRequests(): Promise<void> {
   clearTimeout(requests.timer);
   await loadList($("#requestList"), async () => {
     // only the newest answer counts: one asked before a change (approve, delete) would show the old state again
+    const before = requests.data?.items || [];
     requests.data = await api<RequestList>("GET", "/api/requests", undefined, { key: "requests" });
+    const ids = new Set(requests.data.items.map((r) => r.id));
     for (const r of requests.data.items) requests.keys[requestKey(r.book)] = r.status;
+    // deleted (here or elsewhere): ask which books still have a request, and offer "Anfragen" again for the others
+    if (before.some((r) => !ids.has(r.id))) void loadRequestKeys();
     renderRequests();
   }, { count: 4, quiet: true });                    // polled: a failed round keeps the last state
   const busy = requests.data?.items.some((r) => ["searching", "downloading", "processing"].includes(r.status));

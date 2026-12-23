@@ -84,8 +84,8 @@ async function openPerson(kind: PersonKind, name: string, language: string): Pro
     showFollow();
     if (res.follow?.fresh.length) void api("PUT", `/api/follows/${res.follow.id}`, {}).catch(() => undefined);
     rows = res.books.map((v) => {
-      const state = (v.requested || requests.keys[requestKey(v)]) as RequestStatus | undefined;
-      const taken = v.owned ? t("In der Bibliothek") : state && state !== "declined" ? REQ_STATUS[state]?.() || state : "";
+      const state = requestState(v);
+      const taken = v.owned ? t("In der Bibliothek") : state ? REQ_STATUS[state]() : "";
       return { v, cb: el("input", { type: "checkbox", disabled: !!taken }), taken };
     });
     $("#personBooks").replaceChildren(...rows.map(({ v, cb, taken }) => el("label", { class: "check series-vol" + (taken ? " is-taken" : "") }, cb,
