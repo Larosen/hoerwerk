@@ -200,6 +200,56 @@ class Import(OwnServer):
             other.cleanup()
 
 
+class Upload(OwnServer):
+    def send(self, uid, path, data):
+        status, _, raw = self.s.request("PUT", f"/api/upload/{uid}?path={urllib.parse.quote(path)}", raw=data,
+                                        headers={**OWN, "Content-Type": "application/octet-stream"}, cookie=self.admin.cookie)
+        return status, json.loads(raw)
+
+    def start(self):
+        return self.admin.call("POST", "/api/upload")["id"]
+
+    def finish(self, uid):
+        return self.admin.call("POST", f"/api/upload/{uid}/finish")["names"]
+
+    def files(self, folder):
+        root = os.path.join(self.s.inbox, folder)
+        return sorted(os.path.relpath(os.path.join(d, f), root) for d, _, names in os.walk(root) for f in names)
+
+    def test_names_a_share_cannot_hold_are_replaced(self):
+        audio = b"ID3\x04" + bytes(2000)
+        uid = self.start()
+        for path in ('Die Eule ???/CD: 1/Wo? "Hier" *.mp3', 'Die Eule ???/CD: 1/Wo Hier.mp3', 'Die Eule <3|>/01.mp3',
+                     'Die Eule/01.mp3', '???/??.mp3', 'Band 1.part/01.mp3'):
+            status, body = self.send(uid, path, audio)
+            self.assertEqual(status, 200, (path, body))
+        names = self.finish(uid)
+        self.assertEqual(sorted(names), sorted(["-", "Band 1.part", "Die Eule", "Die Eule (2)", "Die Eule 3"]))
+        self.assertEqual(self.files("Die Eule"), ["CD - 1/Wo Hier (2).mp3", "CD - 1/Wo Hier.mp3"])
+        self.assertEqual(self.files("-"), ["-.mp3"])
+        self.assertEqual(self.files("Band 1.part"), ["01.mp3"])
+
+    def test_no_way_out_of_the_upload(self):
+        uid = self.start()
+        for path in ("../x.mp3", "a/../../x.mp3", "..\\x.mp3", "a/..?/x.mp3/..", ".?./x.mp3", "a/.hidden.mp3", "a/x\x00.mp3"):
+            status, body = self.send(uid, path, b"ID3\x04" + bytes(100))
+            if status == 200:                                   # taken under a harmless name, inside the upload
+                self.assertNotIn("..", path.split("/"), path)
+            else:
+                self.assertEqual(status, 400, (path, body))
+        self.assertEqual(self.send(uid, "?../x.mp3", b"ID3\x04" + bytes(100))[0], 200)
+        self.assertEqual(self.finish(uid), ["-"])
+        self.assertEqual(sorted(os.listdir(self.s.inbox)), ["-"])
+
+    def test_a_refused_file_says_why_while_it_is_still_on_its_way(self):
+        uid = self.start()
+        for path, data, why in (("Buch/01.mp3", b"MZ\x90\x00" + bytes(20 << 20), "Windows"),
+                                ("Buch/run.sh", bytes(20 << 20), "run.sh")):
+            status, body = self.send(uid, path, data)
+            self.assertEqual(status, 400, body)
+            self.assertIn(why, body["error"])
+
+
 class Provider(OwnServer):
     """Single sign-on with a provider that keeps name and groups in the userinfo answer."""
 

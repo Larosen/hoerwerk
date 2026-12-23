@@ -99,7 +99,8 @@ function setUploadProgress(share: number): void {
 }
 
 async function startUpload(): Promise<boolean> {
-  const name = $<HTMLInputElement>("#uploadName").value.trim().replace(/[\\/:*?"<>|]/g, " ");
+  // (what a share cannot hold is replaced by the server; only a slash would make folders here)
+  const name = $<HTMLInputElement>("#uploadName").value.replace(/[\\/]/g, " ").trim();
   if (upload.items.some((i) => !i.path.includes("/")) && !name) {
     toast(t("Bitte einen Namen für das Hörbuch eintragen"), true);
     $<HTMLInputElement>("#uploadName").focus();

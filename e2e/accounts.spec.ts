@@ -78,3 +78,31 @@ test("Import: was dieser Server nicht übernehmen kann, bleibt auf dem Schirm, b
   expect(((await (await page.request.get("/api/settings")).json()) as { admin_totp_required: boolean }).admin_totp_required).toBe(false);
   expect(errors).toEqual([]);
 });
+
+test("Upload: eine abgelehnte Datei sagt warum, auch wenn sie groß ist", async ({ page }) => {
+  await signIn(page);
+  await page.goto("/books");
+  await page.locator("#uploadBtn").click();
+  await page.locator("#uploadFiles").setInputFiles({ name: "01.mp3", mimeType: "audio/mpeg",
+    buffer: Buffer.concat([Buffer.from("MZ\x90\x00"), Buffer.alloc(30 << 20)]) });
+  await page.locator("#uploadName").fill("Wer war das ???");
+  await page.locator("#uploadGo").click();
+  await expect(page.locator("#uploadNote")).toContainText("ist ein Windows-Programm");
+  await expect(page.locator("#uploadNote")).not.toContainText("Verbindung");
+});
+
+test("Upload: Satzzeichen im Namen werden ersetzt", async ({ page }) => {
+  const errors = watch(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await signIn(page);
+  await page.goto("/books");
+  await page.locator("#uploadBtn").click();
+  await page.locator("#uploadFiles").setInputFiles({ name: "01.mp3", mimeType: "audio/mpeg",
+    buffer: Buffer.concat([Buffer.from("ID3\x04"), Buffer.alloc(2000)]) });
+  await page.locator("#uploadName").fill("Wer war das ???");
+  const done = page.waitForResponse((r) => r.url().endsWith("/finish"));
+  await page.locator("#uploadGo").click();
+  expect(await (await done).json()).toEqual({ ok: true, names: ["Wer war das"] });
+  await expect(page.locator("#uploadDialog")).not.toHaveAttribute("open", "");
+  expect(errors).toEqual([]);
+});
