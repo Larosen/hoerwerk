@@ -990,8 +990,6 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    /// ffmpeg ends a value at a carriage return or a NUL: the title "One\rTwo" became "One", and after a NUL the
-    /// rest of the title was read as a line of its own. Needs ffmpeg for the round trip.
     #[test]
     fn he_aac_parts_are_twice_as_long_as_their_packets_say() {
         // 646 packets x 1024 samples at 44.1 kHz: 15 s – the source of 30 s is HE-AAC
@@ -1002,6 +1000,8 @@ mod tests {
         assert_eq!(super::aac_seconds(plain, 19.0), plain); // a sloppy header is no reason to double
     }
 
+    /// ffmpeg ends a value at a carriage return or a NUL: the title "One\rTwo" became "One", and after a NUL the
+    /// rest of the title was read as a line of its own. Needs ffmpeg for the round trip.
     #[test]
     fn chapter_titles_survive_carriage_returns_and_nul() {
         let chapters = [

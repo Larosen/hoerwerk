@@ -5,13 +5,14 @@
 // narrator, the series, and what listeners of this book also listened to – a tap on one of those opens it in the
 // same place, so there is always a next one to look at.
 // ------------------------------------------------------------------------- //
-type DetailBook = Book & { requested?: string | null; rating?: number; ratings?: number };
-interface DetailAnswer { book: DetailBook; similar: DetailBook[]; region: string }
+type DetailBook = Book & { requested?: string | null; rating?: number; ratings?: number; description?: string; publisher?: string | null };
+/** `missed`: the shop had no answer – `book` is then only what the files know ("gone": it no longer has the book). */
+interface DetailAnswer { book: DetailBook; similar: DetailBook[]; region: string; missed?: "gone" | "away" }
 
 const detail = {
   current: null as DetailBook | null,
   stack: [] as DetailBook[],                     // where "Zurück" leads
-  cache: new Map<string, { at: number; res: DetailAnswer | "gone" }>(),
+  cache: new Map<string, { at: number; res: DetailAnswer }>(),
   token: 0,
 };
 
@@ -34,6 +35,7 @@ function detailFacts(b: DetailBook, file?: OwnedFile & { path?: string }): HTMLE
   if (b.release_date) rows.push([t("Erschienen"), b.release_date.slice(0, 4)]);
   if (b.rating) rows.push([t("Bewertung"), `★ ${fmtNum(b.rating, 1)} (${fmtCount(b.ratings || 0)})`]);
   if (b.series) rows.push([t("Reihe"), `${b.series} ${b.series_position || ""}`.trim()]);
+  if (b.publisher) rows.push([t("Verlag"), b.publisher]);
   if (b.format_type) rows.push([t("Fassung"), b.format_type === "abridged" ? t("Gekürzt") : t("Ungekürzt")]);
   if (IS_ADMIN && b.owned?.path) {
     // what the book is on disk (admins only): where, how big, how it sounds
@@ -52,19 +54,17 @@ function completed(b: DetailBook, shop: DetailBook | undefined): DetailBook {
   return { ...b, narrators: b.narrators?.length ? b.narrators : shop.narrators, runtime_min: b.runtime_min || shop.runtime_min,
     release_date: b.release_date || shop.release_date, genres: b.genres?.length ? b.genres : shop.genres, rating: b.rating ?? shop.rating,
     ratings: b.ratings ?? shop.ratings, format_type: b.format_type || shop.format_type, language: b.language || shop.language,
-    url: b.url || shop.url, series_asin: b.series_asin || shop.series_asin };
+    url: b.url || shop.url, series_asin: b.series_asin || shop.series_asin, publisher: b.publisher || shop.publisher };
 }
 
-/** The shop's answer: the details, none because it could not be asked, or "gone" – it has no such book any more. */
-type ShopAnswer = DetailAnswer | null | "loading" | "gone";
-
-function renderDetail(book: DetailBook, extra: ShopAnswer): void {
+function renderDetail(book: DetailBook, extra: DetailAnswer | null | "loading"): void {
   const loaded = extra && typeof extra === "object" ? extra : null;
   const b = completed(book, loaded?.book);
   const author = (b.authors || [])[0] || "";
   const narrator = (b.narrators || [])[0] || "";
   const lang = bookLangCode(b);
-  const description = (loaded?.book.description || (b as { description?: string }).description || "").trim();
+  const description = (loaded?.book.description || b.description || "").trim();
+  const missed = extra === null ? "away" : loaded?.missed;
   const shelf = loaded && loaded.similar.length ? el("div", { class: "detail-similar" },
     el("h3", {}, t("Ähnlich wie „{title}“", { title: b.title })),
     el("div", { class: "sim-row" }, ...loaded.similar.map((s) => el("button", { type: "button", class: "sim", title: s.title, onclick: () => showDetail(s) },
@@ -81,9 +81,9 @@ function renderDetail(book: DetailBook, extra: ShopAnswer): void {
     el("p", { class: "detail-by" }, ...personLinks(b.authors, "author", b, 4)),
     narrator ? el("p", { class: "muted small" }, t("gelesen von"), " ", ...personLinks(b.narrators, "narrator", b, 3)) : null,
     el("div", { class: "tag-row" }, genreTag(b), langTag(b)),
+    missed === "gone" ? el("p", { class: "muted small" }, t("Audible führt dieses Buch nicht mehr.")) : null,
     description ? el("p", { class: "detail-blurb" }, description)
-      : extra === "gone" ? el("p", { class: "muted small" }, t("Audible führt dieses Buch nicht mehr."))
-        : extra === null && knownAtAudible(b) ? el("p", { class: "muted small" }, t("Die Beschreibung konnte gerade nicht geladen werden.")) : null,
+      : missed === "away" && knownAtAudible(b) ? el("p", { class: "muted small" }, t("Die Beschreibung konnte gerade nicht geladen werden.")) : null,
     detailFacts(b, loaded?.book.owned?.file),
     el("div", { class: "detail-acts" }, requestButton(b),
       b.url ? el("a", { class: "btn small ghost", href: b.url, target: "_blank", rel: "noopener noreferrer" }, "Audible") : null,
@@ -120,19 +120,21 @@ async function loadDetail(b: DetailBook): Promise<void> {
   const key = `${b.asin}|${b.region || ""}`;
   const token = ++detail.token;
   const kept = detail.cache.get(key);
-  let res: DetailAnswer | "gone" | undefined = kept && Date.now() - kept.at < DETAIL_FRESH ? kept.res : undefined;
+  let res = kept && Date.now() - kept.at < DETAIL_FRESH ? kept.res : undefined;
   if (!res) {
+    // the path of a library book: what its files know comes along when the shop has no answer
+    const path = b.owned?.path ? `&path=${encodeURIComponent(b.owned.path)}` : "";
     try {
-      res = await api<DetailAnswer>("GET", `/api/book/detail?asin=${encodeURIComponent(b.asin || "")}&region=${encodeURIComponent(b.region || "")}`,
+      res = await api<DetailAnswer>("GET", `/api/book/detail?asin=${encodeURIComponent(b.asin || "")}&region=${encodeURIComponent(b.region || "")}${path}`,
         undefined, { key: "bookdetail" });
-    } catch (e) {
-      // the book is shown with what the list knew – and whether the shop is away or has dropped it
-      res = e instanceof ApiError && e.gone ? "gone" : undefined;
+    } catch (e) {                                 // the book is shown with what the list and its files know
+      const answer = e instanceof ApiError ? e.data : {};
+      res = { book: (answer.book || {}) as DetailBook, similar: [], region: "", missed: answer.gone === true ? "gone" : "away" };
     }
-    if (res) detail.cache.set(key, { at: Date.now(), res });
+    if (res.missed !== "away") detail.cache.set(key, { at: Date.now(), res });      // an unreachable shop is asked again next time
   }
   if (token !== detail.token || detail.current !== b) return;
-  renderDetail(b, res || null);
+  renderDetail(b, res);
 }
 
 /** Show a book in the column (wide) or the sheet (narrow). */

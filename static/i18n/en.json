@@ -2393,5 +2393,6 @@
  "Kopie unvollständig: {path}": "Incomplete copy: {path}",
  "metadata.json nicht geschrieben: {error}": "metadata.json not written: {error}",
  "Wartet, bis die Bibliothek erreichbar ist": "Waiting until the library can be reached",
- "Zum Abbrechen zu spät – das Hörbuch ist schon abgelegt": "Too late to cancel – the audiobook is filed already"
+ "Zum Abbrechen zu spät – das Hörbuch ist schon abgelegt": "Too late to cancel – the audiobook is filed already",
+ "Audible führt dieses Buch nicht mehr": "Audible no longer carries this book"
 }

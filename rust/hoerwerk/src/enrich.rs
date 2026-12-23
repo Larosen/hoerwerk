@@ -151,16 +151,12 @@ fn candidate(app: &App, entry: &Value, file: &Path, book: &Value, auto: bool) ->
     // an ISBN in the ASIN field is no Audible link: the book is looked up by its ISBN, title and length instead
     if !asin.is_empty() && crate::isbn::in_asin(asin).is_none() {
         // the edition is known: the book's own ASIN – unless the length says the file is another recording
-        let gone = t(
-            "ASIN {asin} im Audible-Shop ({region}) nicht gefunden",
-            &[("asin", asin), ("region", &region)],
-        );
-        match app.providers.client.product(asin, &region) {
-            Ok(p) if crate::health::runtime_off(dur, p["runtime_min"].as_i64().unwrap_or(0)) => return Ok(None),
-            Ok(p) => return Ok(Some(p)),
+        match app.providers.client.product_or_gone(asin, &region) {
+            Ok(Some(p)) if crate::health::runtime_off(dur, p["runtime_min"].as_i64().unwrap_or(0)) => return Ok(None),
+            Ok(Some(p)) => return Ok(Some(p)),
             // an ASIN the shop does not know (taken off the shop, another region, an ISBN in the tag): no trouble
             // with the net – the edition is looked for by title, author and length like for a book without one
-            Err(e) if e.0 == gone => {}
+            Ok(None) => {}
             Err(e) => return Err(e.0),
         }
     }
@@ -183,13 +179,22 @@ fn lookup_hints(entry: &Value, book: &Value, dur: f64) -> Value {
     let isbn = crate::isbn::find_in(&[s(book, "isbn"), s(entry, "isbn")])
         .or_else(|| crate::isbn::in_asin(s(entry, "asin")))
         .map_or(Value::Null, |i| json!(i));
-    // "Frühling der Revolution (Ungekürzt)": compared without the clutter the shop titles are cleaned of as well
-    let title = audible::tidy_title(s(entry, "title"));
+    // the same search text as for "Neu zuordnen"
+    let first = |v: &Value| {
+        v["authors"]
+            .as_array()
+            .and_then(|a| a.first())
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    };
+    let author = first(entry).or_else(|| first(book)).unwrap_or_default();
+    let text = audible::search_text(s(entry, "title"), &author);
+    let path = s(entry, "path");
     json!({
         // no ASIN: the lookup is to find the edition by title and length (a linked one may be the wrong one)
         "isbn": isbn,
-        "title": title, "author": entry["authors"].as_array().and_then(|a| a.first()).cloned().unwrap_or(Value::Null),
-        "duration": dur, "query": format!("{title} {}", book["authors"].as_array().and_then(|a| a.first()).and_then(Value::as_str).unwrap_or("")),
+        "title": text.title, "short_title": text.short_title, "author": text.author,
+        "duration": dur, "query": text.query, "folder": path.rsplit('/').next().unwrap_or(path),
     })
 }
 
