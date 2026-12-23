@@ -183,13 +183,22 @@ fn lookup_hints(entry: &Value, book: &Value, dur: f64) -> Value {
     let isbn = crate::isbn::find_in(&[s(book, "isbn"), s(entry, "isbn")])
         .or_else(|| crate::isbn::in_asin(s(entry, "asin")))
         .map_or(Value::Null, |i| json!(i));
-    // "Frühling der Revolution (Ungekürzt)": compared without the clutter the shop titles are cleaned of as well
-    let title = audible::tidy_title(s(entry, "title"));
+    // the same search text as for "Neu zuordnen"
+    let first = |v: &Value| {
+        v["authors"]
+            .as_array()
+            .and_then(|a| a.first())
+            .and_then(Value::as_str)
+            .map(str::to_string)
+    };
+    let author = first(entry).or_else(|| first(book)).unwrap_or_default();
+    let text = audible::search_text(s(entry, "title"), &author);
+    let path = s(entry, "path");
     json!({
         // no ASIN: the lookup is to find the edition by title and length (a linked one may be the wrong one)
         "isbn": isbn,
-        "title": title, "author": entry["authors"].as_array().and_then(|a| a.first()).cloned().unwrap_or(Value::Null),
-        "duration": dur, "query": format!("{title} {}", book["authors"].as_array().and_then(|a| a.first()).and_then(Value::as_str).unwrap_or("")),
+        "title": text.title, "short_title": text.short_title, "author": text.author,
+        "duration": dur, "query": text.query, "folder": path.rsplit('/').next().unwrap_or(path),
     })
 }
 

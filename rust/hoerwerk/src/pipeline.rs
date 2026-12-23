@@ -1037,6 +1037,13 @@ fn s<'a>(v: &'a Value, k: &str) -> &'a str {
     v[k].as_str().unwrap_or("")
 }
 
+/// The job's search text: what the review's search field shows stays short, the whole of it is kept for the search.
+fn set_query(hints: &mut Value, query: &str) {
+    let short = audible::short_query(query);
+    hints["long_query"] = json!(if short == query { "" } else { query });
+    hints["query"] = json!(short);
+}
+
 impl Pipeline {
     pub fn new(inbox: &Path, library: &Path, work_dir: &Path) -> Self {
         Pipeline {
@@ -1582,6 +1589,11 @@ impl Pipeline {
         let mut hints = slot.lock().hints.clone();
         let cq = audible::clean_query(query);
         hints["query"] = json!(if cq.is_empty() { query.to_string() } else { cq });
+        // taken as typed: nothing is searched but that, and nothing of the files' own searches
+        hints["literal"] = json!(true);
+        hints["long_query"] = json!("");
+        hints["short_title"] = json!("");
+        hints["alt_query"] = json!("");
         hints["title"] = json!("");
         hints["author"] = json!("");
         hints["asin"] = json!(audible::find_asin(&[query]));
@@ -2838,8 +2850,14 @@ impl Pipeline {
             .unwrap_or("")
             .trim()
             .to_string();
-        let query = if !album.is_empty() && !author.is_empty() {
-            audible::clean_query(&format!("{album} {author}"))
+        let various = matches!(
+            author.to_lowercase().as_str(),
+            "various artists" | "various" | "unknown" | "unbekannt"
+        );
+        // the same search text as for "Daten ergänzen": tidied title and first author
+        let text = (!album.is_empty()).then(|| audible::search_text(&album, if various { "" } else { &author }));
+        let query = if let Some(t) = text.as_ref().filter(|_| !author.is_empty()) {
+            t.query.clone()
         } else if origin == "library" {
             // Author/Series/NN - Title: the whole path says more than the last folder
             audible::clean_query(
@@ -2854,10 +2872,6 @@ impl Pipeline {
         } else {
             audible::clean_query(&folder_name)
         };
-        let various = matches!(
-            author.to_lowercase().as_str(),
-            "various artists" | "various" | "unknown" | "unbekannt"
-        );
         let narrator = [s(&tags, "composer"), s(&tags, "narrator")]
             .into_iter()
             .find(|x| !x.is_empty())
@@ -2865,16 +2879,20 @@ impl Pipeline {
             .trim()
             .to_string();
         let mut hints = json!({
-            "query": query, "title": if album.is_empty() { String::new() } else { audible::clean_query(&album) },
+            "query": query, "title": text.as_ref().map_or("", |t| t.title.as_str()),
+            "short_title": text.as_ref().map_or("", |t| t.short_title.as_str()),
             "author": if various { String::new() } else { author.clone() }, "narrator": narrator,
             "asin": audible::find_asin(&[s(&tags, "asin"), s(&tags, "audible_asin"), &name]), "duration": duration, "folder": folder_name,
             // an ISBN in the tags (or an ISBN-10 in the ASIN tag, the barcode of a CD): looked up by the number first
             "isbn": crate::isbn::find_in(&[s(&tags, "isbn"), s(&tags, "barcode"), s(&tags, "upc"), s(&tags, "ean")])
                 .or_else(|| crate::isbn::in_asin(s(&tags, "asin"))),
         });
+        // a folder or path as search text can be long: the search field gets its beginning, the search the rest
+        set_query(&mut hints, &query);
         if let Some((title, query)) = season_hint(&album, &folder_name) {
             hints["title"] = json!(title);
-            hints["query"] = json!(query);
+            hints["short_title"] = json!("");
+            set_query(&mut hints, &query);
         }
         let mut notes: Vec<String> = Vec::new();
         if let Some(why) = order_doubt(&files, &infos) {
@@ -2893,13 +2911,14 @@ impl Pipeline {
             } else {
                 s(p, "author").to_string()
             };
-            let q = audible::clean_query(&format!("{title} {pa}"));
+            let text = audible::search_text(&title, &pa);
+            hints["short_title"] = json!(text.short_title);
             hints["title"] = json!(title);
             hints["author"] = json!(pa);
             hints["series"] = json!(s(p, "series"));
             hints["series_position"] = p["volume"].clone();
-            if !q.is_empty() {
-                hints["query"] = json!(q);
+            if !text.query.is_empty() {
+                set_query(&mut hints, &text.query);
             }
             let vol = if p["volume"].is_null() {
                 "?".to_string()
@@ -2920,6 +2939,9 @@ impl Pipeline {
                     if !s(g, k).is_empty() {
                         hints[k] = g[k].clone();
                     }
+                }
+                if !s(g, "title").is_empty() {
+                    hints["short_title"] = json!(audible::search_text(s(g, "title"), s(g, "author")).short_title);
                 }
                 let what = [s(g, "title"), s(g, "query"), s(g, "asin")]
                     .into_iter()
@@ -2993,7 +3015,16 @@ impl Pipeline {
         files.retain(|f| !copies.iter().any(|(c, _)| c == f));
         let j_notes = skip_notes(&copies);
         let first = probe_cached(&source.join(&files[0]));
-        let season = season_hint(s(&first["tags"], "album").trim(), &folder_name);
+        let album = s(&first["tags"], "album").trim().to_string();
+        let season = season_hint(&album, &folder_name);
+        // read before the search text was made of the first author alone
+        let tag_author = [s(&first["tags"], "album_artist"), s(&first["tags"], "artist")]
+            .into_iter()
+            .find(|x| !x.is_empty())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let old_query = audible::clean_query(&format!("{album} {tag_author}"));
         let duration = (!copies.is_empty()).then(|| {
             files
                 .iter()
@@ -3006,9 +3037,16 @@ impl Pipeline {
             j.duration = d;
             j.hints["duration"] = json!(d);
         }
+        if !album.is_empty() && !tag_author.is_empty() && j.hint("query") == old_query {
+            let text = audible::search_text(&album, &tag_author);
+            j.hints["title"] = json!(text.title);
+            j.hints["short_title"] = json!(text.short_title);
+            set_query(&mut j.hints, &text.query);
+        }
         if let Some((title, query)) = season {
             j.hints["title"] = json!(title);
-            j.hints["query"] = json!(query);
+            j.hints["short_title"] = json!("");
+            set_query(&mut j.hints, &query);
         }
         for n in j_notes {
             j.info(&n);
@@ -3063,11 +3101,12 @@ impl Pipeline {
             } else {
                 author
             };
-            let query = audible::clean_query(&who);
+            let query = audible::clean_query(audible::first_author(&who));
             if query.is_empty() {
                 return None;
             }
-            let more = audible::lookup(client, &json!({"query": query, "duration": duration}), region, 25).ok()?;
+            let hints = json!({"query": query, "duration": duration, "literal": true});
+            let more = audible::lookup(client, &hints, region, 25).ok()?;
             fits = fitting(&more);
         }
         if fits.len() != 1 {
@@ -3655,11 +3694,10 @@ impl Pipeline {
     fn search_by_content(&self, app: &Arc<App>, slot: &JobRef, region: &str, fallback: bool) -> Vec<Value> {
         let (author, query, name, hints) = {
             let j = slot.lock();
-            let q = if j.hint("query").is_empty() {
-                audible::clean_query(&j.name)
-            } else {
-                j.hint("query")
-            };
+            let q = [j.hint("long_query"), j.hint("query")]
+                .into_iter()
+                .find(|q| !q.is_empty())
+                .unwrap_or_else(|| audible::clean_query(&j.name));
             (Self::folder_author(&j), q, j.name.clone(), j.hints.clone())
         };
         let queries = audible::content_queries(&query, &author, 8);
@@ -3672,6 +3710,9 @@ impl Pipeline {
                 tried += 1;
                 let mut h = hints.clone();
                 h["query"] = json!(q);
+                h["literal"] = json!(true);
+                h["long_query"] = json!("");
+                h["short_title"] = json!("");
                 h["title"] = json!("");
                 h["author"] = json!(author);
                 h["asin"] = Value::Null;
