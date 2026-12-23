@@ -2,12 +2,15 @@
 
 import http.server
 import json
+import os
 import threading
 import time
 import unittest
 import urllib.parse
 
-from test_contract import ContractTest
+import test_contract
+from harness import OWN, FakeMediaServers, quote
+from test_contract import ContractTest, age
 
 
 class Hidden(ContractTest):
@@ -105,3 +108,34 @@ class History(ContractTest):
     def test_a_big_audiobookshelf_library_is_read(self):
         recent = self.heard("abs", "abs-test", {"abs": {"url": self.fake.url, "token": "geheim", "library": "lib-books"}})
         self.assertEqual((recent["errors"], recent["books"]), ([], 1), recent)
+
+
+class PlexTrash(ContractTest):
+    TAGS, job, book = test_contract.Processing.TAGS, test_contract.Processing.job, test_contract.Processing.book
+
+    def test_a_refused_trash_does_not_keep_the_dates_back(self):
+        """Plex reads the files, then refuses to empty its trash: the reworked book gets its file dates back all the
+        same – Plex has read it, and the next scan would fail at the trash again."""
+        fake = FakeMediaServers()
+        self.addCleanup(fake.close)
+        self.addCleanup(self.admin.call, "PUT", "/api/sources", {"plex": {"url": ""}})
+        fake.broken.add("/library/sections/7/emptyTrash")
+        self.admin.call("PUT", "/api/sources", {"plex": {"url": fake.url, "token": "geheim", "section": "7",
+                                                         "empty_trash": True}})
+        self.book("Anna Autorin - Papierkorb", "Papierkorb")
+        job = self.job("Anna Autorin - Papierkorb")
+        self.assertEqual(job["status"], "done", job)
+
+        def tried():
+            return sum(c[1] == "/library/sections/7/emptyTrash" for c in fake.calls)
+        self.admin.wait(tried, 75, what="trash after filing")
+        folder, before = os.path.dirname(job["dest"]), tried()
+        old = age(folder)
+        rel = os.path.relpath(folder, self.server.library)
+        jpeg = b"\xff\xd8\xff\xe0" + b"\x00" * 64 + b"\xff\xd9"
+        status, _, body = self.server.request("PUT", f"/api/library/cover?path={quote(rel)}", raw=jpeg,
+                                              headers={**OWN, "Content-Type": "application/octet-stream"},
+                                              cookie=self.admin.cookie)
+        self.assertEqual(status, 200, body)
+        self.admin.wait(lambda: tried() > before, 75, what="trash after the new cover")
+        self.admin.wait(lambda: abs(os.stat(job["dest"]).st_mtime - old) < 1 or None, 30, what="dates put back on disk")
