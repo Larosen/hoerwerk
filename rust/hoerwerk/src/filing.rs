@@ -215,16 +215,10 @@ pub fn reuse_existing_where(root: &Path, folder: &Path, fit: &dyn Fn(&str) -> bo
     current
 }
 
-/// `Titel` -> `Titel (2)` if the folder already holds an audiobook.
+/// `Titel` -> `Titel (2)` if there is any audio in or below the folder already: a book on discs or in another format
+/// is a book, too.
 pub fn unique_folder(path: &Path) -> PathBuf {
-    let taken = |p: &Path| {
-        std::fs::read_dir(p).is_ok_and(|rd| {
-            rd.flatten().any(|e| {
-                let n = e.file_name().to_string_lossy().to_lowercase();
-                n.ends_with(".m4b") || n.ends_with(".m4a") || n.ends_with(".mp3")
-            })
-        })
-    };
+    let taken = |p: &Path| p.is_dir() && crate::library::has_audio(p);
     if !taken(path) {
         return path.to_path_buf();
     }

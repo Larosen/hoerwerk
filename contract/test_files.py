@@ -342,5 +342,30 @@ class Replace(FilesTest):
         self.assertFalse([p for p in seen[0].split(os.sep) if p.startswith(".")], "it is hidden: " + seen[0])
 
 
+class Occupied(FilesTest):
+    """A new book never goes into the folder of a book that is there – whatever its format or layout."""
+
+    def prepare(self, lib: str) -> None:
+        tags = {"artist": "Hanna Autorin", "album_artist": "Hanna Autorin", "album": "Ganz anders"}
+        tone(os.path.join(lib, "Hanna Autorin", "Scheiben", "CD1", "01.mp3"), 1.0, tags)
+        tone(os.path.join(lib, "Hanna Autorin", "Flach", "01.flac"), 1.2, tags)
+
+    def test_a_book_on_discs_or_in_another_format_takes_its_folder(self):
+        self.scanned(2)
+        before = inventory(self.s.dir)
+        for title in ("Scheiben", "Flach"):
+            name = f"Hanna Autorin - {title}"
+            deliver(self.s.inbox, name, {"01.mp3": {"artist": "Hanna Autorin", "album_artist": "Hanna Autorin",
+                                                    "album": title}})
+            job = self.job(name)
+            if job["status"] == "review":
+                self.admin.call("POST", f'/api/audiobooks/{job["id"]}/duplicate', {"action": "keep"})
+                job = self.job(name, until=("done", "failed"))
+            self.assertEqual(job["status"], "done", job)
+            self.assertEqual(job["dest"], self.path("Hanna Autorin", f"{title} (2)", f"{title}.m4b"))
+        shutil.rmtree(os.path.join(self.s.inbox, "_fertig"))
+        self.assertNothingLost(before)
+
+
 if __name__ == "__main__":
     unittest.main()
