@@ -392,6 +392,7 @@ interface LibraryCheck {
   chapters?: BatchStatus;
   /** missing details of many books added on the server, one after the other */
   enrich?: BatchStatus;
+  folders?: FolderRun;
 }
 
 /** The sort keys of the library, short, each with the sort word for ascending / descending (a "-" in front reverses).
@@ -1359,6 +1360,7 @@ async function loadCheck(): Promise<void> {
   try {
     const renaming = !!books.check?.chapters?.running;
     const enriching = !!books.check?.enrich?.running;
+    const moving = !!books.check?.folders?.running;
     books.check = await api<LibraryCheck>("GET", "/api/library/check", undefined, { key: "libcheck" });
     const ch = books.check.chapters;
     if (renaming && ch && !ch.running) {
@@ -1370,26 +1372,37 @@ async function loadCheck(): Promise<void> {
       toast(t("{n} Angaben ergänzt", { n: en.changed }));
       if (en.failed) toast(plural(en.failed, t("1 Hörbuch ließ sich nicht ergänzen – Details im Protokoll"), t("{n} Hörbücher ließen sich nicht ergänzen – Details im Protokoll", { n: en.failed })), true);
     }
+    const run = books.check.folders;
+    if (run?.running && $<HTMLDialogElement>("#foldersDialog").dataset.run) showFolderRun(run);
+    if (moving && run && !run.running) folderRunEnded(run);
     books.ratings = await api<LibraryRatings>("GET", "/api/library/ratings", undefined, { key: "libratings" });
     renderTiles();
     clearTimeout(books.checkTimer);
     const going = (): boolean => !!books.check?.running || !!books.ratings?.running || !!books.check?.autofix.running
-      || !!books.check?.chapters?.running || !!books.check?.enrich?.running;
+      || !!books.check?.chapters?.running || !!books.check?.enrich?.running || !!books.check?.folders?.running;
     if (going()) {
+      const movingNow = !!books.check?.folders?.running;
       books.checkTimer = setTimeout(async () => {
         await loadCheck();
-        loadLibraryBooks();                                      // the numbers (and the books) change as it goes
-      }, going() && books.check?.autofix.running ? 8000 : 4000);
+        // the numbers (and the books) change as it goes – but moving reloads the list once, at its end
+        if (!movingNow) loadLibraryBooks();
+      }, movingNow ? 1500 : books.check?.autofix.running ? 8000 : 4000);
     }
-  } catch (e) { toast(errMsg(e), true); }
+  } catch (e) {
+    toast(errMsg(e), true);
+    // a run of moves is followed to its end, also over a hiccup
+    if (books.check?.folders?.running) books.checkTimer = setTimeout(() => { void loadCheck(); }, 4000);
+  }
 }
 
 function renderTiles(): void {
   const box = document.getElementById("libTiles");
   const c = books.check;
   if (!box || !c) return;
-  const busy = c.running || !!books.ratings?.running || c.autofix.running || !!c.chapters?.running || !!c.enrich?.running;
-  const status = c.chapters?.running ? t("Benennt Kapitel um {done}/{total}", { done: c.chapters.done, total: c.chapters.total })
+  const busy = c.running || !!books.ratings?.running || c.autofix.running || !!c.chapters?.running || !!c.enrich?.running
+    || !!c.folders?.running;
+  const status = c.folders?.running ? t("Verschiebt Ordner {done}/{total}", { done: c.folders.done, total: c.folders.total })
+    : c.chapters?.running ? t("Benennt Kapitel um {done}/{total}", { done: c.chapters.done, total: c.chapters.total })
     : c.enrich?.running ? t("Ergänzt {done}/{total}", { done: c.enrich.done, total: c.enrich.total })
     : c.running ? t("Prüft {done}/{total}", { done: c.done, total: c.total })
     : c.autofix.running ? t("Ordnet zu {done}/{total}", { done: c.autofix.done, total: c.autofix.total })
@@ -1452,9 +1465,10 @@ function renderTiles(): void {
         plural(books.libCleanup.length, t("Doppelte Dateien & Reste entfernen (1)"), t("Doppelte Dateien & Reste entfernen ({n})", { n: books.libCleanup.length }))) : null,
       el("span", { class: "muted small" }, t("Von zwei Fassungen bleibt die vollständigere: M4B, mit Audible-Verknüpfung, mit Cover, in besserem Zustand, die neuere. Doppelte Dateien und Reste von Programmen (.tmp, .part, accessTest) können aus dem Ordner – das Hörbuch bleibt.")))
     : null;
-  const folderGuide = books.libIssue === "folders" && openTile && openTile.count > 0
+  const folderGuide = books.libIssue === "folders" && (c.folders?.running || (openTile && openTile.count > 0))
     ? el("div", { class: "tiles-guided" },
-      el("button", { type: "button", class: "btn small primary", onclick: () => { void previewFolders(); } }, icon("check"), t("Vorschau ansehen …")),
+      el("button", { type: "button", class: "btn small primary", onclick: () => { void previewFolders(); } }, icon("check"),
+        c.folders?.running ? t("Fortschritt ansehen …") : t("Vorschau ansehen …")),
       el("span", { class: "muted small" }, t("Nichts wird von selbst verschoben: Erst siehst du, wo jedes Buch liegt und wohin es käme.")))
     : null;
   // nothing to tidy up and nothing running: no box at all
@@ -1618,6 +1632,36 @@ async function deleteSelected(): Promise<void> {
 
 interface FolderMove { path: string; target: string; title: string; reasons: string[]; conflict: { code: string; other: string } | null }
 
+/** Books moving (or the last run of it): the server moves them one after the other, also with the page closed. */
+interface FolderRun { running: boolean; done: number; total: number; moved: number; failed: number; errors: { path: string; error: string }[] }
+
+/** How a run of moves is shown: in the open dialog while it goes, the result when it ends. */
+function showFolderRun(run: FolderRun): void {
+  const d = $<HTMLDialogElement>("#foldersDialog");
+  d.dataset.run = "1";
+  $("#foldersProblems").replaceChildren();
+  $<HTMLButtonElement>("#foldersApply").hidden = true;
+  $("#foldersCancel").textContent = t("Schließen");
+  const bar = el("progress", { max: run.total, value: run.done, "aria-label": t("Verschieben") });
+  $("#foldersBody").replaceChildren(el("li", { class: "folder-run", role: "status" },
+    el("b", {}, t("{done} von {total} verschoben", { done: run.done, total: run.total })), bar,
+    el("p", { class: "muted small" }, t("Du kannst das Fenster schließen: Es geht im Hintergrund weiter."))));
+}
+
+/** A run of moves ended: say what came of it, once, and load list and tiles again. */
+function folderRunEnded(run: FolderRun): void {
+  const d = $<HTMLDialogElement>("#foldersDialog");
+  if (run.moved) toast(plural(run.moved, t("1 Buch verschoben"), t("{n} Bücher verschoben", { n: run.moved })));
+  const problems = run.errors.map((f) => `${f.path}: ${f.error}`);
+  if (d.open && d.dataset.run) {
+    if (problems.length) void previewFolders([], problems);
+    else d.close();
+  } else if (run.failed) {
+    toast(plural(run.failed, t("1 Buch ließ sich nicht verschieben – Details im Protokoll"), t("{n} Bücher ließen sich nicht verschieben – Details im Protokoll", { n: run.failed })), true);
+  }
+  loadLibraryBooks();
+}
+
 /** A sentence that names a folder: the folder stands as its own element (it is what somebody called it, not text of the app). */
 function withPath(text: string, path: string): (string | Node)[] {
   const at = path ? text.indexOf(path) : -1;
@@ -1629,24 +1673,31 @@ function folderConflict(c: { code: string; other: string }): string {
   if (c.code === "same") return t("Ein anderes Buch soll an dieselbe Stelle: {path}", { path: c.other });
   if (c.code === "nested") return t("Im Ordner liegt noch ein anderes Buch: {path}", { path: c.other });
   if (c.code === "inside") return t("Das Ziel liegt im Ordner selbst");
+  if (c.code === "swapped") return t("In den Angaben sind Autor und Titel vertauscht – erst neu zuordnen");
   return t("Der Ordner ist eine Verknüpfung");
 }
 
-/** The preview of the task "Ordner": old and new place of every book (or of the chosen ones); what is ticked moves
- *  when the button is pressed, and only there – a conflict is named and cannot be ticked. */
+/** The preview of the task "Ordner": old and new place of every book (or of the chosen ones), what cannot move first;
+ *  what is ticked moves when the button is pressed, and only there. While books move, how far that is instead. */
 async function previewFolders(only: string[] = [], problems: string[] = []): Promise<void> {
   const d = $<HTMLDialogElement>("#foldersDialog");
   const list = $("#foldersBody");
   const go = $<HTMLButtonElement>("#foldersApply");
   let shown: FolderMove[] = [];
-  const picked = (): FolderMove[] => shown.filter((m) => list.querySelector<HTMLInputElement>(`input[value="${CSS.escape(m.path)}"]`)?.checked);
+  const boxes = (): HTMLInputElement[] => [...list.querySelectorAll<HTMLInputElement>(".folder-move input:not(:disabled)")];
+  const picked = (): FolderMove[] => shown.filter((m) => boxes().some((b) => b.checked && b.value === m.path));
   const count = (): void => {
     const n = picked().length;
     go.disabled = !n;
     go.textContent = n ? plural(n, t("1 Buch verschieben"), t("{n} Bücher verschieben", { n })) : t("Verschieben");
+    const all = list.querySelector<HTMLInputElement>(".folder-all input");
+    if (all) { all.checked = n === boxes().length; all.indeterminate = n > 0 && n < boxes().length; }
   };
+  delete d.dataset.run;
+  go.hidden = false;
   go.disabled = true;
   go.textContent = t("Verschieben");
+  $("#foldersCancel").textContent = t("Abbrechen");
   $("#foldersProblems").replaceChildren(...problems.map((p) => el("p", { class: "err" }, p)));
   list.replaceChildren();
   if (!d.open) d.showModal();
@@ -1655,31 +1706,61 @@ async function previewFolders(only: string[] = [], problems: string[] = []): Pro
     if (!moves.length) return;
     go.disabled = true;                              // a second click moves nothing twice
     try {
-      const res = await api<{ moved: { path: string }[]; failed: { path: string; error: string }[] }>("POST", "/api/library/folders", { moves });
-      if (res.moved.length) toast(plural(res.moved.length, t("1 Buch verschoben"), t("{n} Bücher verschoben", { n: res.moved.length })));
+      const res = await api<{ moved: { path: string }[]; failed: { path: string; error: string }[]; running: boolean; done: number; total: number }>("POST", "/api/library/folders", { moves });
       books.libPicked.clear();
       updateLibBar();
+      if (res.running) {
+        // it takes longer: the tiles and this window show how far it is, one reload at the end (see loadCheck)
+        const run: FolderRun = { running: true, done: res.done, total: res.total, moved: res.moved.length, failed: res.failed.length, errors: res.failed };
+        if (books.check) books.check.folders = run;
+        showFolderRun(run);
+        renderTiles();
+        loadCheck();
+        return;
+      }
+      if (res.moved.length) toast(plural(res.moved.length, t("1 Buch verschoben"), t("{n} Bücher verschoben", { n: res.moved.length })));
       loadLibraryBooks();
       loadCheck();
       if (res.failed.length) await previewFolders(only, res.failed.map((f) => `${f.path}: ${f.error}`));
       else d.close();
     } catch (e) { toast(errMsg(e), true); count(); }
   };
+  const row = (m: FolderMove): HTMLLIElement => {
+    const box = el("input", { type: "checkbox", value: m.path });
+    box.checked = !m.conflict;
+    box.disabled = !!m.conflict;
+    box.addEventListener("change", count);
+    const why = m.reasons.map((r) => findingText("folder_" + r)).filter(Boolean).join(" · ");
+    return el("li", { class: "folder-move" + (m.conflict ? " blocked" : "") },
+      el("label", { class: "check" }, box, el("b", {}, m.title || m.path)),
+      el("dl", {}, el("dt", {}, t("Jetzt")), el("dd", { class: "user-text" }, m.path),
+        m.target ? [el("dt", {}, t("Neu")), el("dd", { class: "user-text" }, m.target)] : null),
+      el("p", { class: "muted small" }, why),
+      m.conflict ? el("p", { class: "err small" }, ...withPath(folderConflict(m.conflict), m.conflict.other)) : null,
+      m.conflict?.code === "swapped" ? el("button", { type: "button", class: "btn small", onclick: () => {
+        d.close();
+        void correctLibraryBook({ path: m.path, title: m.title } as LibraryBook);
+      } }, icon("pencil"), t("Neu zuordnen")) : null);
+  };
   await loadList(list, async () => {
-    const res = await api<{ items: FolderMove[] }>("GET", "/api/library/folders", undefined, { key: "folders" });
+    const res = await api<{ items: FolderMove[]; run?: FolderRun }>("GET", "/api/library/folders", undefined, { key: "folders" });
+    if (res.run) {
+      showFolderRun(res.run);
+      if (books.check) books.check.folders = res.run;
+      loadCheck();
+      return;
+    }
     shown = only.length ? res.items.filter((m) => only.includes(m.path)) : res.items;
-    list.replaceChildren(...shown.map((m) => {
-      const box = el("input", { type: "checkbox", value: m.path });
-      box.checked = !m.conflict;
-      box.disabled = !!m.conflict;
-      box.addEventListener("change", count);
-      const why = m.reasons.map((r) => findingText("folder_" + r)).filter(Boolean).join(" · ");
-      return el("li", { class: "folder-move" + (m.conflict ? " blocked" : "") },
-        el("label", { class: "check" }, box, el("b", {}, m.title || m.path)),
-        el("dl", {}, el("dt", {}, t("Jetzt")), el("dd", { class: "user-text" }, m.path), el("dt", {}, t("Neu")), el("dd", { class: "user-text" }, m.target)),
-        el("p", { class: "muted small" }, why),
-        m.conflict ? el("p", { class: "err small" }, ...withPath(folderConflict(m.conflict), m.conflict.other)) : null);
-    }));
+    const blocked = shown.filter((m) => m.conflict);
+    const free = shown.filter((m) => !m.conflict);
+    const all = el("input", { type: "checkbox" });
+    all.addEventListener("change", () => { for (const b of boxes()) b.checked = all.checked; count(); });
+    list.replaceChildren(...[
+      blocked.length ? el("li", { class: "folder-note muted small" }, t("Diese Bücher bleiben vorerst, wo sie sind – bei jedem steht, warum. Ist das behoben, lassen sie sich verschieben. Mit „Passt so“ in der Liste bleiben sie für immer, wo sie sind.")) : null,
+      ...blocked.map(row),
+      free.length > 1 ? el("li", { class: "folder-all" }, el("label", { class: "check" }, all, el("span", {}, t("Alle {n} auswählen", { n: free.length })))) : null,
+      ...free.map(row),
+    ].filter((x): x is HTMLLIElement => !!x));
     if (!shown.length) list.replaceChildren(el("li", { class: "empty" }, t("Hier gibt es nichts mehr aufzuräumen.")));
     count();
   }, { count: 3 });

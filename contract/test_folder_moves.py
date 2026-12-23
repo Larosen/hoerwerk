@@ -148,8 +148,8 @@ class OddNames(unittest.TestCase):
     def setUp(self):
         self.s = Server()
         lib = self.s.library
-        m4b(os.path.join(lib, "Paul Autor - Das zweite Messer", "a.m4b"), "Das zweite Messer - CD 01",
-            "Das zweite Messer - Paul Autor")
+        m4b(os.path.join(lib, "Paul Autor - Der grüne Schlüssel", "a.m4b"), "Der grüne Schlüssel - CD 01",
+            "Der grüne Schlüssel - Paul Autor")
         m4b(os.path.join(lib, "Erika Muster - editor", "Sammlung", "a.m4b"), "Sammlung", "Erika Muster - editor")
         self.s.start()
         self.admin = Client(self.s, **ADMIN)
@@ -160,7 +160,7 @@ class OddNames(unittest.TestCase):
 
     def test_the_preview_says_what_it_cannot_know_and_names_folders_cleanly(self):
         plan = {i["path"]: i for i in self.admin.get("/api/library/folders")["items"]}
-        swapped = plan["Paul Autor - Das zweite Messer"]
+        swapped = plan["Paul Autor - Der grüne Schlüssel"]
         self.assertEqual((swapped["target"], swapped["conflict"]["code"]), ("", "swapped"))
         self.assertEqual(plan["Erika Muster - editor/Sammlung"]["target"], "Erika Muster/Sammlung")
         res = self.admin.call("POST", "/api/library/folders", moves([swapped]))

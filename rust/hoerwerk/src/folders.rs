@@ -266,7 +266,7 @@ pub fn propose(entries: &[Value], fine: &HashSet<String>, root: &Path, place: &d
     out
 }
 
-/// "Rachefrühling (Walter Pulaski 4)": the title without series and number, which have their own places in the template.
+/// "Herbstfrühling (Walter Muster 4)": the title without series and number, which have their own places in the template.
 fn series_once<'a>(title: &'a str, series: &str, nr: &str) -> &'a str {
     match title.rsplit_once(" (") {
         Some((head, tail))
@@ -651,9 +651,9 @@ mod tests {
         let book = |path: &str, title: &str, author: &str| json!({"path": path, "title": title, "authors": [author]});
         let books = [
             book(
-                "Paul Autor - Das zweite Messer",
-                "Das zweite Messer - CD 01",
-                "Das zweite Messer - Paul Autor",
+                "Paul Autor - Der grüne Schlüssel",
+                "Der grüne Schlüssel - CD 01",
+                "Der grüne Schlüssel - Paul Autor",
             ),
             // the same words as the folder, but nothing swapped: still not into itself
             book("Tom Autor - Buch", "Etwas Anderes", "Buch - Tom Autor"),
@@ -673,7 +673,7 @@ mod tests {
             got,
             [
                 want("Anna Autorin - Anna", "Anna Autorin/Anna", None),
-                want("Paul Autor - Das zweite Messer", "", Some("swapped")),
+                want("Paul Autor - Der grüne Schlüssel", "", Some("swapped")),
                 want("Tom Autor - Buch", "Buch - Tom Autor/Etwas Anderes", None),
             ]
         );
