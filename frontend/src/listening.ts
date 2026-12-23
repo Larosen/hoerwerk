@@ -29,8 +29,9 @@ async function openListening(): Promise<void> {
         el("span", {}, t("Verbunden mit dem Audiobookshelf-Konto „{name}“", { name: res.links.abs.name })),
         el("button", { type: "button", class: "btn small ghost", onclick: () => unlinkMine("abs") }, t("Trennen"))));
     } else {
-      const user = el("input", { type: "text", autocomplete: "off", spellcheck: "false", maxlength: "200" });
-      const pw = el("input", { type: "password", autocomplete: "off", maxlength: "500" });
+      // a sign-in at another service: Hörwerk's own name and password must not be filled in here
+      const user = el("input", { type: "text", spellcheck: "false", maxlength: "200", ...NO_FILL });
+      const pw = secretInput({ maxlength: "500" });
       const go = el("button", { type: "button", class: "btn small" }, t("Verbinden"));
       const submit = async (): Promise<void> => {
         go.disabled = true;

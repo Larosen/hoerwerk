@@ -135,6 +135,7 @@ async function saveSettings(): Promise<void> {
   for (const [k, v] of Object.entries(now)) if (v !== settingsBaseline[k]) data[k] = v;
   const ntfy = notifyChanges();             // the notifications of this form go with it: one save, all or nothing
   try {
+    if (!(await notifyKeepsKeys(ntfy))) return;
     const saved = await api<Settings>("PUT", "/api/settings", ntfy ? { ...data, ntfy } : data);
     state.settings = saved;
     showSettings(saved);                    // what the server stored (it may have cleaned the input), not what was typed

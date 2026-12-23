@@ -2345,5 +2345,7 @@
  "schicken und den Bot-Token hier eintragen.": "to it, then enter the bot token here.",
  "antippen und den eigenen Chat auswählen.": "– tap it and pick your own chat.",
  "öffnen,": "and send",
- "Bitte die ganze Adresse angeben, zum Beispiel {example}": "Please enter the whole address, for example {example}"
+ "Bitte die ganze Adresse angeben, zum Beispiel {example}": "Please enter the whole address, for example {example}",
+ "{names}: Die Adresse ändert sich, deshalb wird der gespeicherte Schlüssel gelöscht – er muss neu eingetragen werden. Trotzdem speichern?": "{names}: The address changes, so the saved key will be deleted – it has to be entered again. Save anyway?",
+ "{names}: Die Adressen ändern sich, deshalb werden die gespeicherten Schlüssel gelöscht – sie müssen neu eingetragen werden. Trotzdem speichern?": "{names}: The addresses change, so the saved keys will be deleted – they have to be entered again. Save anyway?"
 }
