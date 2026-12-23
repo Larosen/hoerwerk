@@ -1588,7 +1588,10 @@ impl Requests {
             }
             if r["status"] == "pending" || r["unapproved"] == true {
                 r["unapproved"] = Value::Null;
-                return Some((Some("pending"), t("{why} – wartet weiter auf Freigabe", &[("why", why)])));
+                return Some((
+                    Some("pending"),
+                    t("{why} – wartet weiter auf Freigabe", &[("why", why)]),
+                ));
             }
             let attempts = r["attempts"].as_i64().unwrap_or(0);
             if attempts >= MAX_ATTEMPTS {
@@ -2019,11 +2022,8 @@ impl Drop for Claim<'_> {
 
 /// Is `release` on the request's list of releases that went wrong?
 fn is_blocked(blocked: &Value, release: &str) -> bool {
-    blocked
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|b| b.as_str() == Some(release))
+    let list = blocked.as_array().into_iter().flatten().filter_map(Value::as_str);
+    releases::same_download(list, release)
 }
 
 /// Put a release on the request's block list (the newest 50 stay). False when there was nothing to add.
@@ -2461,7 +2461,10 @@ mod tests {
             let release = found["results"][0]["id"].as_str().unwrap().to_string();
             let out = e.app.requests.grab(&e.app, rid, &release, Some(&eva()), None);
             assert_eq!(out.err().map(|e| e.status), Some(403), "{status}");
-            let nzb = e.app.requests.grab_nzb(&e.app, rid, "x.nzb", b"<nzb><segment/></nzb>", Some(&eva()));
+            let nzb = e
+                .app
+                .requests
+                .grab_nzb(&e.app, rid, "x.nzb", b"<nzb><segment/></nzb>", Some(&eva()));
             assert_eq!(nzb.err().map(|e| e.status), Some(403), "{status}");
         }
         assert_eq!(e.calls("mode=add"), 0);
@@ -2471,8 +2474,11 @@ mod tests {
     fn a_failing_import_does_not_approve_a_request() {
         let e = env("unapproved", false);
         let rid = e.request("pending", searching());
-        e.app.requests.on_job(&e.app, &json!({"status": "failed", "error": "kaputt", "created": now(), "name": NAME,
-            "hints": {"request_id": rid}}));
+        e.app.requests.on_job(
+            &e.app,
+            &json!({"status": "failed", "error": "kaputt", "created": now(), "name": NAME,
+            "hints": {"request_id": rid}}),
+        );
         assert_eq!(e.get(rid)["status"], "pending", "{}", e.get(rid)["history"]);
         // the same when the download waiting for a check is thrown out of the inbox
         e.app.requests.reject_download(&e.app, rid, NAME, "gelöscht");
