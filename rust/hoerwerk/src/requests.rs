@@ -1827,7 +1827,7 @@ impl Requests {
         self.tell(app, &req, &t("Dein Hörbuch ist da", &[]), &label(&req));
     }
 
-    /// The requester's own ntfy topic (set in their account), if any.
+    /// The requester's own ntfy topic and Telegram chat (set in their account), if any.
     fn tell(&self, app: &App, req: &Value, title: &str, message: &str) {
         let Some(uid) = req["user_id"].as_i64() else { return };
         let prefs: Option<String> = app
@@ -1835,13 +1835,17 @@ impl Requests {
             .lock()
             .query_row("SELECT prefs FROM users WHERE id=?", [uid], |r| r.get(0))
             .ok();
-        let topic = prefs
+        let prefs = prefs
             .and_then(|p| serde_json::from_str::<Value>(&p).ok())
-            .and_then(|p| p["ntfy_topic"].as_str().map(str::to_string));
-        if let Some(topic) = topic.filter(|t| !t.is_empty()) {
-            app.notifier
-                .send_to(&topic, title, message, About::request(req["id"].as_i64()));
-        }
+            .unwrap_or_default();
+        let own = |key: &str| prefs[key].as_str().unwrap_or("");
+        app.notifier.send_to(
+            own("ntfy_topic"),
+            own("telegram_chat"),
+            title,
+            message,
+            About::request(req["id"].as_i64()),
+        );
     }
 
     /// The wanted list of version 5.3 becomes requests of the first admin (once).

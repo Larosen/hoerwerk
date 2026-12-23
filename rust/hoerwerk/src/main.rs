@@ -58,6 +58,7 @@ mod rx;
 mod settings;
 mod stats;
 mod tagger;
+mod telegram;
 mod text;
 mod totp;
 mod trash;

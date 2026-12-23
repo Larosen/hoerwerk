@@ -35,7 +35,7 @@ against the source and against the finished Docker image.
 | Metadata | `audible.rs`, `links.rs`, `tagger.rs`, `rust/hw-tags` |
 | Library & downloads | `filing.rs`, `library.rs`, `folders.rs` (moving books whose folder is wrong, after a preview), `usenet.rs`, `releases.rs`, `matching.rs` (does a release name this book?), `edition.rs`, `packs.rs`, `requests.rs` |
 | Accounts & security | `accounts.rs`, `invites.rs`, `totp.rs`, `authlog.rs` |
-| Notifications & log | `notify.rs`, `text.rs` |
+| Notifications & log | `notify.rs`, `telegram.rs`, `text.rs` |
 | Media servers & listening | `mediaservers.rs`, `listening.rs`, `stats.rs` |
 | Discover | `discover.rs`, `pdftext.rs`, `trusted_authors.txt`, `frontend/src/discover.ts` |
 | Interface | `frontend/src/*.ts`, `static/index.html`, `static/style.css`, `static/i18n/en.json`; E2E tests in `e2e/` |

@@ -425,6 +425,76 @@ class FakeAnswer:
         self.server.shutdown()
 
 
+class FakeTelegram:
+    """The part of Telegram's Bot API that Hörwerk uses, with the answers the real one gives (looked up there)."""
+
+    TOKEN = "123456:nur-ein-token-fuer-den-test"
+    BLOCKED = 666                              # a person who blocked the bot
+    MOVED = -400                               # a group that became a supergroup
+
+    def __init__(self) -> None:
+        import http.server
+        import threading
+        self.calls = []                        # (method of the API, JSON body)
+        self.updates = []                      # what getUpdates answers
+        self.busy = 0                          # so many messages are refused with "too many requests" first
+        self.webhook = False                   # another program receives the bot's messages
+        self.page = False                      # something in between answers with a web page
+        fake = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a):
+                pass
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+                token, _, method = self.path.removeprefix("/bot").partition("/")
+                fake.calls.append((method, body))
+                status, out = fake.answer(method, body) if token == fake.TOKEN else fake.refuse(401, "Unauthorized")
+                data = b"<html>Anmeldung im Hotel-WLAN</html>" if fake.page else json.dumps(out).encode()
+                self.send_response(200 if fake.page else status)
+                self.send_header("Content-Type", "text/html" if fake.page else "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    @staticmethod
+    def refuse(status: int, description: str, **parameters):
+        out = {"ok": False, "error_code": status, "description": description}
+        return status, {**out, "parameters": parameters} if parameters else out
+
+    def answer(self, method: str, body: dict):
+        if method == "getMe":
+            return 200, {"ok": True, "result": {"id": 123456, "is_bot": True, "first_name": "Hörwerk", "username": "hoerwerk_test_bot"}}
+        if method == "getUpdates":
+            if self.webhook:
+                return self.refuse(409, "Conflict: can't use getUpdates method while webhook is active; use deleteWebhook to delete the webhook first")
+            return 200, {"ok": True, "result": self.updates}
+        if method != "sendMessage":
+            return self.refuse(404, "Not Found")
+        if self.busy:
+            self.busy -= 1
+            return self.refuse(429, "Too Many Requests: retry after 1", retry_after=1)
+        if body["chat_id"] == self.BLOCKED:
+            return self.refuse(403, "Forbidden: bot was blocked by the user")
+        if body["chat_id"] == self.MOVED:
+            return self.refuse(400, "Bad Request: group chat was upgraded to a supergroup chat", migrate_to_chat_id=-1001234)
+        if body["chat_id"] == 1:
+            return self.refuse(400, "Bad Request: chat not found")
+        return 200, {"ok": True, "result": {"message_id": 1, "chat": {"id": body["chat_id"]}, "text": body["text"]}}
+
+    def sent(self) -> list:
+        """The messages that were delivered or refused, oldest first."""
+        return [body for method, body in self.calls if method == "sendMessage"]
+
+    def close(self) -> None:
+        self.server.shutdown()
+
+
 def quote(path: str) -> str:
     return urllib.parse.quote(path, safe="")
 

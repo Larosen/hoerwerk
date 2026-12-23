@@ -1668,3 +1668,9 @@ input[aria-invalid="true"]:focus, textarea[aria-invalid="true"]:focus { box-shad
    room to spare, as every phone brings its own font */
 @media (max-width: 440px) { .filter-tabs { gap: 10px; } .filter-tabs > .chip[aria-pressed] { font-size: 14px; gap: 4px; } }
 @media (max-width: 380px) { .filter-tabs { gap: 8px; } .filter-tabs > .chip[aria-pressed] { font-size: 13.5px; } }
+
+/* the chats a Telegram bot knows, to pick from */
+.chat-hits { display: flex; flex-direction: column; gap: 8px; margin: 10px 0; }
+.chat-hits[hidden] { display: none; }
+.chat-hits .btn { max-width: 100%; height: auto; min-height: 32px; padding-block: 5px; flex-wrap: wrap; justify-content: flex-start; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.chat-hits .btn span { white-space: nowrap; }

@@ -1,8 +1,9 @@
-//! Push notifications via ntfy: each event on or off on its own, sent in the background; the access
-//! token / password stays on the server, never follows a changed address and never follows a redirect.
+//! Push notifications via ntfy and a Telegram bot – one of them or both: each event on or off on its own, sent in the
+//! background; tokens and passwords stay on the server, never follow a changed address and never follow a redirect.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
 
 use base64::Engine;
 use serde_json::{Map, Value, json};
@@ -10,6 +11,7 @@ use serde_json::{Map, Value, json};
 use crate::db::Db;
 use crate::http;
 use crate::settings::Refused;
+use crate::telegram;
 use crate::text::{self, t};
 
 /// event -> (switched on by default, ntfy tags shown as emoji)
@@ -29,7 +31,23 @@ pub const EVENTS: [(&str, bool, &str); 12] = [
 ];
 const SECRETS: [&str; 2] = ["token", "password"];
 
-/// What a message is about: tapping it in the ntfy app opens exactly that.
+/// The same emoji for Telegram, which knows no tags
+fn icon(event: &str) -> &'static str {
+    match EVENTS.iter().find(|e| e.0 == event).map_or("", |e| e.2) {
+        "books" => "📚",
+        "mag" => "🔍",
+        "twisted_rightwards_arrows" => "🔀",
+        "warning" => "⚠️",
+        "raising_hand" => "🙋",
+        "x" => "❌",
+        "inbox_tray" => "📥",
+        "white_check_mark" => "✅",
+        "busts_in_silhouette" => "👥",
+        _ => "",
+    }
+}
+
+/// What a message is about: tapping it (or its link) opens exactly that.
 #[derive(Clone, Copy)]
 pub enum About<'a> {
     /// nothing in particular: the page of the event
@@ -94,9 +112,50 @@ fn post(url: &str, body: &Value, headers: &[(String, String)]) -> Result<(), Str
             Err(t("ntfy: Zugang abgelehnt – Token oder Passwort prüfen", &[]))
         }
         Ok(r) if r.status == 429 => Err(t("ntfy: zu viele Nachrichten (Limit des Servers)", &[])),
-        Ok(r) => Err(format!("ntfy: {}", http::status_text(r.status))),
+        Ok(r) => Err(t("ntfy: {error}", &[("error", &http::status_text(r.status))])),
         Err(e) => Err(t("ntfy nicht erreichbar: {reason}", &[("reason", &e)])),
     }
+}
+
+/// A message on its way to Telegram
+struct Outgoing {
+    token: String,
+    body: Value,
+    /// to the chat of the settings (its errors show there), not to somebody's own
+    main: bool,
+}
+
+/// Telegram takes about one message a second per chat and then asks for a pause: one after the other, in their order.
+fn telegram_queue(api: String, error: Arc<Mutex<Option<String>>>, sent: Arc<AtomicUsize>) -> mpsc::Sender<Outgoing> {
+    let (tx, rx) = mpsc::channel::<Outgoing>();
+    std::thread::spawn(move || {
+        for m in rx {
+            let mut pauses = 0;
+            let result = loop {
+                match telegram::send(&api, &m.token, &m.body) {
+                    Err(telegram::Fault { wait: Some(secs), .. }) if pauses < 5 => {
+                        pauses += 1;
+                        std::thread::sleep(Duration::from_secs(secs.clamp(1, 60)));
+                    }
+                    other => break other,
+                }
+            };
+            match result {
+                Ok(()) if m.main => {
+                    sent.fetch_add(1, Ordering::SeqCst);
+                    *error.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                }
+                Ok(()) => {}
+                Err(e) => {
+                    text::warn("Benachrichtigungen", &e.message);
+                    if m.main {
+                        *error.lock().unwrap_or_else(|p| p.into_inner()) = Some(e.message);
+                    }
+                }
+            }
+        }
+    });
+    tx
 }
 
 pub struct Notifier {
@@ -104,16 +163,29 @@ pub struct Notifier {
     poster: Arc<Poster>,
     pub last_error: Arc<Mutex<Option<String>>>,
     pub sent: Arc<AtomicUsize>,
+    telegram_api: String,
+    telegram_error: Arc<Mutex<Option<String>>>,
+    telegram_queue: mpsc::Sender<Outgoing>,
     public_url: Box<dyn Fn() -> String + Send + Sync>,
 }
 
 impl Notifier {
-    pub fn new(db: Db, public_url: Box<dyn Fn() -> String + Send + Sync>) -> Self {
+    /// `telegram_api`: an own Bot API server (TELEGRAM_API) – empty: Telegram's.
+    pub fn new(db: Db, telegram_api: &str, public_url: Box<dyn Fn() -> String + Send + Sync>) -> Self {
+        let api = if telegram_api.trim().is_empty() {
+            telegram::API
+        } else {
+            telegram_api.trim()
+        };
+        let (sent, telegram_error) = (Arc::new(AtomicUsize::new(0)), Arc::new(Mutex::new(None)));
         Notifier {
             db,
             poster: Arc::new(post),
             last_error: Arc::new(Mutex::new(None)),
-            sent: Arc::new(AtomicUsize::new(0)),
+            telegram_api: api.to_string(),
+            telegram_queue: telegram_queue(api.to_string(), telegram_error.clone(), sent.clone()),
+            telegram_error,
+            sent,
             public_url,
         }
     }
@@ -122,7 +194,7 @@ impl Notifier {
     pub fn with_poster(db: Db, poster: Arc<Poster>) -> Self {
         Notifier {
             poster,
-            ..Notifier::new(db, Box::new(String::new))
+            ..Notifier::new(db, "", Box::new(String::new))
         }
     }
 
@@ -142,13 +214,21 @@ impl Notifier {
             .collect()
     }
 
+    /// ntfy is set up
     pub fn configured(&self) -> bool {
         let c = self.load();
         !str_of(&c, "url").is_empty() && !str_of(&c, "topic").is_empty()
     }
 
+    /// Telegram is set up
+    pub fn telegram_configured(&self) -> bool {
+        let c = self.load();
+        !str_of(&c, "telegram_token").is_empty() && !str_of(&c, "telegram_chat").is_empty()
+    }
+
     pub fn wants(&self, event: &str) -> bool {
-        self.configured() && self.events().get(event).and_then(Value::as_bool).unwrap_or(false)
+        (self.configured() || self.telegram_configured())
+            && self.events().get(event).and_then(Value::as_bool).unwrap_or(false)
     }
 
     pub fn public_config(&self) -> Value {
@@ -158,6 +238,9 @@ impl Notifier {
                "token_set": !str_of(&c, "token").is_empty(), "password_set": !str_of(&c, "password").is_empty(),
                "events": self.events(), "configured": self.configured(),
                "last_error": *self.last_error.lock().unwrap_or_else(|p| p.into_inner()),
+               "telegram_chat": str_of(&c, "telegram_chat"), "telegram_token_set": !str_of(&c, "telegram_token").is_empty(),
+               "telegram_configured": self.telegram_configured(),
+               "telegram_error": *self.telegram_error.lock().unwrap_or_else(|p| p.into_inner()),
                "available": EVENTS.iter().map(|e| e.0).collect::<Vec<_>>()})
     }
 
@@ -243,7 +326,41 @@ impl Notifier {
         } else {
             str_of(&old, "user")
         };
+        let given_token = s("telegram_token").trim().to_string();
+        if !given_token.is_empty() && !telegram::valid_token(&given_token) {
+            return Err(refuse(
+                "telegram_token",
+                t(
+                    "Bot-Token: bitte genau so, wie @BotFather ihn geschickt hat (Zahl, Doppelpunkt, lange Zeichenfolge)",
+                    &[],
+                ),
+            ));
+        }
+        let old_chat = str_of(&old, "telegram_chat");
+        let telegram_chat = if sent("telegram_chat") {
+            s("telegram_chat").trim().to_string()
+        } else {
+            old_chat.clone()
+        };
+        if !telegram_chat.is_empty() && !telegram::valid_chat(&telegram_chat) {
+            return Err(refuse("telegram_chat", bad_chat()));
+        }
+        // empty field = keep the stored one – but taking the chat away switches Telegram off, and its token goes too
+        let telegram_token = if !given_token.is_empty() {
+            given_token
+        } else if telegram_chat.is_empty() && !old_chat.is_empty() {
+            String::new()
+        } else {
+            str_of(&old, "telegram_token")
+        };
+        if !telegram_chat.is_empty() && telegram_token.is_empty() {
+            return Err(refuse(
+                "telegram_token",
+                t("Zur Chat-ID fehlt noch der Bot-Token von @BotFather", &[]),
+            ));
+        }
         let mut data = json!({"url": url, "topic": topic, "user": user, "app_url": app_url,
+                              "telegram_token": telegram_token, "telegram_chat": telegram_chat,
                               "priority": if (1..=5).contains(&prio) { prio } else { 3 }, "events": events});
         for key in SECRETS {
             // empty field = keep the stored one, but never for another server
@@ -259,9 +376,16 @@ impl Notifier {
         Ok(data)
     }
 
-    /// Store what `prepare` worked out.
+    /// Store what `prepare` worked out. An error of another bot or chat says nothing about the new one.
     pub fn commit(&self, data: &Value) -> Result<Value, String> {
+        let old = self.load();
         self.db.put("ntfy", data).map_err(|e| e.to_string())?;
+        if ["telegram_token", "telegram_chat"]
+            .iter()
+            .any(|k| data[*k].as_str().unwrap_or("") != str_of(&old, k))
+        {
+            *self.telegram_error.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        }
         Ok(self.public_config())
     }
 
@@ -311,6 +435,25 @@ impl Notifier {
         (str_of(&c, "url"), body, Self::headers(&c))
     }
 
+    /// The bot's token and the message to the chat of the settings
+    fn telegram_message(
+        &self,
+        event: &str,
+        title: &str,
+        message: &str,
+        prio: Option<i64>,
+        about: About,
+    ) -> (String, Value) {
+        let c = self.load();
+        let link = match self.link_base(&c) {
+            base if base.is_empty() => String::new(),
+            base => format!("{base}{}", about.page(event)),
+        };
+        let quiet = prio.unwrap_or_else(|| priority(c.get("priority"))) <= 2;
+        let body = telegram::body(&str_of(&c, "telegram_chat"), icon(event), title, message, &link, quiet);
+        (str_of(&c, "telegram_token"), body)
+    }
+
     /// Send in the background if this event is switched on.
     pub fn send(&self, event: &str, title: &str, message: &str, prio: Option<i64>) {
         self.send_about(event, title, message, prio, About::Event);
@@ -319,6 +462,17 @@ impl Notifier {
     /// The same, about one book or one request: the message opens that one.
     pub fn send_about(&self, event: &str, title: &str, message: &str, prio: Option<i64>, about: About) {
         if !self.wants(event) {
+            return;
+        }
+        if self.telegram_configured() {
+            let (token, body) = self.telegram_message(event, title, message, prio, about);
+            let _ = self.telegram_queue.send(Outgoing {
+                token,
+                body,
+                main: true,
+            });
+        }
+        if !self.configured() {
             return;
         }
         let (url, body, headers) = self.message(event, title, message, prio, about);
@@ -335,8 +489,17 @@ impl Notifier {
         });
     }
 
-    /// A message to another topic on the same ntfy server (a family member's own topic).
-    pub fn send_to(&self, topic: &str, title: &str, message: &str, about: About) {
+    /// A message to somebody of the family: their own topic on the same ntfy server, their own chat with the same bot.
+    pub fn send_to(&self, topic: &str, chat: &str, title: &str, message: &str, about: About) {
+        if self.telegram_configured() && telegram::valid_chat(chat) {
+            let (token, mut body) = self.telegram_message("filed", title, message, Some(3), about);
+            body["chat_id"] = telegram::chat_id(chat);
+            let _ = self.telegram_queue.send(Outgoing {
+                token,
+                body,
+                main: false,
+            });
+        }
         if !self.configured() || !valid_topic(topic) {
             return;
         }
@@ -355,7 +518,7 @@ impl Notifier {
         );
         std::thread::spawn(move || {
             if let Err(e) = poster(&url, &body, &headers) {
-                text::warn("Benachrichtigungen", &format!("ntfy ({topic}): {e}"));
+                text::warn("Benachrichtigungen", &format!("{topic}: {e}"));
             }
         });
     }
@@ -378,21 +541,106 @@ impl Notifier {
         Ok(t("Testnachricht gesendet", &[]))
     }
 
-    /// Test message to a family member's own topic.
-    pub fn test_to(&self, topic: &str) -> Result<String, String> {
-        if !self.configured() {
-            return Err(t("Der Admin hat noch keinen ntfy-Server eingerichtet", &[]));
+    /// Blocking: the same over Telegram.
+    pub fn test_telegram(&self) -> Result<String, String> {
+        if !self.telegram_configured() {
+            return Err(t("Telegram ist noch nicht eingerichtet (Bot-Token und Chat-ID)", &[]));
         }
+        let (token, body) = self.telegram_message(
+            "filed",
+            &t("Hörwerk: Test", &[]),
+            &t("Benachrichtigungen funktionieren.", &[]),
+            Some(3),
+            About::Event,
+        );
+        let result = telegram::send(&self.telegram_api, &token, &body).map_err(|e| e.message);
+        *self.telegram_error.lock().unwrap_or_else(|p| p.into_inner()) = result.clone().err();
+        result?;
+        self.sent.fetch_add(1, Ordering::SeqCst);
+        Ok(t("Testnachricht gesendet", &[]))
+    }
+
+    /// Blocking: the bot of this token (none given: the stored one) and who wrote to it lately.
+    pub fn telegram_chats(&self, token: &str) -> Result<Value, Refused> {
+        let typed = token.trim();
+        let token = if typed.is_empty() {
+            str_of(&self.load(), "telegram_token")
+        } else {
+            typed.to_string()
+        };
+        let refuse = |field: &str, message: String| Refused {
+            field: field.to_string(),
+            message,
+        };
+        if token.is_empty() {
+            return Err(refuse(
+                "telegram_token",
+                t("Bitte zuerst den Bot-Token von @BotFather eintragen", &[]),
+            ));
+        }
+        telegram::chats(&self.telegram_api, &token)
+            .map_err(|e| refuse(if e.bad_token { "telegram_token" } else { "" }, e.message))
+    }
+
+    /// Test message to somebody's own topic and own chat – to those that are given and set up here.
+    pub fn test_to(&self, topic: &str, chat: &str) -> Result<String, String> {
+        let (ntfy, telegram) = (self.configured(), self.telegram_configured());
+        if !ntfy && !telegram {
+            return Err(t("Der Admin hat noch keine Benachrichtigungen eingerichtet", &[]));
+        }
+        let mut results = Vec::new();
+        if telegram && !chat.is_empty() {
+            results.push(self.test_to_chat(chat));
+        }
+        if ntfy && (!topic.is_empty() || !telegram) {
+            results.push(self.test_to_topic(topic));
+        }
+        if results.is_empty() {
+            return Err(bad_chat());
+        }
+        let failed = results.iter().any(Result::is_err);
+        let said: Vec<String> = results.into_iter().map(|r| r.unwrap_or_else(|e| e)).collect();
+        if failed {
+            Err(said.join(" · "))
+        } else {
+            Ok(said.join(" · "))
+        }
+    }
+
+    fn test_to_chat(&self, chat: &str) -> Result<String, String> {
+        if !telegram::valid_chat(chat) {
+            return Err(bad_chat());
+        }
+        let (token, mut body) = self.telegram_message(
+            "filed",
+            &t("Hörwerk: Test", &[]),
+            &t("Benachrichtigungen funktionieren.", &[]),
+            Some(3),
+            About::Event,
+        );
+        body["chat_id"] = telegram::chat_id(chat);
+        telegram::send(&self.telegram_api, &token, &body).map_err(|e| e.message)?;
+        Ok(t("Testnachricht über Telegram gesendet", &[]))
+    }
+
+    fn test_to_topic(&self, topic: &str) -> Result<String, String> {
         if !valid_topic(topic) {
             return Err(t("Topic: nur Buchstaben, Ziffern, - und _ (max. 64 Zeichen)", &[]));
         }
         let c = self.load();
         let body = json!({"topic": topic, "title": t("Hörwerk: Test", &[]),
                           "message": t("Benachrichtigungen funktionieren.", &[]), "tags": ["books"]});
-        (self.poster)(&str_of(&c, "url"), &body, &Self::headers(&c))
-            .map_err(|e| t("ntfy: {error}", &[("error", &e)]))?;
+        (self.poster)(&str_of(&c, "url"), &body, &Self::headers(&c))?;
         Ok(t("Testnachricht an „{topic}“ gesendet", &[("topic", topic)]))
     }
+}
+
+/// What a chat ID has to look like
+pub fn bad_chat() -> String {
+    t(
+        "Chat-ID: eine Zahl (bei Gruppen mit Minus davor) oder der @Name eines öffentlichen Kanals",
+        &[],
+    )
 }
 
 fn split_path(url: &str) -> (String, String) {

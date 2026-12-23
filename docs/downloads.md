@@ -12,7 +12,7 @@ stands:
 `Waiting for approval → Wished for → Processing → Available` (or *Declined* with a reason). With downloads switched
 on (below) "Wished for" reads *Searching*, and *Downloading* and *Failed* can come in between.
 
-* **Approval:** requests from family accounts wait until an admin approves them (ntfy "New book request", count on
+* **Approval:** requests from family accounts wait until an admin approves them (notification "New book request", count on
   the tab). Admins and accounts with the right *no approval* start right away.
 * **Quota:** requests per calendar month (default 5, adjustable per account; declined ones don't count).
 * **Visibility:** everyone sees their own requests; with the right *see all requests* also everybody else's.
@@ -26,7 +26,7 @@ on (below) "Wished for" reads *Searching*, and *Downloading* and *Failed* can co
 * **Interactive search (only with downloads switched on, and only when needed):** admins and accounts with the right *interactive search* open
   **Releases** on a request: the other recordings of the title (narrator, year, length), then every match with its verdict – the rejected ones too, with the reason ("abridged
   edition", "too small for 9 h runtime" …). Download one by hand, block one, or search again with other words.
-* **Telling the requester:** whoever enters their own ntfy topic under *Account* hears when their audiobook has
+* **Telling the requester:** whoever enters their own ntfy topic or Telegram chat under *Account* hears when their audiobook has
   arrived or was declined.
 
 **Books that reach the inbox** (put into the folder or uploaded in the browser): the recognition also compares

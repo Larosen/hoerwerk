@@ -417,30 +417,49 @@ pub async fn notify_put(app: Arc<App>, req: Req, _: Params) -> Reply {
     }
 }
 
-pub async fn notify_test(app: Arc<App>, _: Req, _: Params) -> Reply {
-    let a = app.clone();
-    match blocking(move || a.notifier.test()).await {
+/// `{"channel": "telegram"}`: over Telegram, else over ntfy.
+pub async fn notify_test(app: Arc<App>, req: Req, _: Params) -> Reply {
+    let (a, telegram) = (app.clone(), req.str("channel") == "telegram");
+    let result = blocking(move || {
+        if telegram {
+            a.notifier.test_telegram()
+        } else {
+            a.notifier.test()
+        }
+    });
+    match result.await {
         Ok(m) => json_reply(json!({"ok": true, "message": m})),
         Err(e) => json_reply(json!({"ok": false, "message": e})),
     }
 }
 
-/// Test message to the own ntfy topic (the saved one, or the one typed in).
+/// Who wrote to the bot lately: the chat IDs to choose from (with the token typed in, else the saved one).
+pub async fn telegram_chats(app: Arc<App>, req: Req, _: Params) -> Reply {
+    let (a, token) = (app.clone(), req.str("telegram_token"));
+    match blocking(move || a.notifier.telegram_chats(&token)).await {
+        Ok(found) => json_reply(found),
+        Err(r) if r.field.is_empty() => error(400, r.message),
+        Err(r) => field_error(&r.field, r.message),
+    }
+}
+
+/// Test message to the own ntfy topic and Telegram chat (what is typed in, else what is saved).
 pub async fn prefs_test(app: Arc<App>, req: Req, _: Params) -> Reply {
-    let mut topic = req.str("ntfy_topic");
-    if topic.is_empty() {
+    let (mut topic, mut chat) = (req.str("ntfy_topic"), req.str("telegram_chat"));
+    if topic.trim().is_empty() && chat.trim().is_empty() {
         let prefs: Option<String> = app
             .db
             .lock()
             .query_row("SELECT prefs FROM users WHERE id=?", [req.user_id()], |r| r.get(0))
             .ok();
-        topic = prefs
+        let prefs = prefs
             .and_then(|p| serde_json::from_str::<Value>(&p).ok())
-            .and_then(|p| p["ntfy_topic"].as_str().map(str::to_string))
             .unwrap_or_default();
+        topic = prefs["ntfy_topic"].as_str().unwrap_or("").to_string();
+        chat = prefs["telegram_chat"].as_str().unwrap_or("").to_string();
     }
-    let (a, topic) = (app.clone(), topic.trim().to_string());
-    match blocking(move || a.notifier.test_to(&topic)).await {
+    let a = app.clone();
+    match blocking(move || a.notifier.test_to(topic.trim(), chat.trim())).await {
         Ok(m) => json_reply(json!({"ok": true, "message": m})),
         Err(e) => json_reply(json!({"ok": false, "message": e})),
     }

@@ -2,14 +2,30 @@
 
 [← README](../README.md)
 
-## Notifications (ntfy)
+## Notifications (ntfy, Telegram)
 
-Push messages to your phone via [ntfy](https://ntfy.sh) – ntfy.sh or your own server.
+Push messages to your phone via [ntfy](https://ntfy.sh) – ntfy.sh or your own server – or via a Telegram bot. One of
+them is enough; with both set up every message goes both ways, and an error of one does not touch the other.
+
+**ntfy**
 
 1. Install the ntfy app and subscribe to a topic, e.g. `audiobooks-1234`.
-2. **⚙︎ Settings → Notifications (ntfy)**: server, topic, optionally an access token (or user + password) and
-   priority. *Address of this UI* makes tapping a message open Hörwerk.
-3. Tick the events you want and click **Send test message**.
+2. **⚙︎ Settings → Notifications → ntfy**: server, topic, optionally an access token (or user + password).
+3. **Send test message**.
+
+**Telegram**
+
+1. In Telegram open [@BotFather](https://t.me/BotFather), send `/newbot`, choose a name and copy the bot token.
+2. **⚙︎ Settings → Notifications → Telegram**: enter the token.
+3. Write to your new bot (tap *Start*), or add it to a group the family shares.
+4. **Find chat** lists who wrote to the bot during the last day; tap your chat, **Save**, **Send test message**.
+
+Clearing the chat ID switches Telegram off and deletes the token. Family members can enter their own chat ID (or ntfy
+topic) under *Account*; the admin sees the IDs with *Find chat* once they have written to the bot. The messages (book
+titles, names of requesters) pass through Telegram's servers.
+
+**For both:** *What is reported* holds the events, the priority (1 and 2 arrive silently on Telegram) and the address
+that links in messages open – empty: the public address from *General*.
 
 | Event | Default |
 |---|---|
@@ -59,7 +75,7 @@ setup code from `docker logs hoerwerk`; it is created anew on every start until 
   is missing while typing, with a pointer to password managers. Wrong links count like wrong passwords (block
   after 5 tries, `auth.log` → CrowdSec); a single-use link yields only one account even when opened at the same time.
 * **Account** (your name, top right, `/account`, everyone): change password, set up a **second factor** (authenticator app such
-  as Aegis, 2FAS, Google/Microsoft Authenticator), own ntfy topic, see and sign out devices, and
+  as Aegis, 2FAS, Google/Microsoft Authenticator), own ntfy topic and Telegram chat, see and sign out devices, and
   **How Hörwerk sees you** (your address, through which proxy, HTTPS) – to check a reverse proxy.
   With *Admins need a second factor* (*Settings → Sign-in & security*) admins without one only reach their account.
 * "Stay signed in" lasts 30 days (extended while used), otherwise 12 hours.
@@ -180,7 +196,7 @@ sign-in & security and log – each area with its own address
   an address for 15 minutes after 5 failed logins; *Settings → Sign-in & security* lists them and **Unblock** frees
   one at once – no terminal needed. Blocks by CrowdSec or a firewall are managed there.
 * **Storage:** inbox, library, config present, writable, free space.
-* **Services:** indexers, SABnzbd, Audiobookshelf, Plex (tested live), ntfy, Audible.
+* **Services:** indexers, SABnzbd, Audiobookshelf, Plex (tested live), ntfy, Telegram, Audible.
   Audiobookshelf entries whose folder is gone (shown as *missing* there) are cleared up: after every scan Hörwerk
   removes the entries whose book lies without a fault in another folder – the same ASIN, or the same author and title,
   first among Audiobookshelf's own healthy entries, then in Hörwerk's library – also when Hörwerk was restarted in
@@ -264,11 +280,12 @@ Hörwerk can see it.
 | `TRUSTED_PROXIES` | – | IPs/networks of the reverse proxy (Pangolin/Newt, Traefik), e.g. `172.18.0.0/16` – only from there `X-Forwarded-For` counts |
 | `COOKIE_SECURE` | `auto` | Login cookie only over HTTPS: `auto` (when the proxy reports HTTPS), `true`, `false` |
 | `REQUEST_QUOTA` | `5` | Book requests per user and month (adjustable per account) |
+| `TELEGRAM_API` | – | Address of an own [Telegram Bot API server](https://github.com/tdlib/telegram-bot-api). Empty: `https://api.telegram.org` |
 | `AUTH_USER` / `AUTH_PASS` | – | Only for upgrading: becomes the admin account on first start |
 | `ALLOWED_HOSTS` | – | Names Hörwerk answers under (protection against DNS rebinding). Empty: IP addresses, `localhost`, home-network names (`tower`, `*.local`, `*.lan`, `*.fritz.box` …) and the public address from the settings; through a proxy in `TRUSTED_PROXIES` every name the proxy forwards. Set: exactly these names, e.g. `audiobooks.example.com,*.example.com` (IPs and `localhost` always work). `*` = any name as before 7.13 (not recommended). Invalid values (with `https://` or a path) stop the start with a message. `/api/health` answers under any name – for the Docker and Pangolin health checks |
 | `METRICS_TOKEN` | – | Switches on `GET /api/metrics` (Prometheus text format: queues, jobs by status, requests, library, uptime, held locks – counts only). Only with `Authorization: Bearer <token>`; without the variable the address does not exist. Prometheus: `authorization: { credentials: <token> }` in the scrape job |
 
-SABnzbd, the optional indexer, Audiobookshelf, Plex and ntfy are set up in the interface, not via variables.
+SABnzbd, the optional indexer, Audiobookshelf, Plex, ntfy and Telegram are set up in the interface, not via variables.
 
 ## Security
 
@@ -279,5 +296,5 @@ Short version – details, tests and component versions in [SECURITY.md](../SECU
 * Mount only the folders you need; the container runs without Linux capabilities and with `no-new-privileges`.
 * Downloaded files are never executed. ffmpeg is an own minimal build (audio only, no network code) running in a
   Landlock sandbox that can only read the book's files.
-* API keys, tokens and passwords (SABnzbd, indexer, Audiobookshelf, Plex, ntfy) stay on the server and are never sent
+* API keys, tokens and passwords (SABnzbd, indexer, Audiobookshelf, Plex, ntfy, Telegram) stay on the server and are never sent
   to the browser.

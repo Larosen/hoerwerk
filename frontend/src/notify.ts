@@ -1,13 +1,15 @@
 "use strict";
 
 // ------------------------------------------------------------------------- //
-// ntfy notifications (part of the settings dialog)
+// Notifications over ntfy and Telegram (part of the settings dialog)
 // ------------------------------------------------------------------------- //
 interface NotifyConfig {
   url: string; topic: string; user: string; priority: number; app_url: string;
   token_set: boolean; password_set: boolean; events: Record<string, boolean>;
   configured: boolean; last_error: string | null; available: string[];
+  telegram_chat: string; telegram_token_set: boolean; telegram_configured: boolean; telegram_error: string | null;
 }
+interface TelegramChats { bot: string; chats: { id: string; name: string; group: boolean }[] }
 
 const NOTIFY_EVENTS: Record<string, string> = {
   filed: t("Hörbuch abgelegt"),
@@ -29,7 +31,8 @@ let notifyLoaded = false;       // saved only after the form showed the stored v
 
 /** The form's own control names of the notifications, and what the server calls them. */
 const NOTIFY_FIELDS: [string, string][] = [["ntfy_url", "url"], ["ntfy_topic", "topic"], ["ntfy_user", "user"],
-  ["ntfy_token", "token"], ["ntfy_password", "password"], ["ntfy_priority", "priority"], ["ntfy_app_url", "app_url"]];
+  ["ntfy_token", "token"], ["ntfy_password", "password"], ["ntfy_priority", "priority"], ["ntfy_app_url", "app_url"],
+  ["telegram_token", "telegram_token"], ["telegram_chat", "telegram_chat"]];
 /** What the notification part showed when it was filled: only the differences are sent (and secrets only when typed). */
 let notifyBaseline: Record<string, string | boolean> = {};
 
@@ -75,7 +78,9 @@ function renderNotify(c: NotifyConfig): void {
   field(f, "ntfy_user").value = c.user;
   field<HTMLSelectElement>(f, "ntfy_priority").value = String(c.priority || 3);
   field(f, "ntfy_app_url").value = c.app_url;
-  for (const [name, isSet] of [["ntfy_token", c.token_set], ["ntfy_password", c.password_set]] as const) {
+  field(f, "telegram_chat").value = c.telegram_chat;
+  $("#telegramChats").hidden = true;
+  for (const [name, isSet] of [["ntfy_token", c.token_set], ["ntfy_password", c.password_set], ["telegram_token", c.telegram_token_set]] as const) {
     const input = field(f, name);
     input.value = "";
     input.placeholder = isSet ? t("Gespeichert – leer lassen") : "";
@@ -85,6 +90,8 @@ function renderNotify(c: NotifyConfig): void {
     NOTIFY_EVENTS[name] || name)));
   $("#notifyState").textContent = c.last_error ? "✗ " + recorded(c.last_error)
     : c.configured ? t("Eingerichtet") : t("Nicht eingerichtet");
+  $("#telegramState").textContent = c.telegram_error ? "✗ " + recorded(c.telegram_error)
+    : c.telegram_configured ? t("Eingerichtet") : c.telegram_token_set ? t("Chat-ID fehlt noch") : t("Nicht eingerichtet");
   notifyBaseline = readNotifyForm();
 }
 
@@ -99,7 +106,7 @@ function loadNotify(): Promise<boolean> {
     let cfg: NotifyConfig;
     try { cfg = await api<NotifyConfig>("GET", "/api/notify"); } catch (e) {
       if (mine !== notifyRun) return notifyLatest;
-      $("#notifyState").textContent = errMsg(e);
+      $("#notifyState").textContent = $("#telegramState").textContent = errMsg(e);
       return false;
     }
     if (mine !== notifyRun) return notifyLatest;
@@ -114,15 +121,55 @@ async function saveNotify(): Promise<void> {
   if (changes) await api<NotifyConfig>("PUT", "/api/notify", changes);
 }
 
-function initNotify(): void {
-  $("#notifyTestBtn").addEventListener("click", async () => {
-    try {
-      await saveNotify();                 // test what is in the form right now
-      const r = await api<{ ok: boolean; message: string }>("POST", "/api/notify/test");
-      toast((r.ok ? "✓ " : "✗ ") + r.message, !r.ok);
-      await loadNotify();
-    } catch (e) { toast(errMsg(e), true); problemInSettings(e); }
+async function testNotify(channel: "ntfy" | "telegram"): Promise<void> {
+  try {
+    await saveNotify();                   // test what is in the form right now
+    const r = await api<{ ok: boolean; message: string }>("POST", "/api/notify/test", { channel });
+    toast((r.ok ? "✓ " : "✗ ") + r.message, !r.ok);
+    await loadNotify();
+  } catch (e) { toast(errMsg(e), true); problemInSettings(e); }
+}
+
+/** Who wrote to the bot lately, to pick from – nobody has to look up the number of a chat. */
+async function findTelegramChats(): Promise<void> {
+  const f = $<HTMLFormElement>("#settingsForm");
+  const box = $("#telegramChats");
+  const token = field(f, "telegram_token");
+  box.hidden = true;
+  clearFieldProblem(token);
+  let found: TelegramChats;
+  try { found = await api<TelegramChats>("POST", "/api/notify/telegram/chats", { telegram_token: token.value }); }
+  catch (e) { toast(errMsg(e), true); problemInSettings(e); return; }
+  const bot = el("a", { href: `https://t.me/${found.bot}`, target: "_blank", rel: "noopener" }, "@" + found.bot);
+  const pick = (chat: TelegramChats["chats"][number]): void => {
+    const input = field(f, "telegram_chat");
+    input.value = chat.id;
+    clearFieldProblem(input);
+    box.hidden = true;
+    input.focus();
+    toast(t("Chat-ID eingetragen – jetzt noch speichern"));
+  };
+  box.replaceChildren(...(found.chats.length
+    ? [el("div", { class: "small" }, t("Wer dem Bot zuletzt geschrieben hat – antippen übernimmt die Chat-ID:")),
+      el("div", { class: "row gap" }, ...found.chats.map((c) => el("button", { type: "button", class: "btn small", onclick: () => pick(c) },
+        `${c.name || c.id} (${c.group ? t("Gruppe") : t("Privat")})`, " ", el("span", { class: "muted" }, c.id))))]
+    : [el("div", { class: "small" }, t("Noch hat niemand geschrieben. Öffne den Bot, tippe auf „Start“ und suche dann noch einmal:"), " ", bot)]));
+  box.hidden = false;
+}
+
+/** One click, one question: the button rests until the answer is there. */
+function whileBusy(id: string, work: () => Promise<void>): void {
+  const button = $<HTMLButtonElement>(id);
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    try { await work(); } finally { button.disabled = false; }
   });
+}
+
+function initNotify(): void {
+  whileBusy("#notifyTestBtn", () => testNotify("ntfy"));
+  whileBusy("#telegramTestBtn", () => testNotify("telegram"));
+  whileBusy("#telegramFindBtn", findTelegramChats);
 }
 
 initNotify();
