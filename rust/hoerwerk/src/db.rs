@@ -21,6 +21,8 @@ const MIGRATIONS: &[&str] = &[
 #[derive(Clone)]
 pub struct Db {
     conn: std::sync::Arc<Mutex<Connection>>,
+    /// the file, for a second look at it that keeps nobody waiting (None: in memory, for tests)
+    path: Option<std::path::PathBuf>,
 }
 
 pub type Result<T> = rusqlite::Result<T>;
@@ -46,6 +48,7 @@ impl Db {
             .map_err(|e| e.to_string())?;
         let db = Db {
             conn: std::sync::Arc::new(Mutex::new(conn)),
+            path: Some(path.to_path_buf()),
         };
         db.migrate()?;
         if new {
@@ -59,6 +62,7 @@ impl Db {
     pub fn memory() -> Self {
         let db = Db {
             conn: std::sync::Arc::new(Mutex::new(Connection::open_in_memory().unwrap())),
+            path: None,
         };
         db.migrate().unwrap();
         db
@@ -123,14 +127,21 @@ impl Db {
         }
     }
 
-    /// A consistent copy of the whole database (also while it is in use) – for the daily snapshot.
+    /// A consistent copy of the whole database (also while it is in use) – for the daily snapshot. Over a connection of
+    /// its own: writing the copy takes seconds on a slow disk, and every page needs the other one.
     pub fn backup(&self, target: &Path) -> std::result::Result<(), String> {
         use std::os::unix::fs::PermissionsExt;
         let tmp = target.with_extension("db.tmp");
         let _ = std::fs::remove_file(&tmp);
-        let done = self
-            .lock()
-            .execute("VACUUM INTO ?", [tmp.display().to_string()])
+        let copy = |c: &Connection| c.execute("VACUUM INTO ?", [tmp.display().to_string()]);
+        let done = match &self.path {
+            Some(path) => Connection::open(path).and_then(|c| {
+                c.busy_timeout(std::time::Duration::from_secs(30))?;
+                copy(&c)
+            }),
+            None => copy(&self.lock()),
+        };
+        let done = done
             .map_err(|e| e.to_string())
             .and_then(|_| {
                 std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())
@@ -165,5 +176,24 @@ mod tests {
         assert_eq!(v as usize, MIGRATIONS.len());
         db.put("x", &serde_json::json!({"ä": 1})).unwrap();
         assert_eq!(db.get("x").unwrap()["ä"], 1);
+    }
+
+    #[test]
+    fn the_daily_copy_keeps_nobody_waiting_and_waits_for_nobody() {
+        let dir = std::env::temp_dir().join(format!("hw-db-{}", rand::random::<u32>()));
+        let db = Db::open(&dir.join("hoerwerk.db")).unwrap();
+        db.put("x", &serde_json::json!(1)).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let held = db.lock(); // somebody works with the database
+        let (other, target) = (db.clone(), dir.join("copy.db"));
+        std::thread::spawn(move || tx.send(other.backup(&target)));
+        let done = rx.recv_timeout(std::time::Duration::from_secs(5));
+        drop(held);
+        assert_eq!(done, Ok(Ok(())));
+        assert_eq!(
+            Db::open(&dir.join("copy.db")).unwrap().get("x"),
+            Some(serde_json::json!(1))
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

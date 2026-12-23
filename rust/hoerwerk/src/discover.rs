@@ -729,9 +729,8 @@ fn refresh_with(env: &Arc<dyn Env>, section: &str, genre: &str, wait: bool, seed
             return;
         }
     }
-    let (env2, section, genre, lang) = (env.clone(), section.to_string(), genre.to_string(), text::language());
+    let (env2, section, genre) = (env.clone(), section.to_string(), genre.to_string());
     let run = move || {
-        text::set_language(&lang);
         env2.discover().state().pt_budget = PT_LOOKUPS;
         let res = match section.as_str() {
             "foryou" => Ok(for_you(&*env2, seeds.unwrap_or_default())),
@@ -1489,9 +1488,7 @@ fn warm(env: &Arc<dyn Env>, tree: Vec<Value>) {
         st.warming = true;
     }
     let env = env.clone();
-    let lang = text::language();
     let _ = std::thread::Builder::new().name("discover-warm".into()).spawn(move || {
-        text::set_language(&lang);
         let all = entry(&*env, &key_of("genre", ""));
         if all.is_empty() || now() - all.get("time").map_or(0.0, num) >= MAX_AGE {
             refresh_with(&env, "genre", "", true, None, "");
