@@ -614,12 +614,8 @@ pub fn apply_pick(app: &Arc<App>, rel: &str, pick: &str, scan: bool) -> Result<u
         .ok_or_else(|| t("Der Vorschlag ist nicht mehr zu finden – bitte neu prüfen", &[]))?;
     let (added, _) = fill_from(app, rel, &entry, &folder, &file, book, &m, true, local)?;
     // the admin chose this edition: what it does not have cannot be filled from it – the book leaves the tiles
-    app.health.settle(
-        &app.db,
-        rel,
-        &["no_asin", "runtime_off", "no_year", "no_narrator"],
-        "admin",
-    );
+    app.health
+        .settle(&app.db, rel, &crate::health::SETTLED_BY_CHOICE, "admin");
     if added > 0 && scan {
         crate::mediaservers::request_scans(app);
     }

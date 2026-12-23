@@ -234,6 +234,13 @@ pub struct Job {
     /// taken without asking – and one that is the book already filed leaves the files alone
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub auto_sure: bool,
+    /// a person chose the match or typed the data in (kept outside `hints`: those are made anew when the files are read)
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub by_hand: bool,
+    /// series and volume of the library book being matched anew ({"series", "series_position"}): noted before anything
+    /// reads or files it, offered at the choices so that they are not lost unseen
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub series_before: Option<Value>,
     #[serde(default)]
     pub filing: Option<Value>,
     /// while set, the job's M4B is the only copy of the book there is: whatever happens to the job, it goes back
@@ -318,6 +325,8 @@ impl Job {
             gentle: false,
             review_first: false,
             auto_sure: false,
+            by_hand: false,
+            series_before: None,
             filing: None,
             taken: None,
             alert: None,
@@ -378,6 +387,9 @@ impl Job {
             d["alert"] = json!(alert);
         }
         if self.status == "review" {
+            if let Some(series) = &self.series_before {
+                d["series_before"] = series.clone();
+            }
             d["candidates"] = self.candidates_shown();
         } else if let Some(m) = d["match"].as_object_mut() {
             m.retain(|k, _| LISTED_MATCH_KEYS.contains(&k.as_str()));
@@ -1136,6 +1148,12 @@ fn strip_match(book: &Value) -> Value {
     b
 }
 
+/// Series and volume of the book of the library in `rel`, if it is part of one.
+fn series_of(app: &App, rel: &str) -> Option<Value> {
+    let e = app.library.entry(rel)?;
+    (!s(&e, "series").is_empty()).then(|| json!({"series": e["series"], "series_position": e["series_position"]}))
+}
+
 /// What was left out because it is the book a second time: one line per file, or one for a whole second set.
 fn skip_notes(dups: &[(String, String)]) -> Vec<String> {
     let mut origs: Vec<&String> = dups.iter().map(|(_, o)| o).collect();
@@ -1255,6 +1273,10 @@ impl Pipeline {
                 } else {
                     "prepare".into()
                 };
+            }
+            // (a correction that waited before this was noted)
+            if job.series_before.is_none() && job.origin == "library" && job.status == "review" {
+                job.series_before = series_of(app, &rel_to(&job.source, &self.library));
             }
             let slot = Slot::new(job);
             if slot.lock().taken.is_some() && slot.lock().filing.is_none() {
@@ -1634,6 +1656,9 @@ impl Pipeline {
         auto_sure: bool,
     ) -> JobRef {
         let source = real(source).display().to_string();
+        let series_before = (origin == "library")
+            .then(|| series_of(app, &rel_to(&source, &self.library)))
+            .flatten();
         let slot = {
             let mut list = self.list();
             if let Some(j) = list.iter().find(|j| {
@@ -1653,6 +1678,7 @@ impl Pipeline {
             job.pack = pack;
             job.review_first = review_first;
             job.auto_sure = auto_sure;
+            job.series_before = series_before;
             job.gentle = gentle;
             let slot = Slot::new(job);
             list.push(slot.clone());
@@ -2029,12 +2055,28 @@ impl Pipeline {
         j.status == "review" && j.matched.is_none() && j.hints["request_conflict"].is_null() && j.duplicate.is_none()
     }
 
-    pub fn choose(&self, app: &Arc<App>, id: &str, cand_id: &str, asin: &str, region: &str) -> Res<JobRef> {
+    #[allow(clippy::too_many_arguments)]
+    pub fn choose(
+        &self,
+        app: &Arc<App>,
+        id: &str,
+        cand_id: &str,
+        asin: &str,
+        region: &str,
+        keep_series: bool,
+    ) -> Res<JobRef> {
         let book = self.candidate(app, id, cand_id, asin, region)?;
         let slot = self.need(id)?;
         {
             let mut j = slot.lock();
-            j.matched = Some(strip_match(&book));
+            let mut matched = strip_match(&book);
+            if keep_series && let Some(before) = &j.series_before {
+                matched["series"] = before["series"].clone();
+                matched["series_position"] = before["series_position"].clone();
+                matched["series_asin"] = Value::Null; // it named the hit's series
+            }
+            j.matched = Some(matched);
+            j.by_hand = true;
             j.duplicate = None;
             j.dup_decision = None;
             if let Some(o) = j.hints.as_object_mut() {
@@ -2160,6 +2202,7 @@ impl Pipeline {
         {
             let mut j = slot.lock();
             j.matched = Some(book);
+            j.by_hand = true;
             j.duplicate = None;
             j.dup_decision = None;
             if let Some(o) = j.hints.as_object_mut() {
@@ -2247,6 +2290,7 @@ impl Pipeline {
             // noted before anything moves: from here on the job is in charge of the only copy
             let folder = Path::new(&dest).parent().unwrap_or(Path::new("")).to_path_buf();
             let rel = crate::library::rel_of(&self.library, &folder);
+            j.series_before = series_of(app, &rel);
             j.taken = Some(Taken {
                 added: app.library.added_of(&rel),
                 times: app.library.times_before(&rel).to_json(),
@@ -2324,6 +2368,7 @@ impl Pipeline {
         j.m4b = Some(work.join("book.m4b").display().to_string());
         j.dest = None;
         j.matched = None;
+        j.by_hand = false;
         j.duplicate = None;
         j.dup_decision = None;
         j.error = None;
@@ -3567,8 +3612,12 @@ impl Pipeline {
     fn do_match(&self, app: &Arc<App>, slot: &JobRef) {
         let s_ = app.settings();
         let mode = sval(&s_, "ab_match", "auto");
-        if let Some(o) = slot.lock().hints.as_object_mut() {
-            o.remove("doubt"); // what was in doubt is judged anew
+        {
+            let mut j = slot.lock();
+            j.by_hand = false; // whatever is matched from here on, no person picked it
+            if let Some(o) = j.hints.as_object_mut() {
+                o.remove("doubt"); // what was in doubt is judged anew
+            }
         }
         // why a person should look, when a match is not taken by itself
         let mut reason: Option<String> = None;
@@ -3759,7 +3808,11 @@ impl Pipeline {
                 &[("title", s(b, "title"))],
             ));
             self.cleanup_work(&j.id);
+            let rel = rel_to(&j.source, &self.library);
             drop(j);
+            // looked at and right: if another title shares its ASIN, that one is the wrong one
+            app.health.settle(&app.db, &rel, &["asin_shared"], "auto");
+            app.publish("library");
             self.save(app);
             return;
         }
@@ -3768,6 +3821,17 @@ impl Pipeline {
             if best.is_some() {
                 reason = Some(t("Zur Korrektur: bitte den richtigen Treffer wählen", &[]));
             }
+            best = None;
+        }
+        // corrected in bulk: a hit that names no series would file the book outside the one it was in, unseen
+        if review_first
+            && best.as_ref().is_some_and(|b| s(b, "series").is_empty())
+            && let Some(before) = &slot.lock().series_before
+        {
+            reason = Some(t(
+                "Bitte prüfen: der Treffer nennt keine Reihe, das Hörbuch gehört bisher zu „{series}“",
+                &[("series", s(before, "series"))],
+            ));
             best = None;
         }
         if let Some(b) = best.clone()
@@ -4039,6 +4103,7 @@ impl Pipeline {
             let parked = self.plan_park(app, &new_id(), &shown, &mode);
             self.do_park(app, &parked)?;
             self.settle(&parked)?;
+            app.health.forget(app, &shown);
             text::info(&shown, &t("Aus der Bibliothek gelöscht", &[]));
             return Ok(shown);
         }
@@ -4053,6 +4118,14 @@ impl Pipeline {
         }
         remove_empty_parents(path.parent().unwrap_or(Path::new("")), &root);
         app.library.forget(&shown);
+        app.health.forget(app, &shown);
+        // a single file that was all its folder had: the folder is gone, and with it the book
+        for folder in Path::new(&shown).ancestors().skip(1) {
+            if folder.as_os_str().is_empty() || root.join(folder).exists() {
+                break;
+            }
+            app.health.forget(app, &folder.display().to_string());
+        }
         text::info(&shown, &t("Aus der Bibliothek gelöscht", &[]));
         Ok(shown)
     }
@@ -4776,6 +4849,28 @@ impl Pipeline {
             Some(t) => Some(media::Times::from_json(&t.times)),
             None => replaces.then(|| app.library.times_before(&rel_to(&source, &root))),
         };
+        // what remains to be done once the file is placed: written into the journal, so a restart does the same
+        let was = match &taken {
+            Some(t) => Path::new(&t.dest).parent().map(|p| crate::library::rel_of(&root, p)),
+            None => replaces.then(|| rel_to(&source, &root)),
+        };
+        let asin_before = match &taken {
+            Some(t) => t.matched.as_ref().map(|m| s(m, "asin").to_uppercase()),
+            None => was
+                .as_deref()
+                .and_then(|w| app.library.entry(w))
+                .map(|e| s(&e, "asin").to_uppercase()),
+        };
+        // the other copy that steps aside is taken out for good: what was decided about it goes with it
+        let replaced = slot
+            .lock()
+            .duplicate
+            .as_ref()
+            .filter(|_| dup_decision.as_deref() == Some("replace"))
+            .map(|d| s(d, "path").to_string())
+            .filter(|p| Some(p) != was.as_ref());
+        let after = json!({"book": book, "added": first_seen, "times": before_times.as_ref().map(media::Times::to_json),
+                           "was": was, "asin_before": asin_before, "replaced": replaced});
         // "Abbrechen" counts until the library is touched; after that the book is filed
         if slot.cancel.load(Ordering::SeqCst) {
             return Err(PipeError::Cancelled);
@@ -4800,7 +4895,7 @@ impl Pipeline {
             }
         }
         if parked.iter().any(Option::is_some) {
-            self.journal(app, slot, &parked, None);
+            self.journal(app, slot, &parked, None, &after);
             for p in &parked {
                 if let Err(e) = self.do_park(app, p) {
                     for p in parked.iter().rev() {
@@ -4833,7 +4928,7 @@ impl Pipeline {
         } else if let Some(old) = kept.iter().find(|o| **o == wanted) {
             old.clone()
         } else if let Some(old) = kept.last().filter(|o| !wanted.exists() && !wanted.starts_with(o)) {
-            self.journal(app, slot, &parked, Some((&wanted, &filename)));
+            self.journal(app, slot, &parked, Some((&wanted, &filename)), &after);
             let renamed = wanted
                 .parent()
                 .map_or(Ok(()), std::fs::create_dir_all)
@@ -4852,7 +4947,7 @@ impl Pipeline {
         let placed = (|| -> Res<PathBuf> {
             std::fs::create_dir_all(&folder)?;
             tagger::write_sidecars(&folder, &book, &s_, cover.as_deref())?;
-            self.journal(app, slot, &parked, Some((&folder, &filename)));
+            self.journal(app, slot, &parked, Some((&folder, &filename)), &after);
             Ok(filing::place(&m4b_path, &folder, &filename)?)
         })();
         let dest = match placed {
@@ -4879,62 +4974,9 @@ impl Pipeline {
             self.settle_for(slot, p); // only now: delete or archive the old copy
         }
         // the book is in the library: from here on nothing fails the job, and a restart only finishes it
-        slot.lock().filing = Some(json!({"placed": dest}));
+        slot.lock().filing = Some(json!({"placed": dest, "after": after}));
         self.save(app);
-        if sbool(&s_, "write_abs", true) {
-            let d = probe_cached(&dest)["duration"]
-                .as_f64()
-                .filter(|d| *d != 0.0)
-                .unwrap_or_else(|| slot.lock().duration);
-            if let Err(e) = tagger::write_abs_metadata(
-                dest.parent().unwrap_or(Path::new("")),
-                &book,
-                &encoder::file_chapters(&dest),
-                d,
-            ) {
-                slot.lock().say(
-                    &t("metadata.json nicht geschrieben: {error}", &[("error", &e.to_string())]),
-                    None,
-                    "warn",
-                );
-            }
-        }
-        if let (Some(times), Some(folder)) = (before_times, dest.parent()) {
-            let was = match &taken {
-                Some(t) => Path::new(&t.dest)
-                    .parent()
-                    .map_or(String::new(), |p| crate::library::rel_of(&root, p)),
-                None => rel_to(&source, &root),
-            };
-            let now = rel_to(&folder.display().to_string(), &root);
-            if was != now {
-                app.library.forget_held(&was);
-            }
-            app.library.put_back_times(&now, times);
-        }
-        app.library.add(&dest, &book);
-        if let (Some(t), Some(folder)) = (first_seen, dest.parent()) {
-            app.library.keep_added(&rel_to(&folder.display().to_string(), &root), t);
-        }
-        if let Some(folder) = dest.parent() {
-            // the new book is looked at for the tidy-up lists at once
-            app.health.recheck(app, &rel_to(&folder.display().to_string(), &root));
-            // remembered, so a later conflict can say which download or folder this book came from
-            let name = slot.lock().name.clone();
-            let _ = app.db.put(
-                &format!("origin:{}", rel_to(&folder.display().to_string(), &root)),
-                &json!({"name": name, "time": now()}),
-            );
-        }
-        {
-            let mut j = slot.lock();
-            j.m4b = None;
-            j.filing = None;
-        }
-        let left = self.dispose_source(app, slot, &s_);
-        slot.lock().taken = None;
-        self.drop_only_copy(&id);
-        self.cleanup_work(&id);
+        let left = self.filed(app, slot, &dest, &after);
         let mut j = slot.lock();
         j.status = "done".into();
         j.error = None;
@@ -4955,12 +4997,91 @@ impl Pipeline {
         Ok(())
     }
 
+    /// Everything that follows a book file placed in the library – while filing, or after a restart that came in
+    /// between. `after` is what `finish` noted in the journal. Returns what to tell about the source, if anything.
+    fn filed(&self, app: &Arc<App>, slot: &JobRef, dest: &Path, after: &Value) -> Option<String> {
+        let s_ = app.settings();
+        let root = self.library.clone();
+        let folder = dest.parent().unwrap_or(Path::new(""));
+        let rel = rel_to(&folder.display().to_string(), &root);
+        let was = after["was"].as_str();
+        let book = &after["book"];
+        // (a note of an older version says too little about the book: the next scan reads it from the file)
+        let known = !s(book, "title").is_empty();
+        if known && sbool(&s_, "write_abs", true) {
+            let d = probe_cached(dest)["duration"]
+                .as_f64()
+                .filter(|d| *d != 0.0)
+                .unwrap_or_else(|| slot.lock().duration);
+            if let Err(e) = tagger::write_abs_metadata(folder, book, &encoder::file_chapters(dest), d) {
+                slot.lock().say(
+                    &t("metadata.json nicht geschrieben: {error}", &[("error", &e.to_string())]),
+                    None,
+                    "warn",
+                );
+            }
+        }
+        if !after["times"].is_null() {
+            if let Some(was) = was.filter(|w| *w != rel) {
+                app.library.forget_held(was);
+            }
+            app.library
+                .put_back_times(&rel, media::Times::from_json(&after["times"]));
+        }
+        if known {
+            app.library.add(dest, book);
+        }
+        if let Some(t) = after["added"].as_f64() {
+            app.library.keep_added(&rel, t);
+        }
+        if let Some(gone) = after["replaced"].as_str() {
+            app.health.forget(app, gone);
+        }
+        if let Some(was) = was {
+            app.health.carry_over(&app.db, was, &rel);
+        }
+        // the new book is looked at for the tidy-up lists at once
+        app.health.recheck(app, &rel);
+        let (by_hand, name) = {
+            let j = slot.lock();
+            (j.by_hand, j.name.clone())
+        };
+        if by_hand {
+            let mut codes = crate::health::SETTLED_BY_CHOICE.to_vec();
+            // the same edition picked again: the person says this is the book the ASIN stands for
+            let asin = s(book, "asin").to_uppercase();
+            if !asin.is_empty() && after["asin_before"] == json!(asin) {
+                codes.push("asin_shared");
+            }
+            app.health.settle(&app.db, &rel, &codes, "admin");
+        }
+        app.publish("library");
+        // remembered, so a later conflict can say which download or folder this book came from
+        let _ = app
+            .db
+            .put(&format!("origin:{rel}"), &json!({"name": name, "time": now()}));
+        {
+            let mut j = slot.lock();
+            j.m4b = None;
+            j.filing = None;
+        }
+        let left = self.dispose_source(app, slot, &s_);
+        let id = {
+            let mut j = slot.lock();
+            j.taken = None;
+            j.id.clone()
+        };
+        self.drop_only_copy(&id);
+        self.cleanup_work(&id);
+        left
+    }
+
     /// Write down what filing is about to change – saved before it happens.
-    fn journal(&self, app: &App, slot: &JobRef, parked: &[Parked], target: Option<(&Path, &str)>) {
+    fn journal(&self, app: &App, slot: &JobRef, parked: &[Parked], target: Option<(&Path, &str)>, after: &Value) {
         {
             let mut j = slot.lock();
             let list: Vec<Value> = parked.iter().flatten().map(|(h, o, m)| json!([h, o, m])).collect();
-            let mut f = json!({"parked": list});
+            let mut f = json!({"parked": list, "after": after});
             if let Some((folder, file)) = target
                 && let Some(size) = j
                     .m4b
@@ -5011,9 +5132,9 @@ impl Pipeline {
             slot.say(&t("Wartet, bis die Bibliothek erreichbar ist", &[]));
             return;
         }
-        let (f, m4b, name) = {
+        let (f, m4b) = {
             let j = slot.lock();
-            (j.filing.clone().unwrap_or(json!({})), j.m4b.clone(), j.name.clone())
+            (j.filing.clone().unwrap_or(json!({})), j.m4b.clone())
         };
         let parked: Vec<Parked> = f["parked"]
             .as_array()
@@ -5039,49 +5160,22 @@ impl Pipeline {
                 placed = Some(cand);
             }
         }
-        let settings = app.settings();
         if let Some(placed) = placed {
             for p in &parked {
                 self.settle_for(slot, p);
             }
-            {
+            let after = {
                 let mut j = slot.lock();
                 j.dest = Some(placed.display().to_string());
-                j.m4b = None;
                 j.status = "done".into();
-            }
-            self.dispose_source(app, slot, &settings);
-            {
-                let mut j = slot.lock();
-                j.taken = None;
-                self.drop_only_copy(&j.id);
-            }
-            let (id, matched, duration) = {
-                let j = slot.lock();
-                (j.id.clone(), j.matched.clone().unwrap_or(json!({})), j.duration)
-            };
-            self.cleanup_work(&id);
-            if sbool(&settings, "write_abs", true) {
-                let d = probe_cached(&placed)["duration"]
-                    .as_f64()
-                    .filter(|d| *d != 0.0)
-                    .unwrap_or(duration);
-                if let Err(e) = tagger::write_abs_metadata(
-                    placed.parent().unwrap_or(Path::new("")),
-                    &matched,
-                    &encoder::file_chapters(&placed),
-                    d,
-                ) {
-                    text::error(
-                        "Pipeline",
-                        &t(
-                            "Nach Neustart nicht aufgeräumt ({name}): {error}",
-                            &[("name", &name), ("error", &e.to_string())],
-                        ),
-                    );
+                match &f["after"] {
+                    Value::Null => json!({"book": j.matched}), // the note of an older version
+                    after => after.clone(),
                 }
-            }
+            };
+            let left = self.filed(app, slot, &placed, &after);
             let mut j = slot.lock();
+            j.error = None;
             j.say(
                 &t(
                     "Nach Neustart: war schon abgelegt – {path}",
@@ -5090,6 +5184,12 @@ impl Pipeline {
                 Some(1.0),
                 "info",
             );
+            if let Some(left) = left {
+                j.info(&left);
+            }
+            drop(j);
+            crate::mediaservers::request_scans(app);
+            app.requests.settle_pending(app);
         } else {
             let target = f["folder"].as_str().filter(|x| !x.is_empty()).map(PathBuf::from);
             for (hidden, old, mode) in parked.iter().rev().flatten() {

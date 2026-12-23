@@ -700,6 +700,7 @@ impl LibraryIndex {
             "series": book["series"].clone(), "series_position": book["series_position"].clone(), "format": "m4b",
             "v": ENTRY_VERSION, "names": names_of(&author_refs), "narrators": strs(&book["narrators"]),
             "cover": has_cover_file(folder) || media::read_book(dest_file)["_cover"].as_bool().unwrap_or(false),
+            "cover_v": cover_version(folder),
         });
         {
             let mut st = self.lock();
@@ -945,7 +946,7 @@ impl LibraryIndex {
 
     /// Books that carry the ASIN of another one which is, by their numbers or volumes, not a copy of them ("… 2"):
     /// `duplicates` says nothing about those, but one of the two is linked to the wrong title.
-    pub fn asin_clashes(&self) -> std::collections::HashSet<String> {
+    pub fn asin_clashes(&self) -> HashMap<String, Vec<String>> {
         let st = self.lock();
         let mut keys = self.keys.lock().unwrap_or_else(|p| p.into_inner());
         let mut by_asin: HashMap<String, Vec<(&str, std::sync::Arc<Key>)>> = HashMap::new();
@@ -955,17 +956,18 @@ impl LibraryIndex {
                 by_asin.entry(k.asin.clone()).or_default().push((rel, k));
             }
         }
-        let mut out = std::collections::HashSet::new();
+        let mut out: HashMap<String, Vec<String>> = HashMap::new();
         for books in by_asin.values().filter(|b| b.len() > 1 && b.len() <= MAX_COPIES) {
             for (i, (a, ka)) in books.iter().enumerate() {
                 for (b, kb) in &books[i + 1..] {
                     if other_volume(ka, kb) {
-                        out.insert(a.to_string());
-                        out.insert(b.to_string());
+                        out.entry(a.to_string()).or_default().push(b.to_string());
+                        out.entry(b.to_string()).or_default().push(a.to_string());
                     }
                 }
             }
         }
+        out.values_mut().for_each(|v| v.sort());
         out
     }
 
@@ -1640,9 +1642,11 @@ mod tests {
                 serde_json::json!({"path": rel, "title": title, "authors": ["A"], "asin": asin}),
             );
         }
-        let mut got: Vec<String> = idx.asin_clashes().into_iter().collect();
+        let found = idx.asin_clashes();
+        let mut got: Vec<&String> = found.keys().collect();
         got.sort();
         assert_eq!(got, ["A/True Crime Neuseeland", "A/True Crime Neuseeland 2"]);
+        assert_eq!(found["A/True Crime Neuseeland 2"], ["A/True Crime Neuseeland"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
