@@ -106,3 +106,24 @@ test("Upload: Satzzeichen im Namen werden ersetzt", async ({ page }) => {
   await expect(page.locator("#uploadDialog")).not.toHaveAttribute("open", "");
   expect(errors).toEqual([]);
 });
+
+test("Protokoll: mit Debug-Protokoll steht jede Zeile einmal da", async ({ page }) => {
+  const errors = watch(page);
+  await signIn(page);
+  await page.request.put("/api/settings", { headers: OWN, data: { log_debug: true } });
+  const now = Date.now() / 1000;
+  const lines = [{ id: 1, time: now, level: "info", source: "Start", text: "Erste Zeile" }, { id: 2, time: now, level: "info", source: "Start", text: "Zweite Zeile" }];
+  const asked: string[] = [];
+  await page.route("**/api/logs?*", async (r) => {
+    const q = new URL(r.request().url()).searchParams;
+    asked.push(q.get("level")!);
+    await new Promise((done) => setTimeout(done, 500));             // both first requests are under way at once
+    await r.fulfill({ json: { entries: lines.filter((e) => e.id > Number(q.get("after"))), last: 2 } });
+  });
+  await page.goto("/settings/logs");
+  await expect.poll(() => asked.length).toBeGreaterThan(2);         // the page follows: both first answers are in
+  expect(asked.slice(0, 2)).toEqual(["info", "debug"]);
+  await expect(page.locator("#logView .log-line")).toHaveCount(2);
+  await page.request.put("/api/settings", { headers: OWN, data: { log_debug: false } });
+  expect(errors).toEqual([]);
+});

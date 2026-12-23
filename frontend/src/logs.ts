@@ -6,6 +6,7 @@ interface LogEntry { id: number; time: number; level: "debug" | "info" | "warn" 
 const logs = {
   entries: [] as LogEntry[],
   last: 0,
+  asked: 0,                                      // counts the fresh starts: answers from before one are dropped
   level: "info",
   window: 60,                                    // minutes shown (0 = everything the server still has)
   timer: undefined as number | undefined,
@@ -32,14 +33,17 @@ function fmtLogTime(ts: number): string {
 }
 
 async function loadLogs(reset = false): Promise<void> {
-  if (reset) { logs.entries = []; logs.last = 0; }
+  if (reset) { logs.entries = []; logs.last = 0; logs.asked++; }
+  const asked = logs.asked;
   try {
     const res = await api<{ entries: LogEntry[]; last: number }>("GET",
       `/api/logs?after=${logs.last}&level=${encodeURIComponent(logs.level)}`);
-    logs.entries = logs.entries.concat(res.entries).slice(-3000);
+    if (asked !== logs.asked) return;            // the page started over meanwhile (another level)
+    const fresh = res.entries.filter((e) => e.id > logs.last);   // two requests may have asked for the same
+    logs.entries = logs.entries.concat(fresh).slice(-3000);
     logs.last = res.last;
-    if (reset || res.entries.length) renderLogs();
-  } catch (e) { $("#logView").textContent = errMsg(e); }
+    if (reset || fresh.length) renderLogs();
+  } catch (e) { if (asked === logs.asked) $("#logView").textContent = errMsg(e); }
 }
 
 function renderLogs(): void {
