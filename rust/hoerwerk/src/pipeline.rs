@@ -3880,6 +3880,14 @@ impl Pipeline {
             ));
             best = None;
         }
+        // only converted, not matched anew: nobody is asked, so the book stays in its series when the hit names none
+        if !review_first
+            && let Some(b) = best.as_mut().filter(|b| s(b, "series").is_empty())
+            && let Some(before) = &slot.lock().series_before
+        {
+            b["series"] = before["series"].clone();
+            b["series_position"] = before["series_position"].clone();
+        }
         if let Some(b) = best.clone()
             && let Some(why) = self.doubt(app, slot, &b, &region)
         {

@@ -14,7 +14,7 @@ from mutagen.mp4 import MP4, MP4FreeForm
 
 from harness import ADMIN, Client, Server, deliver, quote, tone
 
-# no way out: a correction looks its book up, and the answer must not depend on a shop
+# no way out (also not with HW_LIVE): a correction looks its book up, and the answer must not depend on a shop
 OFFLINE = {"HTTPS_PROXY": "http://127.0.0.1:9", "https_proxy": "http://127.0.0.1:9", "HTTP_PROXY": "http://127.0.0.1:9",
            "http_proxy": "http://127.0.0.1:9", "NO_PROXY": "127.0.0.1,localhost"}
 
@@ -279,24 +279,40 @@ class SeriesInBulk(Base):
     """"Neu zuordnen" for several books takes sure hits by itself – not one that would drop the book's series."""
     env = {"MATCH_MODE": "auto"}
     path = "Vera Vorlage/Die Fernreihe/02 - Ostwind"
+    loose = "Vera Vorlage/Die Fernreihe/03 - Westwind"
 
     @classmethod
     def setUpClass(cls):
         cls.server = Server({**OFFLINE, **cls.env})
         m4b(os.path.join(cls.server.library, cls.path, "Ostwind.m4b"), "Ostwind", "Vera Vorlage", "B0FERNALT1")
+        for i in range(2):
+            tone(os.path.join(cls.server.library, cls.loose, f"{i + 1:02d}.mp3"),
+                 tags={"artist": "Vera Vorlage", "album": "Westwind", "title": f"Teil {i + 1}"})
         cls.server.start()
         cls.admin = Client(cls.server, **ADMIN)
 
-    def test_a_sure_hit_without_a_series_waits_for_a_person(self):
-        self.admin.wait(lambda: self.book(self.path), what="the library")
-        book = {"asin": "B0FERNNEU1", "title": "Ostwind", "authors": ["Vera Vorlage"], "narrators": []}
+    def sure_hit(self, asin: str, title: str, path: str) -> None:
+        """Somebody asked for the book: with that the match is sure, and it names no series."""
+        self.admin.wait(lambda: self.book(path), what="the library")
+        book = {"asin": asin, "title": title, "authors": ["Vera Vorlage"], "narrators": []}
         self.restart(lambda con: con.execute(
             "INSERT INTO requests(user_id, book_key, book, status, created, updated, data) VALUES(NULL,?,?,?,?,?,'{}')",
-            ("asin:B0FERNNEU1", json.dumps(book), "searching", time.time(), time.time())))
+            (f"asin:{asin}", json.dumps(book), "searching", time.time(), time.time())))
+
+    def test_a_converted_book_stays_in_its_series(self):
+        self.sure_hit("B0FERNNEU2", "Westwind", self.loose)
+        self.admin.call("POST", "/api/library/convert", {"items": [{"path": self.loose}]})
+        done = self.admin.wait(lambda: next((b for b in self.books() if b["title"] == "Westwind" and b["format"] == "m4b"), None),
+                               what="the converted book")
+        self.assertEqual((done["series"], str(done["series_position"]).lstrip("0")), ("Die Fernreihe", "3"), done["path"])
+
+    def test_a_sure_hit_without_a_series_waits_for_a_person(self):
+        self.sure_hit("B0FERNNEU1", "Ostwind", self.path)
         self.admin.call("POST", "/api/library/correct", {"paths": [self.path]})
 
         def settled_job():
-            return next((j for j in self.admin.get("/api/audiobooks")["jobs"] if j["status"] in ("review", "done", "failed")), None)
+            return next((j for j in self.admin.get("/api/audiobooks")["jobs"]
+                         if j["rel"] == self.path and j["status"] in ("review", "done", "failed")), None)
         job = self.admin.wait(settled_job, what="the job")
         self.assertEqual(job["status"], "review", job["message"])
         self.assertIn("keine Reihe", "\n".join(self.job(job["id"])["log"]))

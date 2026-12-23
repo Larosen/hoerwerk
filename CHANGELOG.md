@@ -6,6 +6,7 @@ What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`)
 ## Unreleased
 
 ### Added
+- **Keep the series when matching anew:** every hit of a correction has a tick *Keep series: …, volume …* (ticked when the hit names no series), and the own-details form shows the series and volume the book had. *Match anew* for several books no longer takes a sure hit that would drop the series – it waits for you. A book that is only converted stays in its series.
 - **Moving folders goes on in the background:** moving many books shows how far it is, the window can be closed, it goes on after a restart, and books that could not be moved are named at the end.
 - **Folder preview:** books that cannot move come first and say why, and one switch ticks or unticks all the others.
 - **A *Folder* task under *To tidy up*:** it lists books whose folder is wrong because of how another tool named it – a translator among the authors, a Windows short name ("NEBOA1~T"), a stray backslash, a heap like "Div", or author and title in one folder. A preview shows where each book is and where it would go; only the books you confirm are moved, and nothing is ever overwritten. *Fine as it is* takes a folder off the list for good.
@@ -30,6 +31,10 @@ What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`)
 - **The list of audiobook jobs is small:** it was sent whole with every change and every percent of a conversion – about 2 MB with 200 finished jobs, on a phone too. It now holds what is open and the 25 finished last (*Show more* brings the others), without the hits and files only an opened job shows; a running conversion sends just its numbers. In a test with 200 finished books that is 27 KB instead of 1.7 MB. All longer answers of the server are sent compressed as well. What is open now stands above what is finished.
 
 ### Fixed
+- **A match chosen by hand stays chosen:** the book no longer returns to the *Match* tile right after filing because of a missing ASIN, another length, year or narrator – also when a restart came in between.
+- **"Fine as it is" goes along:** matching a book anew no longer forgets it. A book deleted or replaced as a duplicate takes these decisions with it, so another book at the same place does not inherit them.
+- **A library check started while one is running** is no longer dropped: it looks once more at what came in between.
+- **Same ASIN names the other book:** the finding says which book shares the ASIN and opens it; where the length shows which of the two fits, only the other is reported, and *Match anew* that finds nothing to change clears it.
 - **“Re-match” finds books with many authors and long subtitles:** it searches with the tidied title and the first author, like “Add missing data”, and the search field on the review card stays short enough to edit.
 - **Wrong hits no longer end the search:** while no hit fits by title or length, shorter searches are tried (without the subtitle, without the author), and a book whose title matches without its subtitle and whose length is exact ranks first. What you type yourself is searched as typed.
 - **Deleting or correcting a book no longer takes other books along:** with loose files beside book folders, only the
