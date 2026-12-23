@@ -197,6 +197,9 @@ function renderAll(s: StatsAll): void {
   $("#statsTiles").replaceChildren(...userTiles(s.total, heardBy ? s.listen : null,
     heardBy ? plural(heardBy, t("1 Hörer"), t("{n} Hörer", { n: heardBy })) : ""));
   $("#statsAccounts").hidden = false;
+  // a media server that could not be asked: its hours are missing from the numbers, which is said, not left to guess
+  $("#statsListenErrors").hidden = !s.listen_errors?.length;
+  $("#statsListenErrors").textContent = (s.listen_errors || []).join(" · ");
   const scale = Math.max(1, ...s.users.map((u) => Math.max(u.minutes / 60, (u.listen?.seconds || 0) / 3600)));
   // whoever neither asked for nor heard anything in the period has no card
   const people = s.users.filter((u) => u.books || u.listen?.seconds || u.listen?.books).sort((a, b) =>

@@ -2391,10 +2391,13 @@
  "metadata.json nicht geschrieben: {error}": "metadata.json not written: {error}",
  "Wartet, bis die Bibliothek erreichbar ist": "Waiting until the library can be reached",
  "Zum Abbrechen zu spät – das Hörbuch ist schon abgelegt": "Too late to cancel – the audiobook is filed already",
-  "Der Bibliotheksordner ist nicht lesbar ({error}) – ist der Speicher eingebunden? Nichts wurde geändert.": "The library folder cannot be read ({error}) – is the storage mounted? Nothing was changed.",
-  "Die Bibliothek ist plötzlich leer (vorher {n} Hörbücher) – ist der Speicher eingebunden? Nichts wurde geändert. Soll sie wirklich leer sein: zweimal „Jetzt einlesen“ anklicken.": "The library is suddenly empty (it had {n} audiobooks) – is the storage mounted? Nothing was changed. If it really is meant to be empty: click “Scan now” twice.",
-  "während des Einlesens verschwunden": "it disappeared during the scan",
-  "Nicht alles war lesbar ({n} Ordner) – die Hörbücher dort bleiben, wie sie waren.": "Not everything could be read ({n} folders) – the audiobooks there stay as they were.",
-  "1 Ordner war nicht lesbar – seine Hörbücher bleiben, wie sie waren.": "1 folder could not be read – its audiobooks stay as they were.",
-  "{n} Ordner waren nicht lesbar – die Hörbücher dort bleiben, wie sie waren.": "{n} folders could not be read – the audiobooks there stay as they were."
+ "Der Bibliotheksordner ist nicht lesbar ({error}) – ist der Speicher eingebunden? Nichts wurde geändert.": "The library folder cannot be read ({error}) – is the storage mounted? Nothing was changed.",
+ "Die Bibliothek ist plötzlich leer (vorher {n} Hörbücher) – ist der Speicher eingebunden? Nichts wurde geändert. Soll sie wirklich leer sein: zweimal „Jetzt einlesen“ anklicken.": "The library is suddenly empty (it had {n} audiobooks) – is the storage mounted? Nothing was changed. If it really is meant to be empty: click “Scan now” twice.",
+ "während des Einlesens verschwunden": "it disappeared during the scan",
+ "Nicht alles war lesbar ({n} Ordner) – die Hörbücher dort bleiben, wie sie waren.": "Not everything could be read ({n} folders) – the audiobooks there stay as they were.",
+ "1 Ordner war nicht lesbar – seine Hörbücher bleiben, wie sie waren.": "1 folder could not be read – its audiobooks stay as they were.",
+ "{n} Ordner waren nicht lesbar – die Hörbücher dort bleiben, wie sie waren.": "{n} folders could not be read – the audiobooks there stay as they were.",
+ "Die Vorschläge konnten gerade nicht geladen werden.": "The suggestions could not be loaded just now.",
+ "Plex: keine Mediathek gewählt – solange zählt nichts aus Plex als gehört": "Plex: no library chosen – until then nothing from Plex counts as heard",
+ "Leer = wird beim Testen gewählt. Ohne Mediathek zählt nichts aus Plex als gehört.": "Empty = chosen during the test. Without a library nothing from Plex counts as heard."
 }

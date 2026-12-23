@@ -208,6 +208,7 @@ eight and at most every three months (at once when its files change).
 
 Optional, under **Search → Set up**: Plex address (e.g. `http://192.168.1.10:32400`), token and the audiobook library
 (chosen automatically when testing if it is clear which one). After filing or converting, Plex rescans that library.
+Without a chosen library nothing Plex reports counts as heard – it would include music and films.
 
 **Reworked books stay where they were:** a book whose chapters, tags or cover Hörwerk rewrote, or that it filed anew,
 is not new. When Plex dates it as just added after the scan, Hörwerk puts back the date the book first came into the

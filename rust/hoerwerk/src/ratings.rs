@@ -201,25 +201,14 @@ impl Ratings {
             match app.providers.client.basics(asin, &region) {
                 Ok(b) => {
                     fails = 0;
+                    // a title Audible does not know: remembered as "no rating" for a month
+                    let (rating, count, runtime_min) = b.map_or((0.0, 0, 0), |b| (b.rating, b.ratings, b.runtime_min));
                     self.lock().insert(
                         asin.clone(),
                         Item {
-                            rating: b.rating,
-                            count: b.ratings,
-                            runtime_min: b.runtime_min,
-                            at: text::now(),
-                        },
-                    );
-                }
-                // a title Audible does not know: remembered as "no rating" for a month
-                Err(e) if e.0.contains("nicht gefunden") => {
-                    fails = 0;
-                    self.lock().insert(
-                        asin.clone(),
-                        Item {
-                            rating: 0.0,
-                            count: 0,
-                            runtime_min: 0,
+                            rating,
+                            count,
+                            runtime_min,
                             at: text::now(),
                         },
                     );
@@ -267,5 +256,28 @@ mod tests {
         let days: std::collections::HashSet<i64> = ages.iter().map(|a| (a / 86400.0) as i64).collect();
         assert!(days.len() > 20, "{days:?}");
         assert_eq!(max_age("B012345678"), max_age("B012345678"));
+    }
+
+    #[test]
+    fn a_title_audible_does_not_know_is_remembered() {
+        let dir = std::env::temp_dir().join(format!("hw-ratings-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let env = [("CONFIG_DIR", "config"), ("LIBRARY_DIR", "lib"), ("INBOX_DIR", "in")]
+            .map(|(k, v)| (k.to_string(), dir.join(v).display().to_string()));
+        let cfg = crate::config::Config::from_map(env.into_iter().collect()).unwrap();
+        let db = crate::db::Db::open(&cfg.config_dir.join("hoerwerk.db")).unwrap();
+        let mut app = App::new(cfg, db);
+        app.providers.client = crate::audible::Client::new(Box::new(|_| Ok(json!({"product": null}))));
+        let app = Arc::new(app);
+        app.library.add(
+            &dir.join("lib/A/T/t.m4b"),
+            &json!({"title": "T", "authors": ["A"], "asin": "B0GONE0000"}),
+        );
+        app.ratings.run(&app);
+        assert!(
+            app.ratings.lock().contains_key("B0GONE0000"),
+            "an unknown title is remembered"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

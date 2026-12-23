@@ -130,7 +130,8 @@ fn abs_send(method: &str, url: &str, token: &str, timeout: u64, body: Option<&Va
         .header("Accept", "application/json")
         .timeout(timeout)
         .no_redirect()
-        .limit(2 << 20)
+        // a page of 500 library items with their descriptions is several MB
+        .limit(32 << 20)
         .send()
         .map_err(|e| {
             if e == http::timeout_text() {
@@ -1179,9 +1180,10 @@ impl Plex {
     }
 
     /// Refresh the section; with "empty trash" wait for the scan and remove entries whose files are gone. Blocking.
-    pub fn scan_now(&self) -> Option<String> {
+    /// Err: Plex was not told to read. Ok(Some): it reads, but the trash could not be emptied.
+    pub fn scan_now(&self) -> Result<Option<String>, String> {
         if !self.configured() {
-            return None;
+            return Ok(None);
         }
         let c = self.load();
         let (b, key, token) = (
@@ -1193,7 +1195,7 @@ impl Plex {
         if let Err(e) = plex_call("GET", &format!("{b}/library/sections/{key}/refresh"), &token) {
             text::warn("Plex", &e.message);
             set(e.message.clone());
-            return Some(e.message);
+            return Err(e.message);
         }
         set(t("Einlesen gestartet", &[]));
         text::info("Plex", &t("Plex-Mediathek wird neu eingelesen", &[]));
@@ -1209,7 +1211,7 @@ impl Plex {
                 if !refreshing {
                     if let Err(e) = plex_call("PUT", &format!("{b}/library/sections/{key}/emptyTrash"), &token) {
                         set(e.message.clone());
-                        return Some(e.message);
+                        return Ok(Some(e.message));
                     }
                     set(t("Einlesen abgeschlossen, Papierkorb geleert", &[]));
                     text::info(
@@ -1219,13 +1221,13 @@ impl Plex {
                             &[],
                         ),
                     );
-                    return None;
+                    return Ok(None);
                 }
                 std::thread::sleep(Duration::from_secs(10));
             }
             set(t("Einlesen läuft noch – Papierkorb nicht geleert", &[]));
         }
-        None
+        Ok(None)
     }
 
     /// The server's accounts (owner, Plex Home profiles, friends): [{id, name}].
@@ -1240,18 +1242,24 @@ impl Plex {
             .collect())
     }
 
-    /// What this account played to the end in the audiobook library, newest first.
+    /// Is the audiobook library named? Without it Plex answers with everything an account played – music and films.
+    pub fn has_library(&self) -> bool {
+        truthy(self.load().get("section"))
+    }
+
+    /// What this account played to the end in the audiobook library, newest first – nothing while none is chosen.
     pub fn history(&self, account_id: &str, since: f64, limit: usize) -> Res<Vec<Value>> {
         let c = self.load();
-        let mut params = vec![
+        if !truthy(c.get("section")) {
+            return Ok(Vec::new());
+        }
+        let params = vec![
             ("accountID", account_id.to_string()),
             ("sort", "viewedAt:desc".into()),
             ("X-Plex-Container-Start", "0".into()),
             ("X-Plex-Container-Size", limit.to_string()),
+            ("librarySectionID", text_of(&c["section"])),
         ];
-        if truthy(c.get("section")) {
-            params.push(("librarySectionID", text_of(&c["section"])));
-        }
         let mut query = crate::audible::form(&params);
         if since > 0.0 {
             query.push_str(&format!("&viewedAt%3E={}", since as i64));
@@ -1513,10 +1521,14 @@ pub fn request_scans(app: &Arc<crate::app::App>) {
         let a = app.clone();
         app.plex.debounce.later(scan_delay(), move || {
             let asked = now();
-            if let Some(e) = a.plex.scan_now() {
+            let failed = |e: &str| {
                 a.notifier
-                    .send("plex_error", &t("Plex: Einlesen fehlgeschlagen", &[]), &e, None);
-                return;
+                    .send("plex_error", &t("Plex: Einlesen fehlgeschlagen", &[]), e, None);
+            };
+            match a.plex.scan_now() {
+                Err(e) => return failed(&e), // not read: the dates stay held, Plex would skip the folders otherwise
+                Ok(Some(e)) => failed(&e),   // read all the same: what follows a scan still happens
+                Ok(None) => {}
             }
             // Plex has read the new files: the reworked books get their dates back (it skips a folder whose
             // date did not change, so not before)

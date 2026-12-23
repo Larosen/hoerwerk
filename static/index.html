@@ -513,7 +513,7 @@
       <div class="grid2">
         <label>Adresse <input name="plex_url" type="text" placeholder="http://192.168.1.10:32400" spellcheck="false"></label>
         <label>Token <input name="plex_token" type="password" autocomplete="new-password" data-1p-ignore data-bwignore data-lpignore="true" data-form-type="other" spellcheck="false"></label>
-        <label>Mediathek <small>Leer = wird beim Testen gewählt</small><input name="plex_section" type="text" spellcheck="false"></label>
+        <label>Mediathek <small>Leer = wird beim Testen gewählt. Ohne Mediathek zählt nichts aus Plex als gehört.</small><input name="plex_section" type="text" spellcheck="false"></label>
         <label class="check"><input type="checkbox" name="plex_empty_trash"> Danach Papierkorb der Mediathek leeren</label>
       </div>
     </fieldset>
@@ -767,6 +767,7 @@
     <div id="statsAccounts" hidden>
       <h3 class="stats-h">Wer fragt an, wer hört</h3>
       <div class="people-legend muted small"><span class="key req"></span> angefragt (Spielzeit) <span class="key heard"></span> gehört</div>
+      <p id="statsListenErrors" class="err small" role="status" hidden></p>
       <ul id="statsPeople" class="people-list"></ul>
       <details id="statsMerge" class="stats-merge">
         <summary>Hörer zusammenführen</summary>
