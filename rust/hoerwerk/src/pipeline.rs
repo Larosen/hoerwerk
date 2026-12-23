@@ -2409,7 +2409,7 @@ impl Pipeline {
             return Ok(slot);
         }
         if action == "discard" {
-            self.dispose_source(&slot, &app.settings());
+            self.dispose_source(app, &slot, &app.settings());
             let (origin, source) = {
                 let mut j = slot.lock();
                 self.cleanup_work(&j.id);
@@ -2811,7 +2811,7 @@ impl Pipeline {
                 continue; // never follow links out of the inbox
             }
             present.insert(path.clone());
-            if self.known(app, &path) {
+            if self.known(app, &path) || self.still_left(app, &path) {
                 continue;
             }
             let Some(sig) = signature(&path) else {
@@ -2857,7 +2857,8 @@ impl Pipeline {
             if !renamed.is_empty() {
                 text::info(&name, &renamed_note(&renamed));
             }
-            let units = book_units(&path);
+            let mut units = book_units(&path);
+            units.retain(|u| !self.still_left(app, u));
             if units.is_empty() {
                 continue;
             }
@@ -2923,7 +2924,7 @@ impl Pipeline {
                     &name,
                     &t("Band {n} nicht ausgewählt – übersprungen", &[("n", &v.to_string())]),
                 );
-                self.dispose_path(u, &settings);
+                self.dispose_path(app, u, &settings);
                 continue;
             }
             if chosen.is_none()
@@ -2937,7 +2938,7 @@ impl Pipeline {
                         &[("n", &v.to_string()), ("where", where_)],
                     ),
                 );
-                self.dispose_path(u, &settings);
+                self.dispose_path(app, u, &settings);
                 continue;
             }
             let pack =
@@ -3842,12 +3843,11 @@ impl Pipeline {
             self.inbox_entry(&j)
         };
         let Ok(path) = entry else { return };
-        let gone = if path.is_dir() {
-            std::fs::remove_dir_all(&path).is_ok()
-        } else {
-            std::fs::remove_file(&path).is_ok()
-        };
-        if gone {
+        let gone = remove_any(&path);
+        if let Err(e) = &gone {
+            slot.say(&self.left_behind(app, &path, &e.to_string()));
+        }
+        if gone.is_ok() {
             slot.lock().hints["source_moved"] = json!(true);
             let name = base_name(&path.display().to_string());
             self.watch.lock().unwrap_or_else(|p| p.into_inner()).seen.remove(&path);
@@ -4577,7 +4577,7 @@ impl Pipeline {
                 };
                 let where_ = format!("{} ({why})", s(d, "path"));
                 if dup_mode == "skip" && slot.lock().taken.is_none() {
-                    self.dispose_source(slot, &s_);
+                    self.dispose_source(app, slot, &s_);
                     self.cleanup_work(&id);
                     let mut j = slot.lock();
                     j.duplicate = Some(Value::Object(dup));
@@ -4823,7 +4823,7 @@ impl Pipeline {
             j.m4b = None;
             j.filing = None;
         }
-        self.dispose_source(slot, &s_);
+        let left = self.dispose_source(app, slot, &s_);
         slot.lock().taken = None;
         self.drop_only_copy(&id);
         self.cleanup_work(&id);
@@ -4838,6 +4838,9 @@ impl Pipeline {
             Some(1.0),
             "info",
         );
+        if let Some(left) = left {
+            j.info(&left); // the card says it, not only the log
+        }
         drop(j);
         crate::mediaservers::request_scans(app);
         app.requests.settle_pending(app);
@@ -4921,7 +4924,7 @@ impl Pipeline {
                 j.m4b = None;
                 j.status = "done".into();
             }
-            self.dispose_source(slot, &settings);
+            self.dispose_source(app, slot, &settings);
             {
                 let mut j = slot.lock();
                 j.taken = None;
@@ -5390,15 +5393,48 @@ impl Pipeline {
         Ok(())
     }
 
-    fn dispose_source(&self, slot: &JobRef, s_: &Map<String, Value>) {
+    /// The job's download goes away. None: done (or nothing to do); else what to say – it stays in the inbox.
+    fn dispose_source(&self, app: &App, slot: &JobRef, s_: &Map<String, Value>) -> Option<String> {
         let (origin, source, taken) = {
             let j = slot.lock();
             (j.origin.clone(), j.source.clone(), j.taken.is_some())
         };
         // a book taken back has left its source long ago: what lies there now is somebody else's
-        if origin == "inbox" && !taken {
-            self.dispose_path(Path::new(&source), s_);
+        if origin != "inbox" || taken {
+            return None;
         }
+        let msg = self.dispose_path(app, Path::new(&source), s_)?;
+        slot.say(&msg);
+        Some(msg)
+    }
+
+    /// The download could not be cleared away: remembered (also when the job is gone), so the same files are not
+    /// imported again and again.
+    fn left_behind(&self, app: &App, path: &Path, error: &str) -> String {
+        let mut left = self.left(app);
+        left.retain(|p, _| Path::new(p).exists());
+        left.insert(path.display().to_string(), json!(signature(path)));
+        let _ = app.db.put("inbox_left", &Value::Object(left));
+        let msg = t(
+            "Original bleibt im Eingang, es ließ sich nicht wegräumen: {error}",
+            &[("error", error)],
+        );
+        text::warn(&base_name(&path.display().to_string()), &msg);
+        msg
+    }
+
+    fn left(&self, app: &App) -> Map<String, Value> {
+        app.db
+            .get("inbox_left")
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default()
+    }
+
+    /// Already imported, and nothing about it changed since it could not be cleared away.
+    fn still_left(&self, app: &App, path: &Path) -> bool {
+        self.left(app)
+            .get(&path.display().to_string())
+            .is_some_and(|sig| *sig == json!(signature(path)))
     }
 
     /// Put away what is done with (`item`, which stood at `original`): into the NAS's own recycle bin when the share
@@ -5447,22 +5483,22 @@ impl Pipeline {
         base.join("_ersetzt")
     }
 
-    /// An inbox entry is done with: to `_fertig` (default) or deleted.
-    fn dispose_path(&self, path: &Path, s_: &Map<String, Value>) {
+    /// An inbox entry is done with: to `_fertig` (default) or deleted. None: gone; else what to say.
+    fn dispose_path(&self, app: &App, path: &Path, s_: &Map<String, Value>) -> Option<String> {
         if !path.exists() {
-            return;
+            return None;
         }
-        if sval(s_, "ab_originals", "archive") == "delete" {
-            let _ = if path.is_dir() {
-                std::fs::remove_dir_all(path)
-            } else {
-                std::fs::remove_file(path)
-            };
+        let gone = if sval(s_, "ab_originals", "archive") == "delete" {
+            remove_any(path)
         } else {
             let rel = rel_to(&path.display().to_string(), &self.inbox);
-            let _ = self.put_away(path, path, &self.done_bin(), &rel);
+            self.put_away(path, path, &self.done_bin(), &rel).map(|_| ())
+        };
+        if let Err(e) = gone {
+            return Some(self.left_behind(app, path, &e.to_string()));
         }
         remove_empty_parents(path.parent().unwrap_or(Path::new("")), &self.inbox);
+        None
     }
 
     /// A pack volume recognised as a book we already have: skip it before converting (chosen ones are not).
@@ -5482,7 +5518,7 @@ impl Pipeline {
         if slot.lock().taken.is_some() {
             return false;
         }
-        self.dispose_source(slot, &app.settings());
+        self.dispose_source(app, slot, &app.settings());
         self.cleanup_work(&id);
         let mut j = slot.lock();
         j.status = "cancelled".into();

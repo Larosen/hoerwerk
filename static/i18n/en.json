@@ -2360,5 +2360,6 @@
  "Zurück in die Bibliothek": "Back into the library",
  "Datei nicht lesbar: {files}": "File cannot be read: {files}",
  "Die M4B ist kürzer als die Dateien ({made} statt {parts} Minuten) – vermutlich ist eine Datei unvollständig": "The M4B is shorter than the files ({made} instead of {parts} minutes) – a file is probably incomplete",
- "Nach abgebrochenem Umbenennen wiederhergestellt": "Restored after a rename that was cut short"
+ "Nach abgebrochenem Umbenennen wiederhergestellt": "Restored after a rename that was cut short",
+ "Original bleibt im Eingang, es ließ sich nicht wegräumen: {error}": "The original stays in the inbox, it could not be put away: {error}"
 }

@@ -7,6 +7,7 @@ import collections
 import hashlib
 import os
 import shutil
+import time
 import unittest
 import urllib.parse
 
@@ -365,6 +366,32 @@ class Occupied(FilesTest):
             self.assertEqual(job["dest"], self.path("Hanna Autorin", f"{title} (2)", f"{title}.m4b"))
         shutil.rmtree(os.path.join(self.s.inbox, "_fertig"))
         self.assertNothingLost(before)
+
+
+class Left(FilesTest):
+    """The original cannot be cleared away after filing: said at the job, and not imported a second time."""
+
+    def test_an_original_that_stays_is_not_imported_again(self):
+        with open(os.path.join(self.s.inbox, "_fertig"), "w") as fh:
+            fh.write("a file where the bin would go")
+        name = "Ida Autorin - Liegen"
+        deliver(self.s.inbox, name, {"01.mp3": {"artist": "Ida Autorin", "album_artist": "Ida Autorin",
+                                                "album": "Liegen"}})
+        job = self.job(name)
+        self.assertEqual(job["status"], "done", job)
+        self.assertTrue(os.path.isfile(os.path.join(self.s.inbox, name, "01.mp3")))
+        self.assertIn("Original", job["message"])
+        for _ in range(2):
+            self.s.scan_now()
+            time.sleep(2)
+        self.admin.call("DELETE", "/api/audiobooks")  # "Remove finished": still remembered
+        self.s.stop()
+        self.s.start()
+        self.admin = Client(self.s, ADMIN["name"], ADMIN["password"])
+        for _ in range(2):
+            self.s.scan_now()
+            time.sleep(2)
+        self.assertEqual(self.admin.get("/api/audiobooks")["jobs"], [], "imported again")
 
 
 if __name__ == "__main__":
