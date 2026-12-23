@@ -45,7 +45,7 @@ const BOOK_KEYS: [&str; 19] = [
 ];
 const MAX_ATTEMPTS: i64 = 5;
 const DOWNLOAD_TIMEOUT: f64 = 2.0 * 86400.0;
-const SERIES_MAX: usize = 60;
+pub(crate) const SERIES_MAX: usize = 60;
 const ROW_KEYS: [&str; 8] = [
     "id", "user_id", "user", "book", "book_key", "status", "created", "updated",
 ];
@@ -2283,7 +2283,7 @@ fn s_or(v: &Value, k: &str, d: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::config::Config;
     use crate::db::Db;
@@ -2306,8 +2306,8 @@ mod tests {
         during_add: Option<Box<dyn FnOnce() + Send>>,
     }
 
-    struct Env {
-        app: Arc<App>,
+    pub(crate) struct Env {
+        pub(crate) app: Arc<App>,
         fake: Arc<Mutex<Fake>>,
         dir: std::path::PathBuf,
     }
@@ -2385,7 +2385,7 @@ mod tests {
     }
 
     /// An app with a stand-in indexer and SABnzbd. `tag` keeps the folders apart.
-    fn env(tag: &str, feed: bool) -> Env {
+    pub(crate) fn env(tag: &str, feed: bool) -> Env {
         let dir = std::env::temp_dir().join(format!("hw-requests-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let vars: std::collections::BTreeMap<String, String> = [
