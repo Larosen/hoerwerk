@@ -2400,5 +2400,7 @@
  "Die Vorschläge konnten gerade nicht geladen werden.": "The suggestions could not be loaded just now.",
  "Plex: keine Mediathek gewählt – solange zählt nichts aus Plex als gehört": "Plex: no library chosen – until then nothing from Plex counts as heard",
  "Leer = wird beim Testen gewählt. Ohne Mediathek zählt nichts aus Plex als gehört.": "Empty = chosen during the test. Without a library nothing from Plex counts as heard.",
-  "{error} – gezeigt wird der Stand vom {date}": "{error} – showing what was known on {date}"
+  "{error} – gezeigt wird der Stand vom {date}": "{error} – showing what was known on {date}",
+  "wird noch gezählt": "still being counted",
+  "Größe wird noch gezählt": "size still being counted"
 }
