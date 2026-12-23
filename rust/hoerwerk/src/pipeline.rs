@@ -647,6 +647,19 @@ fn remove_written(folder: &Path, filename: &str) {
     filing::remove_partials(folder);
 }
 
+/// `remove_written` after a restart, when the folder may hold old files again (a recovery stopped half way): only the
+/// M4B of the size that was being filed, and only sidecars whose old one is still set aside in `hidden`.
+fn remove_unfinished(folder: &Path, hidden: &Path, filing: &Value) {
+    let file = folder.join(s(filing, "file"));
+    if std::fs::metadata(&file).is_ok_and(|m| m.is_file() && Some(m.len()) == filing["size"].as_u64()) {
+        let _ = std::fs::remove_file(file);
+    }
+    for name in SIDECARS.iter().filter(|n| hidden.join(n).is_file()) {
+        let _ = std::fs::remove_file(folder.join(name));
+    }
+    filing::remove_partials(folder);
+}
+
 /// Move everything in `from` into `to`, folder by folder; what is taken there stays in `from`.
 fn merge_back(from: &Path, to: &Path) {
     for e in std::fs::read_dir(from).into_iter().flatten().flatten() {
@@ -5039,16 +5052,15 @@ impl Pipeline {
             );
         } else {
             let target = f["folder"].as_str().filter(|x| !x.is_empty()).map(PathBuf::from);
-            for (_, old, mode) in parked.iter().rev().flatten() {
+            for (hidden, old, mode) in parked.iter().rev().flatten() {
                 // the old folder itself was kept (and maybe renamed): what was written into it now goes, the folder
                 // gets its name back
                 let Some(target) = &target else { break };
-                let file = s(&f, "file");
                 if mode.starts_with("in:") && !old.exists() && target.is_dir() {
-                    remove_written(target, file);
+                    remove_unfinished(target, hidden, &f);
                     let _ = std::fs::rename(target, old);
                 } else if old == target {
-                    remove_written(old, file);
+                    remove_unfinished(old, hidden, &f);
                 }
             }
             // noted before anything goes back: run a second time, nothing that came back may be taken for new
