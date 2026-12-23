@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use super::{Reply, Req, error, field_error, json_reply};
+use super::{Reply, Req, blocking, error, field_error, json_reply};
 use crate::app::App;
 use crate::requests::{Requests, may_search, sees_all, summary};
 use crate::text::t;
@@ -54,17 +54,6 @@ macro_rules! call {
             Err(e) => return error(e.status, e.message),
         }
     };
-}
-
-/// Blocking work (indexers, SABnzbd, ntfy) off the async threads.
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
-    let lang = crate::text::language();
-    tokio::task::spawn_blocking(move || {
-        crate::text::set_language(&lang);
-        f()
-    })
-    .await
-    .expect("worker thread")
 }
 
 /// SABnzbd's queue, asked at most every few seconds however many browsers poll the request list.

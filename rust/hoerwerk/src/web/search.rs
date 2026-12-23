@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use super::{Reply, Req, error, json_reply};
+use super::{Reply, Req, blocking, error, json_reply};
 use crate::app::App;
 use crate::text::t;
 use crate::words::match_words;
@@ -34,16 +34,6 @@ const BOOK_OUT: [&str; 19] = [
     "region",
     "genres",
 ];
-
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
-    let lang = crate::text::language();
-    tokio::task::spawn_blocking(move || {
-        crate::text::set_language(&lang);
-        f()
-    })
-    .await
-    .expect("worker thread")
-}
 
 fn s<'a>(v: &'a Value, k: &str) -> &'a str {
     v[k].as_str().unwrap_or("")
