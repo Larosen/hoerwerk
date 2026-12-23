@@ -536,7 +536,7 @@ class Accounts(ContractTest):
             first = user.call("POST", "/api/auth/totp/setup")
             user.call("POST", "/api/auth/totp/confirm", {"code": code(first["secret"], step)})
             # session alone: refused, and a confirmation without the proof as well
-            self.assertEqual(user.call("POST", "/api/auth/totp/setup", expect=None)[0], 403)
+            self.assertEqual(user.call("POST", "/api/auth/totp/setup", expect=None)[0], 400)   # asks for the password
             self.assertEqual(user.call("POST", "/api/auth/totp/confirm", {"code": "123456"}, expect=None)[0], 403)
             # right password, wrong code and wrong password with a right code: refused
             self.assertEqual(user.call("POST", "/api/auth/totp/setup", {"password": pw, "code": "000000"}, expect=None)[0], 403)
@@ -548,7 +548,7 @@ class Accounts(ContractTest):
             self.assertEqual(other.call("GET", "/api/requests", expect=None)[0], 401)           # other devices sign in again
             self.assertEqual(user.call("GET", "/api/requests", expect=None)[0], 200)           # this one stays
             # switching it off needs the same proof
-            self.assertEqual(user.call("POST", "/api/auth/totp/disable", {"password": pw}, expect=None)[0], 403)
+            self.assertEqual(user.call("POST", "/api/auth/totp/disable", {"password": pw}, expect=None)[0], 400)
         finally:
             s.cleanup()
 

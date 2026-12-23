@@ -7,7 +7,6 @@ import hmac
 import http.client
 import json
 import os
-import socket
 import threading
 import time
 import unittest
