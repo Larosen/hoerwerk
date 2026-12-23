@@ -10,7 +10,7 @@ node_modules/
 static/*.js
 test-results/
 playwright-report/
-e2e/.run/
+e2e/.run*/
 sbom.spdx.json
 rust/target/
 scripts/screenshots/.art/
