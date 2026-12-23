@@ -843,7 +843,11 @@ pub fn suspicious_files(source: &Path) -> Vec<String> {
 fn safe_track_name(name: &str) -> String {
     let n = rx::sub(rx!(r#"[\\/:*?"<>|\x00-\x1f]"#), name, "-");
     let n = rx::sub(rx!(r"\s+"), n.trim_matches([' ', '.']), " ");
-    let n: String = n.chars().take(150).collect();
+    // file systems count bytes (255 with number and extension), 150 umlauts are 300
+    let mut n: String = n.chars().take(150).collect();
+    while n.len() > 200 {
+        n.pop();
+    }
     if n.is_empty() { "Track".into() } else { n }
 }
 
@@ -899,43 +903,105 @@ pub fn rename_tracks(folder: &Path, files: &[String], names: &[String]) -> std::
             (rel.clone(), if dir.is_empty() { file } else { format!("{dir}/{file}") })
         })
         .collect();
-    // two steps, so swapping names between tracks can't overwrite anything
+    let _g = RENAMING.lock().unwrap_or_else(|p| p.into_inner());
+    let mut done = Vec::new();
+    let renamed = rename_in_two_steps(folder, &plan, &mut done);
+    if renamed.is_err() {
+        for (from, to) in done.iter().rev() {
+            let _ = std::fs::rename(to, from); // all or nothing: every track keeps its name
+        }
+    }
+    renamed
+}
+
+/// Held while tracks carry their in-between names, so nobody takes those for leftovers.
+static RENAMING: Mutex<()> = Mutex::new(());
+const RENAMING_PREFIX: &str = ".rn~";
+
+/// Two steps, so swapping names between tracks can't overwrite anything. `done` notes every move made.
+fn rename_in_two_steps(
+    folder: &Path,
+    plan: &[(String, String)],
+    done: &mut Vec<(PathBuf, PathBuf)>,
+) -> std::io::Result<Vec<String>> {
+    let mut mv = |from: PathBuf, to: PathBuf| {
+        std::fs::rename(&from, &to)?;
+        done.push((from, to));
+        std::io::Result::Ok(())
+    };
     let mut temp = Vec::new();
     for (i, (rel, new)) in plan.iter().enumerate() {
         if rel == new {
             temp.push(rel.clone());
             continue;
         }
-        let ext = Path::new(rel)
-            .extension()
-            .map(|e| format!(".{}", e.to_string_lossy()))
-            .unwrap_or_default();
         let dir = Path::new(rel)
             .parent()
             .map(|p| p.display().to_string())
             .unwrap_or_default();
-        let tmp_name = format!(".rn-{i}-{}{ext}", std::process::id());
+        // the old name is part of the in-between one: a crash here can be undone (`restore_renames`)
+        let tmp_name = shortened(&format!("{RENAMING_PREFIX}{i}~{}", base_name(rel)));
         let tmp = if dir.is_empty() {
             tmp_name
         } else {
             format!("{dir}/{tmp_name}")
         };
-        std::fs::rename(folder.join(rel), folder.join(&tmp))?;
+        mv(folder.join(rel), folder.join(&tmp))?;
         temp.push(tmp);
     }
     let mut out = Vec::new();
-    for (tmp, (_, new)) in temp.iter().zip(&plan) {
+    for (tmp, (_, new)) in temp.iter().zip(plan) {
         let mut new = new.clone();
         if *tmp != new {
             let target = folder.join(&new);
             if target.exists() {
                 new = rel_to(&filing::free_path(&target).display().to_string(), folder);
             }
-            std::fs::rename(folder.join(tmp), folder.join(&new))?;
+            mv(folder.join(tmp), folder.join(&new))?;
         }
         out.push(new);
     }
     Ok(out)
+}
+
+/// A file name of at most 255 bytes, its extension kept.
+fn shortened(name: &str) -> String {
+    let (stem, ext) = name.rsplit_once('.').map_or((name, String::new()), |(a, b)| (a, format!(".{b}")));
+    let mut stem = stem.to_string();
+    while stem.len() + ext.len() > 255 && stem.pop().is_some() {}
+    format!("{stem}{ext}")
+}
+
+/// Tracks left under their hidden in-between names (Hörwerk was stopped while renaming them) get their old names
+/// back – hidden, nobody would ever see them again. Returns how many.
+pub fn restore_renames(folder: &Path) -> usize {
+    let _g = RENAMING.lock().unwrap_or_else(|p| p.into_inner());
+    let mut n = 0;
+    let mut stack = vec![folder.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if media::is_real_dir(&e.path()) {
+                if visible(&name) {
+                    stack.push(e.path());
+                }
+                continue;
+            }
+            let old = match name.strip_prefix(RENAMING_PREFIX) {
+                Some(rest) => rest.split_once('~').map(|x| x.1.to_string()),
+                // as older versions named them: the old name is not known
+                None => rx::is_match(rx!(r"^\.rn-\d+-\d+(\.\w+)?$"), &name).then(|| name[1..].to_string()),
+            };
+            let Some(old) = old.filter(|o| !o.is_empty() && !o.starts_with('.')) else {
+                continue;
+            };
+            if std::fs::rename(e.path(), filing::free_path(&dir.join(&old))).is_ok() {
+                text::warn(&old, &t("Nach abgebrochenem Umbenennen wiederhergestellt", &[]));
+                n += 1;
+            }
+        }
+    }
+    n
 }
 
 pub(crate) fn remove_empty_parents(path: &Path, stop: &Path) {
@@ -3041,6 +3107,9 @@ impl Pipeline {
             let mut j = slot.lock();
             j.status = "matching".into();
             j.say(&t("Lese Dateien …", &[]), Some(0.0), "info");
+        }
+        if source.is_dir() {
+            restore_renames(&source);
         }
         let (folder, mut files) = if source.is_file() {
             (
@@ -5616,6 +5685,32 @@ mod tests {
         r["request_id"] = json!(3);
         assert!(!junk_candidate(&r));
         assert!(!junk_candidate(&json!({"title": "X"})));
+    }
+
+    #[test]
+    fn a_rename_that_fails_changes_nothing_and_long_names_fit() {
+        let dir = std::env::temp_dir().join(format!("hw-rn-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let listed = || {
+            let mut n: Vec<String> = std::fs::read_dir(&dir)
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect();
+            n.sort();
+            n
+        };
+        std::fs::write(dir.join("a.mp3"), b"a").unwrap();
+        std::fs::write(dir.join("b.mp3"), b"b").unwrap();
+        // the third file is gone: the first two keep their names
+        let files: Vec<String> = ["a.mp3", "b.mp3", "c.mp3"].map(String::from).to_vec();
+        let names: Vec<String> = ["Eins", "Zwei", "Drei"].map(String::from).to_vec();
+        assert!(rename_tracks(&dir, &files, &names).is_err());
+        assert_eq!(listed(), ["a.mp3", "b.mp3"]);
+        // a name of 150 umlauts is 300 bytes: no file system takes it
+        let out = rename_tracks(&dir, &files[..2], &["ü".repeat(150), "ö".repeat(150)]).unwrap();
+        assert!(out.iter().all(|n| n.len() <= 255 && dir.join(n).is_file()), "{out:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

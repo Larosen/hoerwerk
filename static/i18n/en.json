@@ -2359,5 +2359,6 @@
  "Hörbuch aus der Bibliothek zurückholen und neu zuordnen? Es wartet dann unter „Zu prüfen“. Brichst du ab, liegt es wieder an seinem Platz.": "Take the audiobook back from the library and reassign it? It then waits under “To review”. If you cancel, it goes back to its place.",
  "Zurück in die Bibliothek": "Back into the library",
  "Datei nicht lesbar: {files}": "File cannot be read: {files}",
- "Die M4B ist kürzer als die Dateien ({made} statt {parts} Minuten) – vermutlich ist eine Datei unvollständig": "The M4B is shorter than the files ({made} instead of {parts} minutes) – a file is probably incomplete"
+ "Die M4B ist kürzer als die Dateien ({made} statt {parts} Minuten) – vermutlich ist eine Datei unvollständig": "The M4B is shorter than the files ({made} instead of {parts} minutes) – a file is probably incomplete",
+ "Nach abgebrochenem Umbenennen wiederhergestellt": "Restored after a rename that was cut short"
 }

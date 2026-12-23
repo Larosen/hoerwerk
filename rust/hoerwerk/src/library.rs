@@ -565,6 +565,7 @@ impl LibraryIndex {
         let mut stack = vec![self.root.clone()];
         while let Some(folder) = stack.pop() {
             let Ok(rd) = std::fs::read_dir(&folder) else { continue };
+            let mut renaming = false;
             let (mut dirs, mut audio) = (Vec::new(), Vec::new());
             for e in rd.flatten() {
                 let mut path = e.path();
@@ -584,6 +585,7 @@ impl LibraryIndex {
                     path = now;
                 }
                 let name = crate::charset::name(path.file_name().unwrap_or_default());
+                renaming |= name.starts_with(".rn");
                 if ft.is_dir() {
                     if !name.starts_with('_') && !crate::trash::system_folder(&name) {
                         dirs.push(name);
@@ -595,6 +597,11 @@ impl LibraryIndex {
                 {
                     audio.push(name);
                 }
+            }
+            // tracks hidden by a rename that never ended: back to their names, then the folder is read again
+            if renaming && crate::pipeline::restore_renames(&folder) > 0 {
+                stack.push(folder);
+                continue;
             }
             dirs.sort();
             for d in dirs.iter().rev() {
@@ -1581,6 +1588,20 @@ mod tests {
         put("Autor/Buch/1.mp3");
         assert_eq!(super::own_audio(&dir.join("Autor")), ["Buch/1.mp3"]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn tracks_left_hidden_by_a_rename_are_picked_up() {
+        let dir = std::env::temp_dir().join(format!("hw-rnscan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let book = dir.join("lib").join("Buch");
+        std::fs::create_dir_all(&book).unwrap();
+        std::fs::write(book.join(".rn~0~01.mp3"), b"a").unwrap();
+        std::fs::write(book.join(".rn-1-7.mp3"), b"b").unwrap();
+        let db = crate::db::Db::open(&dir.join("db.sqlite")).unwrap();
+        let index = super::LibraryIndex::new(&dir.join("lib"), db);
+        assert_eq!(index.walk()["Buch"], ["01.mp3", "rn-1-7.mp3"]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
