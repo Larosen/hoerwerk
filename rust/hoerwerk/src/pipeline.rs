@@ -161,6 +161,9 @@ pub struct Taken {
     pub added: Option<f64>,
     #[serde(default)]
     pub matched: Option<Value>,
+    /// audio that lay beside it and stayed: no sign of another book when it comes back
+    #[serde(default)]
+    pub beside: Vec<String>,
 }
 
 /// What is saved of a job (the same JSON as the Python version writes into the table "jobs").
@@ -2246,6 +2249,7 @@ impl Pipeline {
                 added: app.library.added_of(&rel),
                 times: app.library.times_before(&rel).to_json(),
                 matched: j.matched.clone(),
+                beside: crate::library::own_only(&self.library, &folder),
                 dest,
             });
             j.status = "tagging".into();
@@ -2257,10 +2261,20 @@ impl Pipeline {
         self.save(app);
         // moved without the job's lock: across disks this copies for minutes, and every page asks for the job
         if let Err(e) = self.fetch(app, &slot) {
-            let mut j = slot.lock();
-            j.taken = None;
-            j.status = "done".into();
-            drop(j);
+            let (id, dest) = {
+                let mut j = slot.lock();
+                let dest = j.taken.as_ref().map(|t| t.dest.clone()).unwrap_or_default();
+                j.status = "done".into();
+                // gone from the library all the same (a copy that could not be removed whole): the job keeps it
+                if Path::new(&dest).is_file() || !self.job_work(&j.id).join("book.m4b").is_file() {
+                    j.taken = None;
+                }
+                (j.id.clone(), dest)
+            };
+            if Path::new(&dest).is_file() {
+                self.drop_only_copy(&id);
+                self.cleanup_work(&id);
+            }
             self.save(app);
             return Err(e);
         }
@@ -2319,6 +2333,9 @@ impl Pipeline {
     /// anything: is the place taken meanwhile, it goes into a folder of its own beside it. Ok(false): the job has no
     /// such book. On an error the job keeps it.
     fn put_back(&self, app: &Arc<App>, slot: &JobRef) -> Res<bool> {
+        // one at a time: two clicks must not both move it (not the file lock – filing calls this while holding it)
+        static PUTTING: Mutex<()> = Mutex::new(());
+        let _g = PUTTING.lock().unwrap_or_else(|p| p.into_inner());
         let (id, taken) = {
             let j = slot.lock();
             let Some(taken) = j.taken.clone() else {
@@ -2335,7 +2352,10 @@ impl Pipeline {
             if !self.library.is_dir() {
                 return Err(PipeError::Refused(t("Die Bibliothek ist gerade nicht erreichbar", &[])));
             }
-            if target.exists() || !crate::library::own_only(&self.library, &old).is_empty() {
+            let others = crate::library::own_only(&self.library, &old)
+                .iter()
+                .any(|f| !taken.beside.contains(f));
+            if target.exists() || others {
                 let name = base_name(&taken.dest);
                 target = filing::unique_folder(&old).join(name);
                 elsewhere = true;

@@ -227,6 +227,13 @@ class TakenBack(FilesTest):
         self.assertBack()
         self.assertEqual(self.admin.get(self.url)["status"], "done")
 
+    def test_its_own_place_with_a_bonus_track_beside_is_not_taken(self):
+        tone(os.path.join(os.path.dirname(self.m4b), "bonus.mp3"), 0.5)
+        self.before = inventory(self.s.dir)
+        self.reopen()
+        self.admin.call("POST", self.url + "/cancel")
+        self.assertBack()
+
     def test_remove_puts_it_back(self):
         self.reopen()
         self.admin.call("DELETE", self.url)
