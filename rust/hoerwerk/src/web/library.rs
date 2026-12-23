@@ -8,13 +8,13 @@ use axum::http::StatusCode;
 use bytes::Bytes;
 use serde_json::{Value, json};
 
-use super::{Reply, Req, error, json_reply};
+use super::thumbs::{self, MAX_COVER};
+use super::{Reply, Req, blocking, error, json_reply};
 use crate::app::App;
 use crate::library::{COVER_FILES, rel_of};
 use crate::text::{self, t};
 use crate::{chapters, media};
 
-const MAX_COVER: u64 = 15 * 1024 * 1024;
 const METADATA_FILE: &str = "metadata.json";
 const LEFTOVERS: [&str; 2] = ["desc.txt", "reader.txt"];
 
@@ -246,30 +246,25 @@ pub(super) fn image(data: Vec<u8>) -> Option<Reply> {
     ))
 }
 
+/// `GET /api/library/cover?path=<book folder>[&v=…][&w=300|600]` – see `thumbs`.
 pub async fn cover(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
-    let folder = match library_path(&app, req.query.get("path").map(String::as_str).unwrap_or("")) {
+    let rel = req.query.get("path").map(String::as_str).unwrap_or("").to_string();
+    let folder = match library_path(&app, &rel) {
         Ok(f) => f,
         Err(r) => return r,
     };
-    let found = tokio::task::spawn_blocking(move || {
-        for name in COVER_FILES {
-            let p = folder.join(name);
-            if media::is_regular(&p)
-                && std::fs::metadata(&p).is_ok_and(|m| m.len() <= MAX_COVER)
-                && let Some(r) = std::fs::read(&p).ok().and_then(image)
-            {
-                return Some(r);
-            }
-        }
-        let first = media::collect_audio(&folder).into_iter().next()?;
-        media::embedded_cover(&folder.join(first))
-            .filter(|d| d.len() as u64 <= MAX_COVER)
-            .and_then(image)
-    })
-    .await
-    .ok()
-    .flatten();
-    found.unwrap_or_else(|| error(404, t("Kein Cover", &[])))
+    let width = match thumbs::width(req.query.get("w").map(String::as_str)) {
+        Ok(w) => w,
+        Err(r) => return r,
+    };
+    let ask = thumbs::Ask {
+        rel: rel.trim_matches('/').to_string(),
+        folder,
+        width,
+        version: req.query.get("v").cloned().unwrap_or_default(),
+        if_none_match: req.if_none_match.clone(),
+    };
+    blocking(move || thumbs::picture(&app, &ask)).await
 }
 
 pub async fn scan(app: Arc<App>, _: Req, _: HashMap<String, String>) -> Reply {

@@ -616,7 +616,7 @@ function coverVersion(b: LibraryBook): string {
 function libraryAsBook(b: LibraryBook): Book {
   return {
     asin: b.asin, title: b.title || b.path, authors: b.authors || [], series: b.series, series_position: b.series_position,
-    cover_url: b.cover ? `/api/library/cover?path=${encodeURIComponent(b.path)}&v=${encodeURIComponent(coverVersion(b))}` : null,
+    cover_url: b.cover ? `/api/library/cover?w=600&path=${encodeURIComponent(b.path)}&v=${encodeURIComponent(coverVersion(b))}` : null,
     format_type: b.unabridged ? "unabridged" : undefined,
     source: b.asin ? "audible" : "library", owned: { path: b.path, title: b.title, authors: b.authors || [], why: "", count: 1 },
   };

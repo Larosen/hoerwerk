@@ -373,14 +373,29 @@ function langTag(b: { language?: string | null }, always = false): HTMLElement |
   return el("span", { class: "lang-tag" + (german ? " de" : ""), title: t("Sprache des Hörbuchs") }, names[lang]?.() || b.language || "");
 }
 
+/** The title without leading numbers and articles: what a stand-in cover takes its letter and colour from. */
+function bareTitle(title: string): string {
+  return title.replace(/^[\s\d._-]+/, "").replace(/^(der|die|das|ein|eine|the|a|an|le|la|les|el|il)\s+/i, "") || title;
+}
+
+function coverHue(title: string): number {
+  let h = 0;
+  for (const ch of bareTitle(title).toLowerCase()) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  return h % 360;
+}
+
+/** A library cover still on its way shows the colour of its stand-in, not an empty area (`.thumb.art`, `.cover.art`). */
+function tintWhileLoading(img: HTMLElement, title: string): void {
+  img.classList.add("art");
+  img.style.setProperty("--h", String(coverHue(title)));
+}
+
 /** Stand-in cover for books without artwork: a calm tile coloured by the title, with its initial. */
 function coverArt(title: string, author = "", tag = ""): HTMLDivElement {
-  const clean = title.replace(/^[\s\d._-]+/, "").replace(/^(der|die|das|ein|eine|the|a|an|le|la|les|el|il)\s+/i, "") || title;
-  let h = 0;
-  for (const ch of clean.toLowerCase()) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+  const clean = bareTitle(title);
   const initial = (clean.match(/\p{L}|\p{N}/u) || ["?"])[0].toUpperCase();
   const last = author.split(/[,\s]+/).filter(Boolean).pop() || "";
-  return el("div", { class: "thumb gen", style: `--h:${h % 360}`, "aria-hidden": "true" },
+  return el("div", { class: "thumb gen", style: `--h:${coverHue(title)}`, "aria-hidden": "true" },
     el("span", { class: "gen-initial" }, initial),
     last ? el("span", { class: "gen-author" }, last) : null,
     tag ? el("span", { class: "gen-tag" }, tag) : null);
@@ -452,6 +467,7 @@ function coverFor(url: string | null | undefined, title: string, author = "", cl
   if (!url) return stand();
   const img = el("img", { class: cls, src: coverSrc(url, cls.includes("big")), alt: "", loading: "lazy", decoding: "async", ...attrs }) as HTMLImageElement;
   let direct = false;
+  if (url.startsWith("/api/library/")) tintWhileLoading(img, title);
   img.addEventListener("load", () => paint(img, pictureColour(img)));
   img.addEventListener("error", () => {
     if (!direct) { direct = true; img.src = url; return; }          // the cache could not get it: the shop's own address, once
@@ -469,8 +485,9 @@ function libraryCover(path: string, title: string, author = "", tag = "", versio
   if (!hasCover) return fallback();     // the library index knows: no request that can only fail
   const img = el("img", {
     class: "thumb", alt: "", loading: "lazy", decoding: "async",
-    src: `/api/library/cover?path=${encodeURIComponent(path)}${version ? "&v=" + encodeURIComponent(String(version)) : ""}`,
+    src: `/api/library/cover?w=300&path=${encodeURIComponent(path)}${version ? "&v=" + encodeURIComponent(String(version)) : ""}`,
   });
+  tintWhileLoading(img, title);
   // MP3 & co.: keep the format visible on top of the picture
   const node: HTMLElement = tag ? el("div", { class: "thumb-wrap" }, img, el("span", { class: "gen-tag" }, tag)) : img;
   img.addEventListener("error", () => node.replaceWith(fallback()), { once: true });
