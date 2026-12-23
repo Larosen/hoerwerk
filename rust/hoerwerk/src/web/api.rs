@@ -520,23 +520,18 @@ async fn setup(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
 
 async fn login(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
     let name = req.str("name");
-    let delay = app.accounts.delay_for(&name);
-    // (a blocked address is turned away at once)
-    if delay > 0.0 && !app.accounts.blocked(&req.ip) {
-        tokio::time::sleep(Duration::from_secs_f64(delay)).await;
-    }
     let password = req.str("password");
-    let (app2, ip) = (app.clone(), req.ip.clone());
-    // scrypt takes a moment of CPU: not on the async threads
-    let result = tokio::task::spawn_blocking(move || app2.accounts.authenticate(&app2.db, &name, &password, &ip))
-        .await
-        .unwrap_or_else(|_| {
-            Err(crate::accounts::AuthError {
-                message: "intern".into(),
-                status: 500,
-                reason: "panic",
-            })
-        });
+    let (app2, ip, who) = (app.clone(), req.ip.clone(), name.clone());
+    // the attempt is reserved first, then paused for (a blocked address is turned away at once), then checked
+    let result = match super::blocking(move || app2.accounts.attempt(&ip, &who)).await {
+        Ok(attempt) => {
+            tokio::time::sleep(Duration::from_secs_f64(attempt.delay)).await;
+            let app2 = app.clone();
+            // scrypt takes a moment of CPU: not on the async threads
+            super::blocking(move || app2.accounts.check(&app2.db, attempt, &name, &password)).await
+        }
+        Err(e) => Err(e),
+    };
     match result {
         Ok(user) => {
             // "only via the provider": a password still works for admins – the way in when the provider is down
@@ -606,10 +601,7 @@ async fn login_totp(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Repl
     }
     if app.accounts.blocked(&req.ip) {
         authlog::event("login_blocked", &[("ip", &req.ip), ("reason", "ip_blocked")]);
-        return error(
-            429,
-            t("Zu viele Fehlversuche – bitte in 15 Minuten erneut versuchen", &[]),
-        );
+        return too_many();
     }
     let tid = req.str("ticket");
     let ticket = {
@@ -629,13 +621,17 @@ async fn login_totp(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Repl
         return error(401, t("Anmeldung abgelaufen – bitte neu anmelden", &[]));
     };
     let user = app.accounts.get(&app.db, uid);
+    let name = user.as_ref().and_then(|u| u["name"].as_str()).unwrap_or("");
+    let Ok(attempt) = app.accounts.attempt(&req.ip, name) else {
+        return too_many();
+    };
     let good = user.as_ref().is_some_and(|u| u["disabled"] != true) && crate::totp::check(&app, uid, &req.str("code"));
     if !good {
-        app.accounts
-            .fail(&req.ip, user.as_ref().and_then(|u| u["name"].as_str()).unwrap_or(""));
+        attempt.failed();
         authlog::event("login_failed", &[("ip", &req.ip), ("reason", "bad_totp")]);
         return error(401, t("Code falsch", &[]));
     }
+    drop(attempt);
     app.totp.lock().unwrap_or_else(|p| p.into_inner()).tickets.remove(&tid);
     let user = user.unwrap_or(Value::Null);
     let Some(token) = app
@@ -651,7 +647,6 @@ async fn login_totp(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Repl
     with_cookie(json!({"ok": true, "user": me(&user)}), cookie(&req, &token, persistent))
 }
 
-/// A new secret for the authenticator app – active only after a correct code (confirm).
 /// Password and a current code of the existing second factor: what changing or switching it off needs, so a stolen
 /// session alone cannot do it.
 async fn prove_factor(
@@ -662,10 +657,22 @@ async fn prove_factor(
     password: String,
     code: String,
 ) -> Result<(), Reply> {
+    // one attempt for both: a wrong code is a guess like a wrong password
     let (a, n, i) = (app.clone(), name.clone(), ip.clone());
-    match tokio::task::spawn_blocking(move || a.accounts.authenticate(&a.db, &n, &password, &i)).await {
-        Ok(Ok(_)) => {}
-        Ok(Err(e)) => {
+    let checked = super::blocking(move || {
+        let attempt = a.accounts.attempt(&i, &n)?;
+        match a.accounts.verify(&a.db, &n, &password) {
+            Ok(_) => Ok(attempt),
+            Err(e) => {
+                attempt.failed();
+                Err(e)
+            }
+        }
+    })
+    .await;
+    let attempt = match checked {
+        Ok(attempt) => attempt,
+        Err(e) => {
             authlog::event(
                 "login_failed",
                 &[("user", &name), ("ip", &ip), ("reason", "bad_old_password")],
@@ -675,14 +682,24 @@ async fn prove_factor(
                 t("Das bisherige Passwort stimmt nicht", &[]),
             ));
         }
-        Err(_) => return Err(error(500, "intern".to_string())),
-    }
+    };
     if !crate::totp::check(app, uid, &code) {
+        attempt.failed();
+        authlog::event("login_failed", &[("user", &name), ("ip", &ip), ("reason", "bad_totp")]);
         return Err(error(403, t("Code falsch", &[])));
     }
     Ok(())
 }
 
+/// The answer to an address that is blocked.
+fn too_many() -> Reply {
+    error(
+        429,
+        t("Zu viele Fehlversuche – bitte in 15 Minuten erneut versuchen", &[]),
+    )
+}
+
+/// A new secret for the authenticator app – active only after a correct code (confirm).
 async fn totp_setup(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
     let uid = req.user_id();
     // a second factor exists: a new one only after password and a current code of the old one
@@ -1373,21 +1390,15 @@ async fn invites_delete(app: Arc<App>, _: Req, params: HashMap<String, String>) 
     }
 }
 
-fn invite_blocked(app: &App, ip: &str) -> Option<Reply> {
-    if !app.accounts.invite_blocked(ip) {
-        return None;
-    }
+fn invite_blocked(ip: &str) -> Reply {
     authlog::event("login_blocked", &[("ip", ip), ("reason", "ip_blocked")]);
-    Some(error(
-        429,
-        t("Zu viele Fehlversuche – bitte in 15 Minuten erneut versuchen", &[]),
-    ))
+    too_many()
 }
 
 /// A wrong link counts on its own brake (so links can't be guessed) and in auth.log – not as a failed sign-in:
 /// a dead link in an old message must not lock the whole household out.
-async fn refuse_invite(app: &App, ip: &str, message: String, name: &str) -> Reply {
-    app.accounts.invite_fail(ip);
+async fn refuse_invite(attempt: crate::accounts::Attempt, ip: &str, message: String, name: &str) -> Reply {
+    attempt.failed();
     let short: String = name.chars().take(40).collect();
     authlog::event(
         "login_failed",
@@ -1398,19 +1409,19 @@ async fn refuse_invite(app: &App, ip: &str, message: String, name: &str) -> Repl
 }
 
 async fn invite_check(app: Arc<App>, req: Req, params: HashMap<String, String>) -> Reply {
-    if let Some(r) = invite_blocked(&app, &req.ip) {
-        return r;
-    }
+    let Some(attempt) = app.accounts.invite_attempt(&req.ip) else {
+        return invite_blocked(&req.ip);
+    };
     match crate::invites::check(&app.db, params.get("token").map(String::as_str).unwrap_or("")) {
         Ok(i) => json_reply(json!({"ok": true, "note": i["note"], "expires": i["expires"]})),
-        Err(e) => refuse_invite(&app, &req.ip, e, "").await,
+        Err(e) => refuse_invite(attempt, &req.ip, e, "").await,
     }
 }
 
 async fn invite_accept(app: Arc<App>, req: Req, params: HashMap<String, String>) -> Reply {
-    if let Some(r) = invite_blocked(&app, &req.ip) {
-        return r;
-    }
+    let Some(attempt) = app.accounts.invite_attempt(&req.ip) else {
+        return invite_blocked(&req.ip);
+    };
     let name = req.str("name");
     let token = params.get("token").cloned().unwrap_or_default();
     match crate::invites::accept(&app.db, &app.accounts, &token, &name, &req.str("password")) {
@@ -1437,7 +1448,7 @@ async fn invite_accept(app: Arc<App>, req: Req, params: HashMap<String, String>)
             };
             with_cookie(json!({"ok": true, "user": me(&user)}), cookie(&req, &session, true))
         }
-        Err((true, e)) => refuse_invite(&app, &req.ip, e, &name).await,
+        Err((true, e)) => refuse_invite(attempt, &req.ip, e, &name).await,
         Err((false, e)) => error(400, e),
     }
 }

@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::net::IpAddr;
-use std::sync::Mutex;
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -261,10 +261,117 @@ struct Brake {
     /// Lookups of dead invitation links, apart from failed sign-ins: a mistyped link must not lock the household out.
     invite_fails: HashMap<String, VecDeque<f64>>,
     user_fails: HashMap<String, u32>,
+    /// Attempts being checked right now, per address and per name. They count like failures until their result is
+    /// known, so that many sent at once are not all "the first one".
+    ip_open: HashMap<String, usize>,
+    invite_open: HashMap<String, usize>,
+    user_open: HashMap<String, u32>,
+}
+
+/// The failures of an address within the window.
+fn recent(fails: &mut HashMap<String, VecDeque<f64>>, ip: &str, ts: f64) -> usize {
+    fails.get_mut(ip).map_or(0, |q| {
+        while q.front().is_some_and(|x| *x < ts - WINDOW) {
+            q.pop_front();
+        }
+        q.len()
+    })
+}
+
+fn record(fails: &mut HashMap<String, VecDeque<f64>>, ip: &str, ts: f64) {
+    fails.entry(ip.to_string()).or_default().push_back(ts);
+    if fails.len() > MAX_TRACKED {
+        fails.retain(|_, q| q.back().is_some_and(|x| *x >= ts - WINDOW));
+    }
+}
+
+/// The name as it is looked up: without spaces around it, never longer than a name can be.
+fn entered(name: &str) -> String {
+    name.trim().chars().take(NAME_MAX).collect()
+}
+
+/// The name as failures are counted: every spelling the database finds the same account for.
+fn counted(name: &str) -> String {
+    entered(name).to_lowercase()
+}
+
+#[derive(Default)]
+struct Guard {
+    brake: Mutex<Brake>,
+    /// a result is known: who waits for a free attempt looks again
+    done: Condvar,
+}
+
+impl Guard {
+    fn lock(&self) -> MutexGuard<'_, Brake> {
+        self.brake.lock().unwrap_or_else(|p| p.into_inner())
+    }
+}
+
+/// One guess that is being checked, reserved before the check. [`Attempt::failed`] counts it; dropped without that,
+/// it counts for nothing.
+pub struct Attempt {
+    guard: Arc<Guard>,
+    address: String,
+    /// of a sign-in; None: an invitation link
+    name: Option<String>,
+    /// seconds to wait before checking: grows with the failures of this name (0, 0, 0, 1, 2, 4 … max 8)
+    pub delay: f64,
+}
+
+impl Attempt {
+    pub fn failed(self) {
+        let ts = now();
+        let mut b = self.guard.lock();
+        match &self.name {
+            Some(name) => {
+                record(&mut b.ip_fails, &self.address, ts);
+                *b.user_fails.entry(name.clone()).or_default() += 1;
+                if b.user_fails.len() > MAX_TRACKED {
+                    b.user_fails.clear();
+                }
+            }
+            None => record(&mut b.invite_fails, &self.address, ts),
+        }
+        drop(b); // released by drop, which locks again
+    }
+
+    /// The right password: the pause of this name starts over.
+    fn succeeded(self) {
+        if let Some(name) = &self.name {
+            self.guard.lock().user_fails.remove(name);
+        }
+    }
+}
+
+impl Drop for Attempt {
+    fn drop(&mut self) {
+        fn less<N: Default + PartialEq + std::ops::SubAssign + From<u8> + Copy>(
+            open: &mut HashMap<String, N>,
+            key: &str,
+        ) {
+            if let Some(n) = open.get_mut(key) {
+                *n -= N::from(1);
+                if *n == N::default() {
+                    open.remove(key);
+                }
+            }
+        }
+        let mut b = self.guard.lock();
+        match &self.name {
+            Some(name) => {
+                less(&mut b.ip_open, &self.address);
+                less(&mut b.user_open, name);
+            }
+            None => less(&mut b.invite_open, &self.address),
+        }
+        drop(b);
+        self.guard.done.notify_all();
+    }
 }
 
 pub struct Accounts {
-    brake: Mutex<Brake>,
+    brake: Arc<Guard>,
     dummy: String,
 }
 
@@ -277,7 +384,7 @@ impl Default for Accounts {
 impl Accounts {
     pub fn new() -> Self {
         Accounts {
-            brake: Mutex::new(Brake::default()),
+            brake: Arc::default(),
             dummy: hash_password(&URL_SAFE_NO_PAD.encode(random(16))),
         }
     }
@@ -477,48 +584,73 @@ impl Accounts {
 
     // -- login ---------------------------------------------------------------------
     pub fn blocked(&self, ip: &str) -> bool {
-        let ts = now();
-        let mut b = self.brake.lock().unwrap_or_else(|p| p.into_inner());
-        match b.ip_fails.get_mut(&ip_bucket(ip)) {
-            Some(q) => {
-                while q.front().is_some_and(|x| *x < ts - WINDOW) {
-                    q.pop_front();
-                }
-                q.len() >= IP_FAILS
-            }
-            None => false,
-        }
+        recent(&mut self.brake.lock().ip_fails, &ip_bucket(ip), now()) >= IP_FAILS
     }
 
-    /// Too many lookups of invitation links that do not exist (guessing) – blocks invitation links only.
-    pub fn invite_blocked(&self, ip: &str) -> bool {
-        let ts = now();
-        let mut b = self.brake.lock().unwrap_or_else(|p| p.into_inner());
-        match b.invite_fails.get_mut(&ip_bucket(ip)) {
-            Some(q) => {
-                while q.front().is_some_and(|x| *x < ts - WINDOW) {
-                    q.pop_front();
-                }
-                q.len() >= INVITE_FAILS
+    /// Reserve one of the attempts of this address. Err: it is blocked. While those left are all being checked, this
+    /// waits for one of them – so a family signing in at the same moment is never turned away. Blocking.
+    pub fn attempt(&self, ip: &str, name: &str) -> Result<Attempt, AuthError> {
+        let (address, name) = (ip_bucket(ip), counted(name));
+        let mut b = self.brake.lock();
+        loop {
+            let fails = recent(&mut b.ip_fails, &address, now());
+            if fails >= IP_FAILS {
+                return Err(AuthError {
+                    message: t("Zu viele Fehlversuche – bitte in 15 Minuten erneut versuchen", &[]),
+                    status: 429,
+                    reason: "ip_blocked",
+                });
             }
-            None => false,
+            if fails + b.ip_open.get(&address).copied().unwrap_or(0) < IP_FAILS {
+                break;
+            }
+            b = self.brake.done.wait(b).unwrap_or_else(|p| p.into_inner());
         }
+        let guesses = b.user_fails.get(&name).copied().unwrap_or(0) + b.user_open.get(&name).copied().unwrap_or(0);
+        *b.ip_open.entry(address.clone()).or_default() += 1;
+        *b.user_open.entry(name.clone()).or_default() += 1;
+        drop(b);
+        Ok(Attempt {
+            guard: self.brake.clone(),
+            address,
+            name: Some(name),
+            delay: if guesses < 3 {
+                0.0
+            } else {
+                f64::from(8u32.min(1 << (guesses - 3).min(4)))
+            },
+        })
     }
 
-    pub fn invite_fail(&self, ip: &str) {
-        let ts = now();
-        let mut b = self.brake.lock().unwrap_or_else(|p| p.into_inner());
-        b.invite_fails.entry(ip_bucket(ip)).or_default().push_back(ts);
-        if b.invite_fails.len() > MAX_TRACKED {
-            b.invite_fails
-                .retain(|_, q| q.back().is_some_and(|x| *x >= ts - WINDOW));
+    /// The same for invitation links, counted apart. None: too many links that do not exist (guessing) – blocks
+    /// invitation links only. Blocking.
+    pub fn invite_attempt(&self, ip: &str) -> Option<Attempt> {
+        let address = ip_bucket(ip);
+        let mut b = self.brake.lock();
+        loop {
+            let fails = recent(&mut b.invite_fails, &address, now());
+            if fails >= INVITE_FAILS {
+                return None;
+            }
+            if fails + b.invite_open.get(&address).copied().unwrap_or(0) < INVITE_FAILS {
+                break;
+            }
+            b = self.brake.done.wait(b).unwrap_or_else(|p| p.into_inner());
         }
+        *b.invite_open.entry(address.clone()).or_default() += 1;
+        drop(b);
+        Some(Attempt {
+            guard: self.brake.clone(),
+            address,
+            name: None,
+            delay: 0.0,
+        })
     }
 
     /// Addresses (IPv6: /64 networks) blocked right now – for the health check.
     pub fn blocked_count(&self) -> usize {
         let ts = now();
-        let b = self.brake.lock().unwrap_or_else(|p| p.into_inner());
+        let b = self.brake.lock();
         b.ip_fails
             .values()
             .filter(|q| q.iter().filter(|x| **x >= ts - WINDOW).count() >= IP_FAILS)
@@ -528,7 +660,7 @@ impl Accounts {
     /// Addresses blocked right now: (address or /64 network, failed logins in the window, blocked until).
     pub fn blocked_list(&self) -> Vec<(String, usize, f64)> {
         let ts = now();
-        let b = self.brake.lock().unwrap_or_else(|p| p.into_inner());
+        let b = self.brake.lock();
         let mut out: Vec<(String, usize, f64)> = b
             .ip_fails
             .iter()
@@ -544,43 +676,38 @@ impl Accounts {
 
     /// Lift the block of one address (as listed by blocked_list) at once.
     pub fn unblock(&self, address: &str) -> bool {
-        let mut b = self.brake.lock().unwrap_or_else(|p| p.into_inner());
-        b.ip_fails.remove(address).is_some()
+        let freed = self.brake.lock().ip_fails.remove(address).is_some();
+        self.brake.done.notify_all();
+        freed
     }
 
-    pub fn fail(&self, ip: &str, name: &str) {
-        let ts = now();
-        let mut b = self.brake.lock().unwrap_or_else(|p| p.into_inner());
-        b.ip_fails.entry(ip_bucket(ip)).or_default().push_back(ts);
-        *b.user_fails.entry(name.to_lowercase()).or_default() += 1;
-        if b.ip_fails.len() > MAX_TRACKED {
-            b.ip_fails.retain(|_, q| q.back().is_some_and(|x| *x >= ts - WINDOW));
-        }
-        if b.user_fails.len() > MAX_TRACKED {
-            b.user_fails.clear();
-        }
-    }
-
-    /// Growing pause after failed logins of one account (0, 0, 0, 1, 2, 4 … max 8 s).
-    pub fn delay_for(&self, name: &str) -> f64 {
-        let b = self.brake.lock().unwrap_or_else(|p| p.into_inner());
-        let n = b.user_fails.get(&name.to_lowercase()).copied().unwrap_or(0);
-        if n < 3 {
-            0.0
-        } else {
-            f64::from(8u32.min(1 << (n - 3).min(4)))
-        }
-    }
-
+    /// Check a name and password, counted against the brake (without its pause, see [`Attempt::delay`]).
     pub fn authenticate(&self, db: &Db, name: &str, password: &str, ip: &str) -> Result<Value, AuthError> {
-        if self.blocked(ip) {
-            return Err(AuthError {
-                message: t("Zu viele Fehlversuche – bitte in 15 Minuten erneut versuchen", &[]),
-                status: 429,
-                reason: "ip_blocked",
-            });
+        let attempt = self.attempt(ip, name)?;
+        self.check(db, attempt, name, password)
+    }
+
+    /// The check of a reserved attempt.
+    pub fn check(&self, db: &Db, attempt: Attempt, name: &str, password: &str) -> Result<Value, AuthError> {
+        match self.verify(db, name, password) {
+            Ok(user) => {
+                attempt.succeeded();
+                let _ = db.lock().execute(
+                    "UPDATE users SET last_login=? WHERE id=?",
+                    params![now(), user["id"].as_i64()],
+                );
+                Ok(user)
+            }
+            Err(e) => {
+                attempt.failed();
+                Err(e)
+            }
         }
-        let name: String = name.trim().chars().take(NAME_MAX).collect();
+    }
+
+    /// The account of this name and password. Counts nothing: the caller holds an [`Attempt`].
+    pub fn verify(&self, db: &Db, name: &str, password: &str) -> Result<Value, AuthError> {
+        let name = entered(name);
         let row: Option<(String, Value)> = if name.is_empty() {
             None
         } else {
@@ -593,36 +720,19 @@ impl Accounts {
                 .flatten()
         };
         let ok = verify_password(password, row.as_ref().map_or(&self.dummy, |r| &r.0));
-        let wrong = || AuthError {
-            message: t("Name oder Passwort falsch", &[]),
-            status: 401,
-            reason: "bad_password",
+        let wrong = |reason| {
+            Err(AuthError {
+                message: t("Name oder Passwort falsch", &[]),
+                status: 401,
+                reason,
+            })
         };
         let unknown = row.is_none();
-        let Some((_, user)) = row.filter(|_| ok) else {
-            self.fail(ip, &name);
-            return Err(AuthError {
-                reason: if unknown { "unknown_user" } else { "bad_password" },
-                ..wrong()
-            });
-        };
-        if user["disabled"] == true {
-            self.fail(ip, &name);
-            return Err(AuthError {
-                reason: "disabled",
-                ..wrong()
-            });
+        match row.filter(|_| ok) {
+            None => wrong(if unknown { "unknown_user" } else { "bad_password" }),
+            Some((_, user)) if user["disabled"] == true => wrong("disabled"),
+            Some((_, user)) => Ok(user),
         }
-        self.brake
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .user_fails
-            .remove(&name.to_lowercase());
-        let _ = db.lock().execute(
-            "UPDATE users SET last_login=? WHERE id=?",
-            params![now(), user["id"].as_i64()],
-        );
-        Ok(user)
     }
 
     /// A new session; None when it could not be stored (then no cookie must be handed out – the next request
@@ -825,5 +935,39 @@ mod tests {
                 .is_ok()
         );
         assert_eq!(ip_bucket("2001:db8:1:2:3:4:5:6"), "2001:db8:1:2::/64");
+    }
+
+    #[test]
+    fn attempts_are_counted_before_their_result() {
+        let a = Accounts::new();
+        // open attempts make the next one wait longer, and every spelling of a name is the same name
+        let open: Vec<Attempt> = [" Eva", "eva ", "EVA"]
+            .iter()
+            .map(|n| a.attempt("1.1.1.1", n).unwrap())
+            .collect();
+        assert_eq!(a.attempt("2.2.2.2", "Eva").unwrap().delay, 1.0);
+        drop(open);
+        assert_eq!(
+            a.attempt("2.2.2.2", "Eva").unwrap().delay,
+            0.0,
+            "given back without a failure"
+        );
+        for _ in 0..4 {
+            a.attempt("3.3.3.3", &format!("{}x", " ".repeat(NAME_MAX)))
+                .unwrap()
+                .failed();
+        }
+        assert_eq!(a.attempt("2.2.2.2", "X").unwrap().delay, 2.0);
+        // the fifth attempt is being checked: a sixth waits for it instead of being turned away
+        let fifth = a.attempt("3.3.3.3", "Eva").unwrap();
+        std::thread::scope(|s| {
+            let sixth = s.spawn(|| a.attempt("3.3.3.3", "Eva").is_ok());
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            assert!(!sixth.is_finished());
+            drop(fifth);
+            assert!(sixth.join().unwrap());
+        });
+        a.attempt("3.3.3.3", "Eva").unwrap().failed();
+        assert_eq!(a.attempt("3.3.3.3", "Eva").err().map(|e| e.status), Some(429));
     }
 }

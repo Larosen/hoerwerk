@@ -46,6 +46,50 @@ class OwnServer(unittest.TestCase):
         return status, json.loads(raw)
 
 
+class Guessing(OwnServer):
+    """The brake against password guessing: attempts sent at the same time count one by one."""
+
+    def at_once(self, n, call):
+        barrier = threading.Barrier(n)
+
+        def one(i):
+            barrier.wait()
+            return call(i)
+
+        with ThreadPoolExecutor(n) as pool:
+            return list(pool.map(one, range(n)))
+
+    def login(self, name=ADMIN["name"], password="falsch-falsch-falsch"):
+        return self.post("/api/auth/login", {"name": name, "password": password})
+
+    def test_wrong_passwords_sent_at_once_are_five_guesses(self):
+        got = [status for status, _ in self.at_once(30, lambda _: self.login())]
+        self.assertEqual((got.count(401), got.count(429)), (5, 25), got)
+
+    def test_a_family_signing_in_at_once_is_not_blocked(self):
+        for _ in range(4):
+            self.assertEqual(self.login()[0], 401)
+        got = [status for status, _ in self.at_once(6, lambda _: self.login(**ADMIN))]
+        self.assertEqual(got, [200] * 6)
+
+    def test_dead_invitation_links_tried_at_once(self):
+        got = self.at_once(30, lambda i: self.s.request("GET", f"/api/invite/{'x' * 31}{i % 10}")[0])
+        self.assertEqual((got.count(404), got.count(429)), (10, 20), got)
+
+    def test_wrong_codes_under_the_account_count(self):
+        self.add("Lotte")
+        lotte = Client(self.s, "Lotte", PASSWORD)
+        secret = lotte.call("POST", "/api/auth/totp/setup")["secret"]
+        lotte.call("POST", "/api/auth/totp/confirm", {"code": code(secret)})
+        wrong = next(c for c in ("000000", "111111", "222222") if c not in (code(secret, -1), code(secret), code(secret, 1)))
+        for path in ("disable", "setup", "disable", "setup", "disable"):
+            status, _ = lotte.call("POST", f"/api/auth/totp/{path}", {"password": PASSWORD, "code": wrong}, expect=None)
+            self.assertEqual(status, 403)
+        status, body = lotte.call("POST", "/api/auth/totp/disable", {"password": PASSWORD, "code": code(secret, 1)},
+                                  expect=None)
+        self.assertEqual(status, 429, body)
+
+
 class Provider(OwnServer):
     """Single sign-on with a provider that keeps name and groups in the userinfo answer."""
 
