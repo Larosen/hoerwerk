@@ -2,11 +2,9 @@
 media server that takes the connection and then says nothing is waited for once, not once per account."""
 from __future__ import annotations
 
-import glob
 import http.server
 import json
 import os
-import socket
 import sqlite3
 import threading
 import time
