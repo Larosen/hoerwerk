@@ -35,7 +35,8 @@ async function discoverMocks(page: Page, items = [book(1), book(2)]): Promise<vo
 test("Detailspalte: nach „Anfragen“ zeigt sie den Stand statt eines zweiten Knopfes; „Nicht interessiert“ schließt das Buch dort", async ({ page }) => {
   await page.setViewportSize({ width: 1400, height: 900 });
   await discoverMocks(page);
-  await page.route("**/api/auth/prefs", (r) => r.fulfill({ json: { hidden: ["B0REQFIX01"] } }));
+  // (nothing is stored on the server: the next test wants to see both books)
+  await page.route("**/api/auth/prefs/hidden", (r) => r.fulfill({ json: { hidden: ["B0REQFIX01"] } }));
   const errors = await open(page, "/discover");
   const card = page.locator("#discoverList .suggestion").first();
   await expect(page.locator("#bookDetail .detail-title")).toHaveText("Fixbuch 1");
