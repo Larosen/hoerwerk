@@ -326,9 +326,8 @@ impl Free {
             json!({"title": title, "status": "loading", "done": 0, "total": files.len(), "error": null}),
         );
         let answer = json!({"id": id, "title": title, "files": files.len()});
-        let (app2, id2, lang) = (app.clone(), id.to_string(), text::language());
+        let (app2, id2) = (app.clone(), id.to_string());
         let spawned = std::thread::Builder::new().name("librivox".into()).spawn(move || {
-            text::set_language(&lang);
             let free = &app2.free;
             match free.load(&app2, &id2, &book, &files, cover.as_deref()) {
                 Ok(folder) => {

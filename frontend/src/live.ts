@@ -81,7 +81,8 @@ document.addEventListener("DOMContentLoaded", () => { if (IS_ADMIN) startLive();
 // ------------------------------------------------------------------------- //
 // A tab that stays open keeps running the code it was loaded with. After an update of the server it says so
 // once and offers to load the new version – checked when the live connection comes back (a restart), when the
-// tab is looked at again, and every half hour.
+// tab is looked at again, and every half hour. The commit counts too: an image built from the main branch keeps the
+// version number of the last release.
 // ------------------------------------------------------------------------- //
 let versionChecked = 0;
 
@@ -89,14 +90,17 @@ async function checkVersion(): Promise<void> {
   const mine = typeof ME !== "undefined" && ME ? ME.version : undefined;
   if (!mine || document.getElementById("updateBar") || Date.now() - versionChecked < 60_000) return;
   versionChecked = Date.now();
-  let server: string | undefined;
+  let server: { version?: string; commit?: string | null };
   try {
     const res = await fetch("/api/health", { cache: "no-store", credentials: "same-origin" });
-    server = ((await res.json()) as { version?: string }).version;
+    server = await res.json() as typeof server;
   } catch { return; }                                  // away for a moment: next time
-  if (!server || server === mine) return;
+  if (!server.version) return;
+  const sameCode = !server.commit || !ME!.commit || server.commit === ME!.commit;
+  if (server.version === mine && sameCode) return;
+  const name = server.version === mine ? `${server.version} · ${server.commit}` : server.version;
   const bar = el("div", { id: "updateBar", class: "update-bar", role: "status" },
-    el("span", {}, t("Hörwerk wurde aktualisiert ({version}).", { version: server })),
+    el("span", {}, t("Hörwerk wurde aktualisiert ({version}).", { version: name })),
     el("button", { type: "button", class: "btn small primary", onclick: () => location.reload() }, t("Neu laden")),
     el("button", { type: "button", class: "icon-btn", "aria-label": t("Schließen"), title: t("Schließen"),
       onclick: () => bar.remove() }, icon("x")));
