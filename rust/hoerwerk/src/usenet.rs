@@ -880,6 +880,35 @@ impl<'a> Sabnzbd<'a> {
         Ok(todo.len())
     }
 
+    /// One download by its id, wherever it is – also behind a long queue or a long history, and in another category.
+    pub fn find(&self, nzo_id: &str) -> Result<Option<Value>> {
+        let ask = |mode: &str| {
+            self.call(&[
+                ("mode", mode.into()),
+                ("nzo_ids", nzo_id.into()),
+                ("limit", "500".into()),
+            ])
+        };
+        // (the queue first: what finishes in between turns up in the history)
+        let queue = ask("queue")?["queue"].clone();
+        let hist = ask("history")?["history"].clone();
+        let ours = |s: &&Value| s["nzo_id"] == nzo_id;
+        let queued = queue["slots"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(ours)
+            .map(queue_item);
+        Ok(queued.or_else(|| {
+            hist["slots"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(ours)
+                .map(history_item)
+        }))
+    }
+
     pub fn activity(&self, limit: usize) -> Result<Value> {
         let queue = self.call(&[("mode", "queue".into()), ("limit", "50".into())])?["queue"].clone();
         let hist = self.call(&[
@@ -893,36 +922,42 @@ impl<'a> Sabnzbd<'a> {
             if !self.category.is_empty() && !(s["cat"].is_null() || s["cat"].as_str() == Some(&self.category)) {
                 continue;
             }
-            let pct = s["percentage"]
-                .as_str()
-                .and_then(|p| p.parse::<f64>().ok())
-                .or_else(|| s["percentage"].as_f64())
-                .unwrap_or(0.0);
-            items.push(
-                json!({"id": s["nzo_id"], "name": s["filename"], "status": s["status"], "progress": pct / 100.0,
-                              "size": s["size"], "left": s["timeleft"], "mb": number(&s["mb"]),
-                              "mbleft": number(&s["mbleft"]), "done": false}),
-            );
+            items.push(queue_item(&s));
         }
         for s in hist["slots"].as_array().cloned().unwrap_or_default() {
-            let error = s["fail_message"]
-                .as_str()
-                .filter(|m| !m.is_empty())
-                .map(Value::from)
-                .unwrap_or(Value::Null);
-            items.push(json!({"id": s["nzo_id"], "name": s["name"], "status": s["status"],
-                              "progress": if s["status"] == "Completed" { 1.0 } else { 0.0 }, "size": s["size"], "error": error,
-                              "path": s["storage"],
-                              // in the history but still being checked, repaired or unpacked: not finished yet –
-                              // only "Completed" and "Failed" are an outcome
-                              "done": matches!(s["status"].as_str(), Some("Completed" | "Failed")),
-                              "finished": s["completed"]}));
+            items.push(history_item(&s));
         }
         Ok(
             json!({"paused": queue["paused"].as_bool().unwrap_or(false), "speed": queue["speed"],
                   "kbpersec": number(&queue["kbpersec"]), "items": items}),
         )
     }
+}
+
+fn queue_item(s: &Value) -> Value {
+    let pct = s["percentage"]
+        .as_str()
+        .and_then(|p| p.parse::<f64>().ok())
+        .or_else(|| s["percentage"].as_f64())
+        .unwrap_or(0.0);
+    json!({"id": s["nzo_id"], "name": s["filename"], "status": s["status"], "progress": pct / 100.0,
+           "size": s["size"], "left": s["timeleft"], "mb": number(&s["mb"]),
+           "mbleft": number(&s["mbleft"]), "done": false})
+}
+
+fn history_item(s: &Value) -> Value {
+    let error = s["fail_message"]
+        .as_str()
+        .filter(|m| !m.is_empty())
+        .map(Value::from)
+        .unwrap_or(Value::Null);
+    json!({"id": s["nzo_id"], "name": s["name"], "status": s["status"],
+           "progress": if s["status"] == "Completed" { 1.0 } else { 0.0 }, "size": s["size"], "error": error,
+           "path": s["storage"],
+           // in the history but still being checked, repaired or unpacked: not finished yet –
+           // only "Completed" and "Failed" are an outcome
+           "done": matches!(s["status"].as_str(), Some("Completed" | "Failed")),
+           "finished": s["completed"]})
 }
 
 /// SABnzbd sends most numbers as text ("850.21"); missing or odd ones are null.
@@ -1935,6 +1970,14 @@ impl Usenet {
 
     pub fn activity(&self, limit: usize) -> Result<Value> {
         self.sab()?.activity(limit)
+    }
+
+    /// The download `nzo_id` in SABnzbd's queue or history (None: it is not there).
+    pub fn download(&self, nzo_id: &str) -> Result<Option<Value>> {
+        if nzo_id.is_empty() {
+            return Ok(None);
+        }
+        self.sab()?.find(nzo_id)
     }
 
     /// Remove finished downloads from SABnzbd's history (all of our category, or just `ids`), except `keep`.

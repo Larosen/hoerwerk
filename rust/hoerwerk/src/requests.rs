@@ -1868,7 +1868,23 @@ impl Requests {
             .iter()
             .find(|i| i["id"].as_str().is_some_and(|x| !x.is_empty()) && i["id"] == req["nzo_id"]);
         let release = text_of(&req["release"]);
-        match item {
+        let overdue = now() - sent_at(&req) > DOWNLOAD_TIMEOUT;
+        let mut found = item.cloned();
+        if found.is_none() && overdue {
+            // the list shows only a part: ask for this download itself before calling it gone, and take it out of
+            // SABnzbd before its release is blocked. No answer: no decision.
+            let nzo = text_of(&req["nzo_id"]);
+            found = match app.usenet.download(&nzo) {
+                Ok(Some(i)) => Some(i),
+                Ok(None) if app.usenet.cancel_download(&nzo).is_ok() => {
+                    let why = t("Download nach 2 Tagen nicht in SABnzbd zu finden", &[]);
+                    self.failed_release(app, &req, &release, &why);
+                    return;
+                }
+                _ => return self.follow_job(app, req, None),
+            };
+        }
+        match found {
             Some(i) if i["done"] == true => {
                 if i["status"] == "Failed" {
                     let e = i["error"]
@@ -1886,10 +1902,6 @@ impl Requests {
                         })
                     });
                 }
-            }
-            None if now() - sent_at(&req) > DOWNLOAD_TIMEOUT => {
-                let why = t("Download nach 2 Tagen nicht in SABnzbd zu finden", &[]);
-                self.failed_release(app, &req, &release, &why);
             }
             _ => self.follow_job(app, req, None), // the inbox may be quicker than SABnzbd's history
         }
@@ -2574,5 +2586,46 @@ mod tests {
         assert_eq!(used(), 3, "what arrived this month counts, on the list or not");
         e.app.requests.withdraw(&e.app, open, &user, false, false).unwrap();
         assert_eq!(used(), 2, "a request taken back before anything arrived is free again");
+    }
+
+    fn downloading(sent: f64) -> Value {
+        json!({"release": NAME, "nzo_id": "nzo_1", "sent_at": sent, "attempts": 1, "blocked": []})
+    }
+
+    #[test]
+    fn a_silent_sabnzbd_or_a_long_queue_blocks_no_release() {
+        let e = env("outage", false);
+        let rid = e.request("downloading", downloading(now() - 3.0 * 86400.0));
+        e.fake.lock().unwrap().sab_down = true;
+        e.app.requests.tick(&e.app);
+        let r = e.get(rid);
+        assert_eq!(
+            (r["status"].as_str(), &r["blocked"]),
+            (Some("downloading"), &json!([])),
+            "no answer"
+        );
+
+        // behind 60 others: not in the part of the queue that the list shows
+        let mut f = e.fake.lock().unwrap();
+        f.sab_down = false;
+        f.queue = (0..60)
+            .map(|n| json!({"nzo_id": format!("other_{n}"), "filename": "x", "status": "Queued", "cat": "hoerbuecher"}))
+            .collect();
+        f.queue
+            .push(json!({"nzo_id": "nzo_1", "filename": NAME, "status": "Queued", "cat": "hoerbuecher"}));
+        drop(f);
+        e.app.requests.tick(&e.app);
+        let r = e.get(rid);
+        assert_eq!(
+            (r["status"].as_str(), &r["blocked"]),
+            (Some("downloading"), &json!([])),
+            "still queued"
+        );
+
+        // really gone: cancelled at SABnzbd first, then the next release
+        e.fake.lock().unwrap().queue.clear();
+        e.app.requests.tick(&e.app);
+        assert_eq!(e.get(rid)["blocked"], json!([NAME]));
+        assert_eq!(e.calls("name=delete"), 2);
     }
 }
