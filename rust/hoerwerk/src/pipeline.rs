@@ -4799,17 +4799,26 @@ impl Pipeline {
         for p in &parked {
             self.settle_for(slot, p); // only now: delete or archive the old copy
         }
+        // the book is in the library: from here on nothing fails the job, and a restart only finishes it
+        slot.lock().filing = Some(json!({"placed": dest}));
+        self.save(app);
         if sbool(&s_, "write_abs", true) {
             let d = probe_cached(&dest)["duration"]
                 .as_f64()
                 .filter(|d| *d != 0.0)
                 .unwrap_or_else(|| slot.lock().duration);
-            tagger::write_abs_metadata(
+            if let Err(e) = tagger::write_abs_metadata(
                 dest.parent().unwrap_or(Path::new("")),
                 &book,
                 &encoder::file_chapters(&dest),
                 d,
-            )?;
+            ) {
+                slot.lock().say(
+                    &t("metadata.json nicht geschrieben: {error}", &[("error", &e.to_string())]),
+                    None,
+                    "warn",
+                );
+            }
         }
         if let (Some(times), Some(folder)) = (before_times, dest.parent()) {
             let was = match &taken {
@@ -4922,7 +4931,8 @@ impl Pipeline {
                 })
             })
             .collect();
-        let mut placed = None;
+        // (noted once the old copies were dealt with: it is filed)
+        let mut placed = f["placed"].as_str().map(PathBuf::from);
         if let Some(folder) = f["folder"].as_str().filter(|x| !x.is_empty()) {
             filing::remove_partials(Path::new(folder));
             let cand = Path::new(folder).join(s(&f, "file"));

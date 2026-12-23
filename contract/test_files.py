@@ -394,5 +394,19 @@ class Left(FilesTest):
         self.assertEqual(self.admin.get("/api/audiobooks")["jobs"], [], "imported again")
 
 
+class AfterPlacing(FilesTest):
+    """Once the book is in the library nothing fails the job any more."""
+
+    def test_metadata_json_that_cannot_be_written_is_a_warning(self):
+        os.makedirs(self.path("Jana Autorin", "Danach", "metadata.json"))
+        deliver(self.s.inbox, "Jana Autorin - Danach", {"01.mp3": {"artist": "Jana Autorin",
+                                                                   "album_artist": "Jana Autorin", "album": "Danach"}})
+        job = self.job("Jana Autorin - Danach")
+        self.assertEqual(job["status"], "done", job)
+        self.assertTrue(os.path.isfile(job["dest"]))
+        log = self.admin.get(f'/api/audiobooks/{job["id"]}')["log"]
+        self.assertTrue(any("metadata.json" in line for line in log), log)
+
+
 if __name__ == "__main__":
     unittest.main()
