@@ -11,7 +11,7 @@ import json
 import time
 import unittest
 
-from harness import ADMIN, Client, Server, quote, tone
+from harness import ADMIN, Client, Server, deliver, quote, tone
 
 
 def added(server: Server) -> dict:
@@ -81,6 +81,35 @@ class Unreachable(ScanCase):
         st = self.scan()
         self.assertEqual((st["books"], st.get("error")), (self.BOOKS, None))
         self.assertEqual(added(self.server), self.before)
+
+    def test_a_book_that_comes_while_the_library_is_away_waits_for_it(self):
+        away = self.server.library + ".away"
+        os.rename(self.server.library, away)
+        os.mkdir(self.server.library)
+        deliver(self.server.inbox, "Nora Neu - Der Nachzügler",
+                {f"{i + 1:02d}.mp3": {"artist": "Nora Neu", "album": "Der Nachzügler", "title": f"Teil {i + 1}"} for i in range(2)})
+
+        def job() -> dict:
+            return next((j for j in self.admin.get("/api/audiobooks")["jobs"] if j["name"] == "Nora Neu - Der Nachzügler"), {})
+        self.admin.wait(lambda: "erreichbar" in job().get("message", "") or job().get("status") in ("done", "failed"), what="the job")
+        self.assertEqual((job()["status"], os.listdir(self.server.library)), ("queued", []))
+        time.sleep(1.5)                                     # another look at the inbox: still waiting
+        self.assertEqual((job()["status"], self.scan()["books"]), ("queued", self.BOOKS))
+        os.rmdir(self.server.library)
+        os.rename(away, self.server.library)
+        self.admin.wait(lambda: job()["status"] == "done", what="the filing")
+        st = self.scan()
+        self.assertEqual((st["books"], st.get("error")), (self.BOOKS + 1, None))
+        self.assertLessEqual(self.before.items(), added(self.server).items())
+
+    def test_nearly_empty_is_as_suspicious_as_empty(self):
+        """Something was put into the empty mount point: that is not the library either."""
+        away = self.server.library + ".away"
+        os.rename(self.server.library, away)
+        book(self.server, "Verirrt")
+        st = self.scan()
+        self.assertEqual(st["books"], self.BOOKS)
+        self.assertIn("nur noch 1 von 12", st.get("error") or "")
 
     def test_a_library_really_emptied_is_taken_over_when_the_scan_is_started_twice(self):
         shutil.rmtree(os.path.join(self.server.library, "Vera Vogel"))

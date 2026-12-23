@@ -246,6 +246,9 @@ pub struct Job {
     /// while set, the job's M4B is the only copy of the book there is: whatever happens to the job, it goes back
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub taken: Option<Taken>,
+    /// filed as soon as the library can be reached again (`recover_pending`)
+    #[serde(skip)]
+    pub held: bool,
     /// the files are far off the length of the book they clearly are (twice as long, a broken file, files
     /// missing): shown above the choices, and nothing is taken without a look
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -329,6 +332,7 @@ impl Job {
             series_before: None,
             filing: None,
             taken: None,
+            held: false,
             alert: None,
         }
     }
@@ -1748,9 +1752,14 @@ impl Pipeline {
     pub fn schedule(&self, app: &Arc<App>, slot: &JobRef) {
         let (status, stage, id, pending) = {
             let j = slot.lock();
-            (j.status.clone(), j.stage.clone(), j.id.clone(), j.filing.is_some())
+            (
+                j.status.clone(),
+                j.stage.clone(),
+                j.id.clone(),
+                j.filing.is_some() || j.held,
+            )
         };
-        // (an unfinished filing is put right first: `recover_pending`)
+        // (an unfinished filing is put right first, and one that waits for the library waits: `recover_pending`)
         if status == "queued" && !pending {
             let (a, s) = (app.clone(), slot.clone());
             app.engine
@@ -2415,7 +2424,7 @@ impl Pipeline {
         let old = target.parent().unwrap_or(Path::new("")).to_path_buf();
         let mut elsewhere = false;
         if m4b.is_file() {
-            if !self.library.is_dir() {
+            if !self.library.is_dir() || app.library.looks_away() {
                 return Err(PipeError::Refused(t("Die Bibliothek ist gerade nicht erreichbar", &[])));
             }
             let others = crate::library::own_only(&self.library, &old)
@@ -3167,6 +3176,13 @@ impl Pipeline {
                 }
                 Ok(())
             })(),
+            _ if app.library.looks_away() => {
+                let mut j = slot.lock();
+                j.status = "queued".into();
+                j.held = true;
+                j.info(&t("Wartet, bis die Bibliothek erreichbar ist", &[]));
+                Ok(())
+            }
             _ => {
                 let _g = self.file_lock.lock().unwrap_or_else(|p| p.into_inner());
                 self.finish(app, slot)
@@ -5154,9 +5170,15 @@ impl Pipeline {
         self.save(app);
     }
 
-    /// Filings interrupted by a stop that could not be undone at the start (the library was not there).
+    /// What waited for the library: filings interrupted by a stop that could not be undone at the start, and books
+    /// ready to be filed.
     pub fn recover_pending(&self, app: &Arc<App>) {
         for slot in self.all() {
+            let held = slot.lock().held;
+            if held && !app.library.looks_away() {
+                slot.lock().held = false;
+                self.schedule(app, &slot);
+            }
             let pending = {
                 let j = slot.lock();
                 j.status == "queued" && j.filing.is_some()
@@ -5184,7 +5206,7 @@ impl Pipeline {
     /// copies back. Nothing is lost or filed twice.
     fn recover_filing(&self, app: &Arc<App>, slot: &JobRef) {
         // a share that is not mounted shows an empty folder: nothing is touched and the note kept (`recover_pending`)
-        if std::fs::read_dir(&self.library).map_or(true, |mut rd| rd.next().is_none()) {
+        if app.library.looks_away() || std::fs::read_dir(&self.library).map_or(true, |mut rd| rd.next().is_none()) {
             slot.say(&t("Wartet, bis die Bibliothek erreichbar ist", &[]));
             return;
         }

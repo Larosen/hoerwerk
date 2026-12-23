@@ -143,9 +143,9 @@ series + volume), you decide: **Discard**, **Replace old** (the old version move
 **File additionally**. `DUPLICATES=skip` or `keep` decides automatically.
 
 A scan never forgets books because the storage is away for a moment: a library folder that is missing or cannot be read
-changes nothing, what lies in a folder that cannot be read stays as it was, and a library of ten or more books that is
-suddenly empty is taken for "not mounted". The settings say so; if it really is meant to be empty, press "Scan now"
-twice.
+changes nothing, what lies in a folder that cannot be read stays as it was, and a library of ten or more books of which
+a tenth at most is left is taken for "not mounted". The settings say so; if it really is meant to be like that, press
+"Scan now" twice. A book that is ready meanwhile waits: it is filed as soon as the library is back.
 
 The check is tolerant on purpose: the narrator in the artist tag, "Author - Title" album tags, "Author - Title" folder
 names and release names without the author (for titles of two words or more) all still match. In **Search**, a

@@ -56,17 +56,20 @@ static VOLUME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*(\d{1,3})(?:[.,]\d+)?\s*[-–.]").expect("valid regex"));
 static LEADING_NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(\d{1,3})").expect("valid regex"));
 
-/// From this many books on, a library that a scan finds empty is not taken for empty: far more likely the share is
-/// not mounted. Who really emptied it starts the scan twice by hand.
+/// From this many books on, a library that a scan finds empty – or with a tenth of them at most – is not taken for
+/// that: far more likely the share is not mounted. Who really emptied it starts the scan twice by hand.
 const MANY_BOOKS: usize = 10;
 /// How long the first of those two counts.
 const EMPTY_CONFIRM: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+const DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(800);
 
 /// Why a scan changed nothing.
 #[derive(Clone)]
 enum Trouble {
     Unreachable(String),
-    Empty(usize),
+    /// (books still found, books known before)
+    Empty(usize, usize),
     Store(String),
 }
 
@@ -79,7 +82,11 @@ impl Trouble {
                 "Der Bibliotheksordner ist nicht lesbar ({error}) – ist der Speicher eingebunden? Nichts wurde geändert.",
                 &[("error", e)],
             ),
-            Trouble::Empty(n) => t(
+            Trouble::Empty(left, n) if *left > 0 => t(
+                "In der Bibliothek liegen plötzlich nur noch {left} von {n} Hörbüchern – ist der Speicher eingebunden? Nichts wurde geändert. Soll es so sein: zweimal „Jetzt einlesen“ anklicken.",
+                &[("left", &left.to_string()), ("n", &n.to_string())],
+            ),
+            Trouble::Empty(_, n) => t(
                 "Die Bibliothek ist plötzlich leer (vorher {n} Hörbücher) – ist der Speicher eingebunden? Nichts wurde geändert. Soll sie wirklich leer sein: zweimal „Jetzt einlesen“ anklicken.",
                 &[("n", &n.to_string())],
             ),
@@ -880,12 +887,16 @@ impl LibraryIndex {
         let mut st = self.lock();
         let during = st.during.clone().unwrap_or_default();
         let known = st.entries.keys().filter(|p| !during.contains_key(*p)).count();
-        let confirmed = by_hand && st.empty_seen.is_some_and(|at| at.elapsed() <= EMPTY_CONFIRM);
-        if found.is_empty() && known >= MANY_BOOKS && !confirmed {
+        // (a double click is one wish, not two)
+        let confirmed = by_hand
+            && st
+                .empty_seen
+                .is_some_and(|at| (DOUBLE_CLICK..=EMPTY_CONFIRM).contains(&at.elapsed()));
+        if known >= MANY_BOOKS && found.len() * 10 <= known && !confirmed {
             if by_hand {
                 st.empty_seen = Some(std::time::Instant::now());
             }
-            return Err(Trouble::Empty(known));
+            return Err(Trouble::Empty(found.len(), known));
         }
         for (rel, e) in &during {
             match e {
@@ -1023,6 +1034,24 @@ impl LibraryIndex {
         }
         self.went(rel);
         self.changed();
+    }
+
+    /// The share seems not to be mounted: many books are known, none of a handful of them is there, and hardly anything
+    /// else is. Whatever is filed now would land beside the library, not in it.
+    pub fn looks_away(&self) -> bool {
+        let known = self.paths();
+        // (the index is in no order: a sample from everywhere)
+        if known.len() < MANY_BOOKS || known.iter().take(20).any(|p| self.root.join(p).exists()) {
+            return false;
+        }
+        let authors: BTreeSet<&str> = known.iter().filter_map(|p| p.split('/').next()).collect();
+        // (rearranged by another program is not away: then there are folders, only other ones)
+        std::fs::read_dir(&self.root).map_or(true, |rd| {
+            let there = rd
+                .flatten()
+                .filter(|e| !e.file_name().to_string_lossy().starts_with('.'));
+            there.count() * 10 <= authors.len()
+        })
     }
 
     /// The folder of a book also holds other books (a loose file beside book folders; the library's own folder with
@@ -2408,6 +2437,8 @@ mod tests {
         assert!(index.scan().is_err());
         assert!(index.scan().is_err());
         assert!(index.scan_by_hand().is_err());
+        assert!(index.scan_by_hand().is_err(), "a double click");
+        std::thread::sleep(super::DOUBLE_CLICK);
         assert!(index.scan().is_err());
         assert_eq!(index.paths().len(), super::MANY_BOOKS);
         assert_eq!(index.scan_by_hand(), Ok(0));
