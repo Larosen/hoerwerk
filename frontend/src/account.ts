@@ -376,6 +376,15 @@ async function beginTotpSetup(box: HTMLElement, proof?: { password: string; code
   } catch (e) { toast(errMsg(e), true); }
 }
 
+/** Password and code for changing the second factor; nothing is sent (and counted as a wrong try) while one is empty. */
+function factorProof(pw: HTMLInputElement, code: HTMLInputElement): { password: string; code: string } | null {
+  for (const input of [pw, code]) clearFieldProblem(input);
+  if (!pw.value) { fieldProblem(pw, t("Bitte ausfüllen")); return null; }
+  const digits = code.value.replace(/\s/g, "");
+  if (!digits) { fieldProblem(code, t("Bitte den Code aus der App eingeben")); return null; }
+  return { password: pw.value, code: digits };
+}
+
 function renderTotp(active: boolean): void {
   const box = $("#totpBox");
   if (active) {
@@ -385,10 +394,15 @@ function renderTotp(active: boolean): void {
       el("p", { class: "muted small" }, t("Ausschalten oder einen neuen Schlüssel einrichten geht nur mit Passwort und aktuellem Code.")),
       el("div", { class: "row gap wrap" }, pw, code,
         el("button", { type: "button", class: "btn small", onclick: async () => {
-          try { await api("POST", "/api/auth/totp/disable", { password: pw.value, code: code.value }); toast(t("Zweitfaktor ausgeschaltet")); renderTotp(false); }
+          const proof = factorProof(pw, code);
+          if (!proof) return;
+          try { await api("POST", "/api/auth/totp/disable", proof); toast(t("Zweitfaktor ausgeschaltet")); renderTotp(false); }
           catch (e) { toast(errMsg(e), true); }
         } }, t("Ausschalten")),
-        el("button", { type: "button", class: "btn small", onclick: () => beginTotpSetup(box, { password: pw.value, code: code.value.replace(/\s/g, "") }) }, t("Neuen Schlüssel einrichten"))));
+        el("button", { type: "button", class: "btn small", onclick: () => {
+          const proof = factorProof(pw, code);
+          if (proof) beginTotpSetup(box, proof);
+        } }, t("Neuen Schlüssel einrichten"))));
     return;
   }
   box.replaceChildren(el("p", { class: "muted small" }, t("Beim Anmelden zusätzlich ein Code aus einer Authenticator-App (z. B. Aegis, 2FAS oder Google Authenticator).")),

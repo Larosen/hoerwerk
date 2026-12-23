@@ -1,0 +1,64 @@
+import { createHmac } from "node:crypto";
+import { expect, test, type Browser, type Page } from "@playwright/test";
+
+// Sign-in and account: the second factor, uploads that are refused, the settings import and the log page.
+
+const ADMIN = { name: "admin", password: "E2E-Admin-Kaffee-1" };
+const OWN = { "X-Requested-With": "Hoerwerk" };
+
+/** The six digits of an authenticator app. */
+function code(secret: string): string {
+  const bits = [...secret].map((c) => "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".indexOf(c).toString(2).padStart(5, "0")).join("");
+  const key = Buffer.from(bits.match(/.{8}/g)!.map((b) => parseInt(b, 2)));
+  const step = Buffer.alloc(8);
+  step.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30_000)));
+  const d = createHmac("sha1", key).update(step).digest();
+  return String((d.readUInt32BE(d[19] & 15) & 0x7fffffff) % 1_000_000).padStart(6, "0");
+}
+
+function watch(page: Page): string[] {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  return errors;
+}
+
+async function signIn(page: Page, who = ADMIN): Promise<void> {
+  const res = await page.request.post("/api/auth/login", { headers: OWN, data: { ...who, remember: false } });
+  expect(res.status()).toBe(200);
+}
+
+/** A family account of its own for a test (made through the admin's session), signed in on a page of its own. */
+async function account(browser: Browser, name: string, size = { width: 1280, height: 900 }): Promise<Page> {
+  const ctx = await browser.newContext({ baseURL: test.info().project.use.baseURL, viewport: size });
+  const page = await ctx.newPage();
+  const who = { name, password: "Rote-Tasse-4711" };
+  await signIn(page);
+  await page.request.post("/api/users", { headers: OWN, data: who });          // exists already: refused, fine
+  await page.context().clearCookies();
+  await signIn(page, who);
+  return page;
+}
+
+test("Zweitfaktor ausschalten: leere Felder werden am Feld gemeldet, nichts wird gesendet", async ({ browser }) => {
+  const page = await account(browser, "Lotte Konto", { width: 390, height: 844 });
+  const errors = watch(page);
+  const secret = ((await (await page.request.post("/api/auth/totp/setup", { headers: OWN })).json()) as { secret: string }).secret;
+  expect((await page.request.post("/api/auth/totp/confirm", { headers: OWN, data: { code: code(secret) } })).status()).toBe(200);
+  const sent: string[] = [];
+  await page.route("**/api/auth/totp/*", (r) => { sent.push(r.request().url()); return r.continue(); });
+  await page.goto("/account");
+  const box = page.locator("#totpBox");
+  const password = box.locator("input[type=password]"), digits = box.locator("input.code");
+  for (const button of ["Ausschalten", "Neuen Schlüssel einrichten"]) {
+    await box.getByRole("button", { name: button }).click();
+    await expect(password).toHaveAttribute("aria-invalid", "true");
+    await password.fill("Rote-Tasse-4711");
+    await box.getByRole("button", { name: button }).click();
+    await expect(digits).toHaveAttribute("aria-invalid", "true");
+    await expect(box.locator(".field-err")).toHaveText("Bitte den Code aus der App eingeben");
+    await password.fill("");
+  }
+  expect(sent).toEqual([]);
+  expect(errors).toEqual([]);
+  await page.context().close();
+});

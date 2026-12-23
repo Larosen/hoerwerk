@@ -89,6 +89,22 @@ class Guessing(OwnServer):
                                   expect=None)
         self.assertEqual(status, 429, body)
 
+    def test_empty_fields_are_no_failed_sign_in(self):
+        self.add("Lotte")
+        lotte = Client(self.s, "Lotte", PASSWORD)
+        secret = lotte.call("POST", "/api/auth/totp/setup")["secret"]
+        lotte.call("POST", "/api/auth/totp/confirm", {"code": code(secret)})
+        for _ in range(3):
+            for path in ("disable", "setup"):
+                for body, field in (({}, "password"), ({"password": PASSWORD, "code": " "}, "code"),
+                                    ({"password": "", "code": "123456"}, "password")):
+                    status, got = lotte.call("POST", f"/api/auth/totp/{path}", body, expect=None)
+                    self.assertEqual((status, got.get("field")), (400, field), (path, body, got))
+            for body, field in (({"name": "  ", "password": PASSWORD}, "name"), ({"name": "Lotte"}, "password")):
+                status, got = self.post("/api/auth/login", body)
+                self.assertEqual((status, got.get("field")), (400, field), (body, got))
+        lotte.call("POST", "/api/auth/totp/disable", {"password": PASSWORD, "code": code(secret, 1)})
+
 
 class Provider(OwnServer):
     """Single sign-on with a provider that keeps name and groups in the userinfo answer."""

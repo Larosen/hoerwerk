@@ -521,6 +521,11 @@ async fn setup(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
 async fn login(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
     let name = req.str("name");
     let password = req.str("password");
+    // an empty field is no failed sign-in
+    let empty = [("name", name.trim()), ("password", password.as_str())];
+    if let Some((field, _)) = empty.into_iter().find(|(_, v)| v.is_empty()) {
+        return field_error(field, t("Bitte ausfüllen", &[]));
+    }
     let (app2, ip, who) = (app.clone(), req.ip.clone(), name.clone());
     // the attempt is reserved first, then paused for (a blocked address is turned away at once), then checked
     let result = match super::blocking(move || app2.accounts.attempt(&ip, &who)).await {
@@ -657,6 +662,13 @@ async fn prove_factor(
     password: String,
     code: String,
 ) -> Result<(), Reply> {
+    // an empty field is no attempt: nothing is checked, nothing counted
+    if password.is_empty() {
+        return Err(field_error("password", t("Bitte ausfüllen", &[])));
+    }
+    if code.trim().is_empty() {
+        return Err(field_error("code", t("Bitte den Code aus der App eingeben", &[])));
+    }
     // one attempt for both: a wrong code is a guess like a wrong password
     let (a, n, i) = (app.clone(), name.clone(), ip.clone());
     let checked = super::blocking(move || {
