@@ -6,6 +6,8 @@ const PORT = Number(process.env.E2E_PORT || 8099);
 // E2E_URL: test an already running server (e.g. the Docker image, folders prepared with e2e/setup.mjs)
 const EXTERNAL = process.env.E2E_URL;
 const ROOT = process.env.E2E_ROOT || "e2e/.run";
+// E2E_SERVER: another build of the server, e.g. rust/target/debug/hoerwerk (built in a fraction of the time)
+const SERVER = process.env.E2E_SERVER || "rust/target/release/hoerwerk";
 
 export default defineConfig({
   testDir: "e2e",
@@ -27,7 +29,7 @@ export default defineConfig({
     ...(process.env.PW_WEBKIT ? [{ name: "webkit-iphone", testMatch: /mobile\.spec/, use: { ...devices["iPhone 13"] } }] : []),
   ],
   webServer: EXTERNAL ? undefined : {
-    command: "node e2e/setup.mjs && rust/target/release/hoerwerk",
+    command: `node e2e/setup.mjs && ${SERVER}`,
     url: `http://127.0.0.1:${PORT}/api/health`,
     reuseExistingServer: false,
     timeout: 60_000,

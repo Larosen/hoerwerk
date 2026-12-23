@@ -22,26 +22,29 @@ use std::convert::Infallible;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, Request, State};
+use axum::http::request::Parts;
 use axum::http::{HeaderMap, HeaderValue, Method, Response, StatusCode, header};
 use futures_util::{FutureExt, Stream};
 use http_body_util::{BodyExt, Limited};
 use serde_json::{Value, json};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::app::App;
 use crate::text::t;
 
 pub const MAX_BODY: usize = 4 * 1024 * 1024;
+/// … and from somebody who is not signed in: a name and a password, no more.
+const MAX_BODY_STRANGER: usize = 64 * 1024;
 /// Absolute time a JSON request body may take to arrive.
-pub const BODY_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+pub const BODY_READ_TIMEOUT: Duration = Duration::from_secs(20);
 pub const MAX_UPLOAD: usize = 4 << 30;
 pub const COOKIE: &str = "hw_session";
 const CSRF_HEADER: &str = "x-requested-with";
 const CSRF_VALUE: &str = "Hoerwerk";
-/// Connections served at the same time; beyond that a short 503 (the server stays responsive).
-pub const MAX_CONCURRENT: usize = 96;
 const SECURITY_HEADERS: [(&str, &str); 6] = [
     ("x-content-type-options", "nosniff"),
     ("x-frame-options", "DENY"),
@@ -528,12 +531,72 @@ fn redirect(to: &str) -> Response<Body> {
     )
 }
 
-/// Counts requests in flight (overall) – beyond ``MAX_CONCURRENT`` a short 503.
-pub struct Slots(AtomicUsize);
+/// Requests worked on at the same time. What finds no place waits a little and only then gets a short 503.
+const WORK: usize = 96;
+/// Covers of the library read at the same time: a page asks for a hundred at once, and on a busy share they would take
+/// every place – the rest of the page would wait for pictures.
+const COVERS: usize = 8;
+/// Requests whose body is still on its way hold no place for work. Strangers have fewer of them, and of their own.
+const BODIES: usize = 96;
+const BODIES_STRANGER: usize = 32;
+/// Requests in the house at all, waiting or not.
+const MAX_IN_FLIGHT: usize = 1024;
+const WAIT: Duration = Duration::from_secs(10);
+/// A cover may wait longer: the page shows its stand-in meanwhile, and a browser that has left takes it back itself.
+const WAIT_COVER: Duration = Duration::from_secs(60);
+
+pub struct Slots {
+    in_flight: AtomicUsize,
+    work: Arc<Semaphore>,
+    covers: Arc<Semaphore>,
+    bodies: Arc<Semaphore>,
+    bodies_stranger: Arc<Semaphore>,
+    /// refused since the last line in the log, and when that was
+    refused: std::sync::Mutex<(usize, Option<Instant>)>,
+}
 
 impl Slots {
     pub fn new() -> Self {
-        Slots(AtomicUsize::new(0))
+        let places = |n| Arc::new(Semaphore::new(n));
+        Slots {
+            in_flight: AtomicUsize::new(0),
+            work: places(WORK),
+            covers: places(COVERS),
+            bodies: places(BODIES),
+            bodies_stranger: places(BODIES_STRANGER),
+            refused: std::sync::Mutex::new((0, None)),
+        }
+    }
+
+    /// No place for this one: said in the log at most once a minute, with how many it were.
+    fn refuse(&self, path: &str) -> Response<Body> {
+        let line = {
+            let mut r = self.refused.lock().unwrap_or_else(|p| p.into_inner());
+            r.0 += 1;
+            let due = r.1.is_none_or(|at| at.elapsed() >= Duration::from_secs(60));
+            due.then(|| {
+                r.1 = Some(Instant::now());
+                std::mem::take(&mut r.0)
+            })
+        };
+        if let Some(n) = line {
+            crate::text::warn(
+                "web",
+                &t(
+                    "Zu viele Anfragen auf einmal: {n} abgewiesen, zuletzt {path}",
+                    &[("n", &n.to_string()), ("path", path)],
+                ),
+            );
+        }
+        let mut r = respond(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "text/plain; charset=utf-8",
+            Bytes::from("Zu viele Verbindungen – gleich nochmal"),
+            &[("retry-after".into(), "2".into())],
+            true,
+        );
+        r.headers_mut().remove(header::CACHE_CONTROL);
+        r
     }
 }
 
@@ -551,26 +614,59 @@ impl Drop for SlotGuard<'_> {
     }
 }
 
+async fn place(of: &Arc<Semaphore>, wait: Duration) -> Option<OwnedSemaphorePermit> {
+    tokio::time::timeout(wait, of.clone().acquire_owned())
+        .await
+        .ok()
+        .and_then(Result::ok)
+}
+
+/// Whatever may wait – for a disk, a lock, another server – runs here and never on the threads that answer the
+/// requests: one of them held up by a sleeping disk stops the whole server. A panic goes on in the caller.
+pub async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    match tokio::task::spawn_blocking(f).await {
+        Ok(v) => v,
+        Err(e) => match e.try_into_panic() {
+            Ok(p) => std::panic::resume_unwind(p),
+            Err(_) => panic!("shutting down"),
+        },
+    }
+}
+
+/// `/api/health` – for Docker and the proxy in front: a refusal or a late answer takes the whole service off the net. So
+/// it takes no place and waits for nothing; only who is signed in is looked up (they learn the version), and not for long.
+async fn health(app: &Arc<App>, peer: SocketAddr, h: &HeaderMap) -> Response<Body> {
+    let token = cookie_token(h);
+    let mut signed_in = false;
+    if !token.is_empty()
+        && let Ok(place) = app.slots.work.clone().try_acquire_owned()
+    {
+        let (a, h) = (app.clone(), h.clone());
+        let known = tokio::task::spawn_blocking(move || {
+            let _place = place;
+            let conn = client(&a, peer, &h);
+            a.accounts.session_user(&a.db, &token, &conn.ip).is_some()
+        });
+        signed_in = matches!(tokio::time::timeout(Duration::from_secs(1), known).await, Ok(Ok(true)));
+    }
+    json_response(StatusCode::OK, &system::alive(signed_in), &[], false)
+}
+
 pub async fn dispatch(
     State(app): State<Arc<App>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request,
 ) -> Response<Body> {
-    if app.slots.0.fetch_add(1, Ordering::SeqCst) >= MAX_CONCURRENT {
-        app.slots.0.fetch_sub(1, Ordering::SeqCst);
-        let mut r = respond(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "text/plain; charset=utf-8",
-            Bytes::from("Zu viele Verbindungen – gleich nochmal"),
-            &[("retry-after".into(), "2".into())],
-            true,
-        );
-        r.headers_mut().remove(header::CACHE_CONTROL);
-        return r;
-    }
-    let _slot = SlotGuard(&app.slots.0);
     let (method, path) = (req.method().clone(), req.uri().path().to_string());
-    let started = std::time::Instant::now();
+    if path == "/api/health" && (method == Method::GET || method == Method::HEAD) {
+        return health(&app, peer, req.headers()).await;
+    }
+    let before = app.slots.in_flight.fetch_add(1, Ordering::SeqCst);
+    let _here = SlotGuard(&app.slots.in_flight);
+    if before >= MAX_IN_FLIGHT {
+        return app.slots.refuse(&path);
+    }
+    let started = Instant::now();
     let r = match std::panic::AssertUnwindSafe(handle(app.clone(), peer, req))
         .catch_unwind()
         .await
@@ -578,7 +674,7 @@ pub async fn dispatch(
         Ok(r) => r,
         Err(p) => internal_error(&method, &path, p.as_ref()),
     };
-    if path.starts_with("/api/") && !matches!(path.as_str(), "/api/events" | "/api/logs" | "/api/health") {
+    if path.starts_with("/api/") && !matches!(path.as_str(), "/api/events" | "/api/logs") {
         // the path only: no query string (it may hold a key), no body
         let ms = started.elapsed().as_millis();
         let line = format!("{method} {path} → {} in {ms} ms", r.status().as_u16());
@@ -612,16 +708,131 @@ fn internal_error(method: &Method, path: &str, panic: &(dyn std::any::Any + Send
     )
 }
 
-async fn handle(app: Arc<App>, peer: SocketAddr, req: Request) -> Response<Body> {
-    let (parts, body) = req.into_parts();
+/// What the checks found: the answer already, or the route that makes it.
+enum Checked {
+    Answer(Response<Body>),
+    Go(Going),
+}
+
+struct Going {
+    route: &'static api::Route,
+    params: HashMap<String, String>,
+    user: Option<Value>,
+    conn: Conn,
+    length: usize,
+}
+
+impl From<Response<Body>> for Checked {
+    fn from(r: Response<Body>) -> Self {
+        Checked::Answer(r)
+    }
+}
+
+/// The pages and files themselves: they need no route.
+fn page(app: &App, parts: &Parts, session: &dyn Fn(&App) -> Option<Value>) -> Option<Response<Body>> {
+    let h = &parts.headers;
+    let path = parts.uri.path().to_string();
+    match path.as_str() {
+        "/favicon.ico" => return Some(static_file(app, "icon.png", h)),
+        // the installed app (iPhone home screen): the browser asks for these before anyone is signed in
+        "/manifest.webmanifest" => return Some(static_file(app, "manifest.webmanifest", h)),
+        "/apple-touch-icon.png" => return Some(static_file(app, "apple-touch-icon.png", h)),
+        "/i18n.js" => {
+            let data = json!({"lang": crate::text::language(), "text": crate::text::catalog_json()});
+            return Some(cacheable_text(
+                h,
+                "text/javascript; charset=utf-8",
+                format!("const I18N = {data};\n"),
+            ));
+        }
+        "/me.js" => {
+            // "help": whether the "So funktioniert's" boxes are shown (Einstellungen → Allgemein)
+            let help = app.settings().get("show_help").and_then(Value::as_bool).unwrap_or(true);
+            let me = session(app)
+                .map(|u| {
+                    let mut me = crate::accounts::me(&u);
+                    me["help"] = json!(help);
+                    // the colour scheme of the account – known before the page is painted
+                    let uid = u.get("id").and_then(Value::as_i64).unwrap_or(0);
+                    let prefs = api::prefs(app, uid);
+                    me["theme"] = json!(api::theme_of(&prefs));
+                    me["paper"] = json!(api::paper_of(&prefs));
+                    me["hidden"] = json!(api::hidden_of(&prefs));
+                    // the version this page was loaded with – an open tab notices when the server is newer
+                    me["version"] = json!(crate::settings::version());
+                    me["commit"] = json!(crate::settings::commit());
+                    me
+                })
+                .unwrap_or(Value::Null);
+            return Some(respond(
+                StatusCode::OK,
+                "text/javascript; charset=utf-8",
+                Bytes::from(format!("const ME = {me};\n")),
+                &[],
+                false,
+            ));
+        }
+        _ => {}
+    }
+    if let Some(rel) = path.strip_prefix("/static/") {
+        if !PUBLIC_STATIC.contains(&rel) && session(app).is_none() {
+            return Some(json_response(
+                StatusCode::UNAUTHORIZED,
+                &json!({"error": t("Bitte anmelden", &[]), "login": true}),
+                &[],
+                false,
+            ));
+        }
+        return Some(static_file(app, rel, h));
+    }
+    if path.starts_with("/invite/") {
+        // a broken or shortened link opens the page too – it says the invitation does not hold, not raw JSON
+        return Some(static_file(app, "login.html", h));
+    }
+    if path == "/" || path == "/login" {
+        let signed_in = session(app).is_some();
+        if path == "/" && !signed_in {
+            return Some(redirect("/login"));
+        }
+        if path == "/login" && signed_in {
+            return Some(redirect("/"));
+        }
+        return Some(static_file(
+            app,
+            if path == "/" { "index.html" } else { "login.html" },
+            h,
+        ));
+    }
+    if let Some(access) = page_access(&path) {
+        let Some(user) = session(app) else {
+            // with what the link asks for ("/books?job=…" of a push message)
+            let page = match parts.uri.query() {
+                Some(q) if q.len() <= 200 => format!("{path}?{q}"),
+                _ => path.clone(),
+            };
+            let next: String = percent_encoding::utf8_percent_encode(&page, percent_encoding::NON_ALPHANUMERIC)
+                .to_string()
+                .replace("%2F", "/");
+            return Some(redirect(&format!("/login?next={next}")));
+        };
+        if access == "admin" && user["role"] != "admin" {
+            return Some(redirect("/"));
+        }
+        return Some(static_file(app, "index.html", h));
+    }
+    None
+}
+
+/// Everything that is decided before a byte of the body is read, always in the same order. Asks the database and the
+/// disk: not on the threads that answer the requests.
+fn check(app: &App, peer: SocketAddr, parts: &Parts) -> Checked {
     let h = &parts.headers;
     let method = parts.method.clone();
     let path = parts.uri.path().to_string();
     let reading = method == Method::GET || method == Method::HEAD;
-    let conn = client(&app, peer, h);
+    let conn = client(app, peer, h);
     let host = header_str(h, "host").to_string();
-    // the health check answers under any name: Docker asks as 127.0.0.1, Pangolin/Newt under the target name
-    if !hosts::allowed(&app, &host, conn.trusted) && !(path == "/api/health" && reading) {
+    if !hosts::allowed(app, &host, conn.trusted) {
         let name: String = hosts::host_name(&host).chars().take(100).collect();
         app.note_refused_host(&name);
         let text = t(
@@ -634,111 +845,34 @@ async fn handle(app: Arc<App>, peer: SocketAddr, req: Request) -> Response<Body>
             Bytes::from(text),
             &[],
             true,
-        );
+        )
+        .into();
     }
     let token = cookie_token(h);
     let session = |app: &App| app.accounts.session_user(&app.db, &token, &conn.ip);
-    if reading {
-        match path.as_str() {
-            "/favicon.ico" => return static_file(&app, "icon.png", h),
-            // the installed app (iPhone home screen): the browser asks for these before anyone is signed in
-            "/manifest.webmanifest" => return static_file(&app, "manifest.webmanifest", h),
-            "/apple-touch-icon.png" => return static_file(&app, "apple-touch-icon.png", h),
-            "/i18n.js" => {
-                let data = json!({"lang": crate::text::language(), "text": crate::text::catalog_json()});
-                return cacheable_text(h, "text/javascript; charset=utf-8", format!("const I18N = {data};\n"));
-            }
-            "/me.js" => {
-                // "help": whether the "So funktioniert's" boxes are shown (Einstellungen → Allgemein)
-                let help = app.settings().get("show_help").and_then(Value::as_bool).unwrap_or(true);
-                let me = session(&app)
-                    .map(|u| {
-                        let mut me = crate::accounts::me(&u);
-                        me["help"] = json!(help);
-                        // the colour scheme of the account – known before the page is painted
-                        let uid = u.get("id").and_then(Value::as_i64).unwrap_or(0);
-                        let prefs = api::prefs(&app, uid);
-                        me["theme"] = json!(api::theme_of(&prefs));
-                        me["paper"] = json!(api::paper_of(&prefs));
-                        me["hidden"] = json!(api::hidden_of(&prefs));
-                        // the version this page was loaded with – an open tab notices when the server is newer
-                        me["version"] = json!(crate::settings::version());
-                        me
-                    })
-                    .unwrap_or(Value::Null);
-                return respond(
-                    StatusCode::OK,
-                    "text/javascript; charset=utf-8",
-                    Bytes::from(format!("const ME = {me};\n")),
-                    &[],
-                    false,
-                );
-            }
-            _ => {}
-        }
-        if let Some(rel) = path.strip_prefix("/static/") {
-            if !PUBLIC_STATIC.contains(&rel) && session(&app).is_none() {
-                return json_response(
-                    StatusCode::UNAUTHORIZED,
-                    &json!({"error": t("Bitte anmelden", &[]), "login": true}),
-                    &[],
-                    false,
-                );
-            }
-            return static_file(&app, rel, h);
-        }
-        if path.starts_with("/invite/") {
-            // a broken or shortened link opens the page too – it says the invitation does not hold, not raw JSON
-            return static_file(&app, "login.html", h);
-        }
-        if path == "/" || path == "/login" {
-            let signed_in = session(&app).is_some();
-            if path == "/" && !signed_in {
-                return redirect("/login");
-            }
-            if path == "/login" && signed_in {
-                return redirect("/");
-            }
-            return static_file(&app, if path == "/" { "index.html" } else { "login.html" }, h);
-        }
-        if let Some(access) = page_access(&path) {
-            let Some(user) = session(&app) else {
-                // with what the link asks for ("/books?job=…" of a push message)
-                let page = match parts.uri.query() {
-                    Some(q) if q.len() <= 200 => format!("{path}?{q}"),
-                    _ => path.clone(),
-                };
-                let next: String = percent_encoding::utf8_percent_encode(&page, percent_encoding::NON_ALPHANUMERIC)
-                    .to_string()
-                    .replace("%2F", "/");
-                return redirect(&format!("/login?next={next}"));
-            };
-            if access == "admin" && user["role"] != "admin" {
-                return redirect("/");
-            }
-            return static_file(&app, "index.html", h);
-        }
+    if reading && let Some(answer) = page(app, parts, &session) {
+        return answer.into();
     }
     if !reading && !same_origin(h) {
-        return simple(403, &t("Anfrage von fremder Seite abgelehnt", &[]));
+        return simple(403, &t("Anfrage von fremder Seite abgelehnt", &[])).into();
     }
     let length: usize = match header_str(h, "content-length").trim() {
         "" => 0,
         v => match v.parse() {
             Ok(n) => n,
-            Err(_) => return simple(400, &t("Ungültige Länge", &[])),
+            Err(_) => return simple(400, &t("Ungültige Länge", &[])).into(),
         },
     };
     let Some((route, params)) = api::find(&method, &path) else {
         // a browser opening an address that does not exist (an old bookmark, a typo) lands on the start page
         if reading && !path.starts_with("/api/") && header_str(h, "accept").contains("text/html") {
-            return redirect("/");
+            return redirect("/").into();
         }
-        return simple(404, &t("Nicht gefunden", &[]));
+        return simple(404, &t("Nicht gefunden", &[])).into();
     };
     // who is asking is checked before a single byte of the body is read (uploads can be large)
     let user = if route.access != "public" || !token.is_empty() {
-        session(&app)
+        session(app)
     } else {
         None
     };
@@ -748,7 +882,8 @@ async fn handle(app: Arc<App>, peer: SocketAddr, req: Request) -> Response<Body>
             &json!({"error": t("Bitte anmelden", &[]), "login": true}),
             &[],
             false,
-        );
+        )
+        .into();
     }
     if route.access == "admin" {
         let u = user.as_ref().expect("checked above");
@@ -761,7 +896,7 @@ async fn handle(app: Arc<App>, peer: SocketAddr, req: Request) -> Response<Body>
                     ("path", &path),
                 ],
             );
-            return simple(403, &t("Dafür fehlen die Rechte", &[]));
+            return simple(403, &t("Dafür fehlen die Rechte", &[])).into();
         }
         if u["totp"] != true && app.setting_bool("admin_totp_required") {
             return json_response(
@@ -769,38 +904,116 @@ async fn handle(app: Arc<App>, peer: SocketAddr, req: Request) -> Response<Body>
                 &json!({"error": t("Admins brauchen einen Zweitfaktor – bitte unter Konto einrichten", &[]), "totp_setup": true}),
                 &[],
                 false,
-            );
+            ).into();
         }
     }
-    let limit = if route.raw_body { MAX_UPLOAD } else { MAX_BODY };
+    let limit = match () {
+        _ if route.raw_body => MAX_UPLOAD,
+        _ if user.is_none() => MAX_BODY_STRANGER,
+        _ => MAX_BODY,
+    };
     if length > limit {
         return json_response(
             StatusCode::PAYLOAD_TOO_LARGE,
             &json!({"error": t("Anfrage zu groß", &[])}),
             &[],
             true,
-        );
+        )
+        .into();
     }
     if route.raw_body && header_str(h, "content-length").is_empty() {
-        return simple(411, &t("Ungültige Länge", &[]));
+        return simple(411, &t("Ungültige Länge", &[])).into();
     }
-    let mut raw = None;
-    let mut json_body = Value::Null;
-    if route.raw_body {
+    Checked::Go(Going {
+        route,
+        params,
+        user,
+        conn,
+        length,
+    })
+}
+
+/// The JSON a request brings along. A small body has no reason to trickle in: an absolute limit keeps slow senders
+/// from holding their place.
+async fn json_body(app: &App, body: Body, going: &Going, path: &str) -> Result<Value, Box<Response<Body>>> {
+    let places = if going.user.is_some() {
+        &app.slots.bodies
+    } else {
+        &app.slots.bodies_stranger
+    };
+    let Some(_place) = place(places, WAIT).await else {
+        return Err(Box::new(app.slots.refuse(path)));
+    };
+    let not_json = || Box::new(simple(400, &t("Ungültiges JSON", &[])));
+    match tokio::time::timeout(BODY_READ_TIMEOUT, Limited::new(body, MAX_BODY).collect()).await {
+        Ok(Ok(c)) => serde_json::from_slice(&c.to_bytes()).map_err(|_| not_json()),
+        Ok(Err(_)) => Err(not_json()),
+        Err(_) => Err(Box::new(simple(408, &t("Anfrage zu langsam", &[])))),
+    }
+}
+
+async fn handle(app: Arc<App>, peer: SocketAddr, req: Request) -> Response<Body> {
+    let (parts, body) = req.into_parts();
+    let (method, path) = (parts.method.clone(), parts.uri.path().to_string());
+    let Some(at_work) = place(&app.slots.work, WAIT).await else {
+        return app.slots.refuse(&path);
+    };
+    let a = app.clone();
+    let (parts, going, at_work) = blocking(move || {
+        let checked = check(&a, peer, &parts);
+        (parts, checked, at_work)
+    })
+    .await;
+    let going = match going {
+        Checked::Answer(r) => return r,
+        Checked::Go(g) => g,
+    };
+    let (mut raw, mut json, mut at_work) = (None, Value::Null, Some(at_work));
+    if going.route.raw_body {
         raw = Some(body);
-    } else if length > 0 {
-        // A small JSON body has no reason to trickle in: an absolute limit keeps slow senders from holding a slot.
-        let read = tokio::time::timeout(BODY_READ_TIMEOUT, Limited::new(body, MAX_BODY).collect()).await;
-        let bytes = match read {
-            Ok(Ok(c)) => c.to_bytes(),
-            Ok(Err(_)) => return simple(400, &t("Ungültiges JSON", &[])),
-            Err(_) => return simple(408, &t("Anfrage zu langsam", &[])),
-        };
-        json_body = match serde_json::from_slice(&bytes) {
+    } else if going.length > 0 {
+        drop(at_work.take()); // whoever still sends holds no place for work
+        json = match json_body(&app, body, &going, &path).await {
             Ok(v) => v,
-            Err(_) => return simple(400, &t("Ungültiges JSON", &[])),
+            Err(r) => return *r,
         };
     }
+    if path == "/api/library/cover" {
+        drop(at_work.take());
+        at_work = place(&app.slots.covers, WAIT_COVER).await;
+    } else if at_work.is_none() {
+        at_work = place(&app.slots.work, WAIT).await;
+    }
+    let Some(at_work) = at_work else {
+        return app.slots.refuse(&path);
+    };
+    // every handler runs on the blocking pool: whatever it reads from the disks, it never holds up the others
+    let rt = tokio::runtime::Handle::current();
+    blocking(move || {
+        let _at_work = at_work;
+        rt.block_on(answer(app, method, path, &parts, going, raw, json))
+    })
+    .await
+}
+
+/// The handler of the route, and its answer as HTTP.
+async fn answer(
+    app: Arc<App>,
+    method: Method,
+    path: String,
+    parts: &Parts,
+    going: Going,
+    raw: Option<Body>,
+    body: Value,
+) -> Response<Body> {
+    let h = &parts.headers;
+    let Going {
+        route,
+        params,
+        user,
+        conn,
+        length,
+    } = going;
     let query = parts
         .uri
         .query()
@@ -820,20 +1033,20 @@ async fn handle(app: Arc<App>, peer: SocketAddr, req: Request) -> Response<Body>
         .unwrap_or_default();
     let https = is_https(&app, &conn, h);
     let conn_info = json!({"peer": conn.peer.to_string(), "trusted": conn.trusted, "proxied": conn.forwarded,
-                           "host": host.chars().take(200).collect::<String>(),
+                           "host": header_str(h, "host").chars().take(200).collect::<String>(),
                            "forwarded_for": header_str(h, "x-forwarded-for").chars().take(300).collect::<String>(),
                            "forwarded_proto": header_str(h, "x-forwarded-proto").chars().take(20).collect::<String>()});
     let request = Req {
         method: method.clone(),
         path: path.clone(),
         query,
-        body: json_body,
+        body,
         raw,
         length,
         user,
         ip: conn.ip.clone(),
         https,
-        token,
+        token: cookie_token(h),
         agent: header_str(h, "user-agent").to_string(),
         bearer: header_str(h, "authorization")
             .strip_prefix("Bearer ")
@@ -843,7 +1056,7 @@ async fn handle(app: Arc<App>, peer: SocketAddr, req: Request) -> Response<Body>
         conn: conn_info,
         cookies: header_str(h, "cookie").chars().take(8192).collect(),
     };
-    let audit = route.access == "admin" && !reading;
+    let audit = route.access == "admin" && method != Method::GET && method != Method::HEAD;
     let user_name = request.user_name();
     let ip = request.ip.clone();
     let reply = (route.handler)(app.clone(), request, params).await;

@@ -14,6 +14,7 @@ python3 -m unittest discover -s contract        # API contract against the serve
 python3 -m unittest discover -s tests           # every text translated
 npm run check                                   # type check
 npx playwright install chromium && npx playwright test   # click-through tests against a real server
+E2E_SERVER=rust/target/debug/hoerwerk E2E_PORT=8100 E2E_ROOT=e2e/.run2 npx playwright test e2e/app.spec.ts   # against a debug build, beside another run
 INBOX_DIR=/tmp/inbox LIBRARY_DIR=/tmp/lib CONFIG_DIR=/tmp/br PORT=8080 rust/target/release/hoerwerk
 ```
 

@@ -14,6 +14,12 @@ What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`)
 - **The list of audiobook jobs is small:** it was sent whole with every change and every percent of a conversion – about 2 MB with 200 finished jobs, on a phone too. It now holds what is open and the 25 finished last (*Show more* brings the others), without the hits and files only an opened job shows; a running conversion sends just its numbers. In a test with 200 finished books that is 27 KB instead of 1.7 MB. All longer answers of the server are sent compressed as well. What is open now stands above what is finished.
 
 ### Fixed
+- **One slow page no longer holds up all the others:** putting together a list of a big library on a network share could stop the whole server for seconds – pages, covers and the answer to the proxy's health check. Whatever may wait for a disk now runs aside; everything else is answered meanwhile.
+- **The health check is always answered,** also under load.
+- **Many covers at once** wait for each other instead of taking the places of the rest of the page, and a request that finds no place waits a moment before it is turned away. When requests are turned away, the log says so.
+- **The daily copy of the database** no longer makes pages wait.
+- **"Hörwerk was updated" also appears for a new build with the same version number** (images of the main branch).
+- **The language no longer jumps back** when it is changed while the server works on something in the background.
 - **A part of a book is no sure hit:** "… Buch der Unruhe 1" was loaded by itself for the whole book (18 % shorter). A release that numbers the title of a book without a volume now waits for you ("Part 1? Please take a look"), and the list says when a release is from another year than the book.
 - **The review card says why it asks:** the reason ("runtime differs by 18 %") was overwritten by "n possible hits", and the first hit was highlighted all the same. The reason now stays on the card, and *Accept* is only highlighted when nothing speaks against the hit.
 - **No hidden consequences on a download for a request:** *Cancel* blocked the release and searched again without saying so. Such a card now offers only *Wrong release*; deleting or ignoring the download sits in the menu and says that the request blocks the release and searches on – which it now does at once, not six hours later with "never arrived in the inbox".

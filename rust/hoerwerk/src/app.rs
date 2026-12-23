@@ -269,9 +269,7 @@ impl App {
             r.push(topic.to_string());
         }
         let (app, name) = (self.clone(), topic.to_string());
-        let lang = crate::text::language();
         let task = tokio::task::spawn_blocking(move || {
-            crate::text::set_language(&lang);
             let v = app.snapshot(&name);
             let mut r = RUNNING.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(i) = r.iter().position(|x| *x == name) {

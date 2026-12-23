@@ -5,23 +5,13 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use super::{Reply, Req, error, json_reply};
+use super::{Reply, Req, blocking, error, json_reply};
 use crate::app::App;
 use crate::discover::{self, Env};
 use crate::listening::Listening;
 use crate::text::t;
 
 type Params = HashMap<String, String>;
-
-async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
-    let lang = crate::text::language();
-    tokio::task::spawn_blocking(move || {
-        crate::text::set_language(&lang);
-        f()
-    })
-    .await
-    .expect("worker thread")
-}
 
 fn section(value: &str) -> Result<String, Reply> {
     if discover::SECTIONS.contains(&value) {

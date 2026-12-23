@@ -214,12 +214,17 @@ pub async fn system(app: Arc<App>, _: Req, _: Params) -> Reply {
 }
 
 /// For Docker, Pangolin & co.: alive. The version only for signed-in users (no help for attackers).
-pub async fn health(_: Arc<App>, req: Req, _: Params) -> Reply {
-    if req.user.is_some() {
-        json_reply(json!({"ok": true, "version": settings::version()}))
+pub fn alive(signed_in: bool) -> Value {
+    if signed_in {
+        json!({"ok": true, "version": settings::version(), "commit": settings::commit()})
     } else {
-        json_reply(json!({"ok": true}))
+        json!({"ok": true})
     }
+}
+
+/// `dispatch` answers `/api/health` itself, before everything else; this is the route's entry in the table.
+pub async fn health(_: Arc<App>, req: Req, _: Params) -> Reply {
+    json_reply(alive(req.user.is_some()))
 }
 
 /// What lies in `_fertig` and `_ersetzt` and how long it stays. Blocking (walks the folders).
