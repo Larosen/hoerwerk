@@ -30,6 +30,7 @@ against the source and against the finished Docker image.
 |---|---|
 | Start & wiring | `main.rs`, `config.rs`, `app.rs`, `settings.rs` |
 | Web | `web/mod.rs` (checks, pages, live updates), `web/api.rs` (routes), `web/*.rs`, `web/hosts.rs` |
+| Covers | `web/covers.rs` (shop pictures), `web/thumbs.rs` (library covers made small) |
 | Data | `db.rs` (SQLite), `migrations/` |
 | Jobs | `engine.rs`, `pipeline.rs`, `uploads.rs` |
 | Audio | `encoder.rs`, `chapters.rs`, `quality.rs`, `media.rs`; `rust/hw-run`, `docker/build-ffmpeg.sh` |
