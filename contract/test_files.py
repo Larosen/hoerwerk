@@ -239,6 +239,12 @@ class TakenBack(FilesTest):
         self.admin.call("DELETE", self.url)
         self.assertBack()
 
+    def test_ignore_puts_it_back_and_ignores_no_download(self):
+        self.reopen()
+        self.admin.call("POST", self.url + "/ignore", expect=None)
+        self.assertBack()
+        self.assertFalse(self.admin.get("/api/audiobooks").get("ignored"), "a later download of that name is ignored")
+
     def test_delete_download_puts_it_back(self):
         self.reopen()
         self.admin.call("POST", self.url + "/delete-source", expect=None)

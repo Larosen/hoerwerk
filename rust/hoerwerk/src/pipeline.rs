@@ -2758,6 +2758,12 @@ impl Pipeline {
     /// Leave the download where it is, but never pick it up again (until un-ignored).
     pub fn ignore(&self, app: &Arc<App>, id: &str) -> Res<String> {
         let slot = self.need(id)?;
+        if slot.lock().taken.is_some() {
+            // as for "delete": no download is this job's – the book goes back, nothing is ignored
+            let name = slot.lock().name.clone();
+            self.remove(app, id)?;
+            return Ok(name);
+        }
         let name = {
             let j = slot.lock();
             if ACTIVE.contains(&j.status.as_str()) {
