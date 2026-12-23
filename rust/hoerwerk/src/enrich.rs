@@ -151,16 +151,12 @@ fn candidate(app: &App, entry: &Value, file: &Path, book: &Value, auto: bool) ->
     // an ISBN in the ASIN field is no Audible link: the book is looked up by its ISBN, title and length instead
     if !asin.is_empty() && crate::isbn::in_asin(asin).is_none() {
         // the edition is known: the book's own ASIN – unless the length says the file is another recording
-        let gone = t(
-            "ASIN {asin} im Audible-Shop ({region}) nicht gefunden",
-            &[("asin", asin), ("region", &region)],
-        );
-        match app.providers.client.product(asin, &region) {
-            Ok(p) if crate::health::runtime_off(dur, p["runtime_min"].as_i64().unwrap_or(0)) => return Ok(None),
-            Ok(p) => return Ok(Some(p)),
+        match app.providers.client.product_or_gone(asin, &region) {
+            Ok(Some(p)) if crate::health::runtime_off(dur, p["runtime_min"].as_i64().unwrap_or(0)) => return Ok(None),
+            Ok(Some(p)) => return Ok(Some(p)),
             // an ASIN the shop does not know (taken off the shop, another region, an ISBN in the tag): no trouble
             // with the net – the edition is looked for by title, author and length like for a book without one
-            Err(e) if e.0 == gone => {}
+            Ok(None) => {}
             Err(e) => return Err(e.0),
         }
     }

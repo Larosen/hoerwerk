@@ -925,23 +925,29 @@ impl Client {
     }
 
     pub fn product(&self, asin: &str, region: &str) -> Result<Value> {
+        match self.product_or_gone(asin, region)? {
+            Some(p) => Ok(p),
+            None => err(t(
+                "ASIN {asin} im Audible-Shop ({region}) nicht gefunden",
+                &[("asin", asin), ("region", region)],
+            )),
+        }
+    }
+
+    /// The product, or None when the shop answers that it has no such book (an empty product or 404) – which is not
+    /// the same as not answering at all.
+    pub fn product_or_gone(&self, asin: &str, region: &str) -> Result<Option<Value>> {
         let params = [
             ("response_groups", RESPONSE_GROUPS.to_string()),
             ("image_sizes", "500,1024".into()),
         ];
-        let data = self.cached(&format!(
-            "{}/1.0/catalog/products/{asin}?{}",
-            api_host(region),
-            form(&params)
-        ))?;
+        let url = format!("{}/1.0/catalog/products/{asin}", api_host(region));
+        let data = match self.cached(&format!("{url}?{}", form(&params))) {
+            Err(e) if e.0 == t("HTTP {code} für {url}", &[("code", "404"), ("url", &url)]) => return Ok(None),
+            other => other?,
+        };
         let p = &data["product"];
-        if s(p, "title").is_empty() {
-            return err(t(
-                "ASIN {asin} im Audible-Shop ({region}) nicht gefunden",
-                &[("asin", asin), ("region", region)],
-            ));
-        }
-        Ok(normalize_product(p, region))
+        Ok((!s(p, "title").is_empty()).then(|| normalize_product(p, region)))
     }
 
     /// The released volumes of a series in order: {asin, title, books}. Box sets and other editions of the same
@@ -3705,6 +3711,25 @@ mod tests {
         );
         let series = json!({"title": "Die Fälle Der rote Hahn", "short_title": "Die Fälle", "duration": 4200.0});
         assert!(score(&book("Die Fälle", 70), &series)["title"].as_f64().unwrap() < 0.8);
+    }
+
+    #[test]
+    fn a_book_the_shop_no_longer_has_is_not_an_unreachable_shop() {
+        let client = Client::new(Box::new(|url| {
+            if url.contains("B0GONE0001") {
+                Ok(json!({"product": {"asin": "B0GONE0001"}, "response_groups": ["always-returned"]}))
+            } else if url.contains("B0GONE0002") {
+                err(t(
+                    "HTTP {code} für {url}",
+                    &[("code", "404"), ("url", url.split('?').next().unwrap_or(url))],
+                ))
+            } else {
+                err("api.audible.de: HTTP Error 503".into())
+            }
+        }));
+        assert!(client.product_or_gone("B0GONE0001", "de").unwrap().is_none());
+        assert!(client.product_or_gone("B0GONE0002", "de").unwrap().is_none());
+        assert!(client.product_or_gone("B0THROTTL1", "de").is_err());
     }
 
     /// A shop of stand-ins: two other books for a search with the subtitle, the right one for the short one.
