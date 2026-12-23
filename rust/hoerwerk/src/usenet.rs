@@ -1,7 +1,7 @@
 //! Search Newznab indexers and send NZBs to SABnzbd – API keys stay on the server:
 //! the UI only sees whether one is set, and NZB links (which embed the indexer key) never leave the backend.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{LazyLock, Mutex};
 
 use rand::Rng;
@@ -20,6 +20,8 @@ pub const DEFAULT_CATEGORIES: &str = "3030";
 const RATE_PAUSE: f64 = 15.0 * 60.0;
 const MAX_RESPONSE: u64 = 20 * 1024 * 1024;
 const CAPS_TTL: f64 = 24.0 * 3600.0;
+/// An indexer that did not answer is asked again this soon (not a day without its categories).
+const CAPS_RETRY: f64 = 600.0;
 const SECRET: &str = "apikey";
 
 #[derive(Debug)]
@@ -635,14 +637,18 @@ impl<'a> Newznab<'a> {
         let hit = CAPS.lock().unwrap_or_else(|p| p.into_inner()).get(&self.url).cloned();
         let found = match hit {
             Some((at, f)) if now() - at <= CAPS_TTL => f,
-            _ => {
-                let f = self
+            old => {
+                let (at, f) = match self
                     .call(&[("t", "caps".into())])
                     .and_then(|raw| audiobook_categories(&raw))
-                    .unwrap_or_default();
+                {
+                    Ok(f) => (now(), f),
+                    // what was known before stays in use
+                    Err(_) => (now() - CAPS_TTL + CAPS_RETRY, old.map(|o| o.1).unwrap_or_default()),
+                };
                 CAPS.lock()
                     .unwrap_or_else(|p| p.into_inner())
-                    .insert(self.url.clone(), (now(), f.clone()));
+                    .insert(self.url.clone(), (at, f.clone()));
                 f
             }
         };
@@ -693,6 +699,13 @@ impl<'a> Newznab<'a> {
     }
 }
 
+/// The reason when SABnzbd's answer says no.
+fn refusal(data: &Value) -> Option<&str> {
+    data["error"]
+        .as_str()
+        .filter(|e| !e.is_empty() && data["status"] == false)
+}
+
 /// SABnzbd's own answers to a wrong key, in words of the page.
 fn sab_error(text: &str) -> String {
     match text.trim().to_lowercase().as_str() {
@@ -729,18 +742,23 @@ impl<'a> Sabnzbd<'a> {
         }
     }
 
-    fn call(&self, params: &[(&str, String)]) -> Result<Value> {
+    /// What SABnzbd answers; an error: no answer that can be read (down, not SABnzbd).
+    fn answer(&self, params: &[(&str, String)]) -> Result<Value> {
         let mut p: Vec<(&str, String)> = params.to_vec();
         p.push(("apikey", self.apikey.clone()));
         p.push(("output", "json".into()));
         let raw = (self.get)(&format!("{}?{}", self.url, encode(&p)))
             .map_err(|e| UsenetError::Failed(format!("SABnzbd: {}", redact(&e.to_string()))))?;
-        let data: Value = serde_json::from_slice(&raw)
-            .map_err(|_| UsenetError::Failed(t("SABnzbd: die Adresse antwortet nicht wie SABnzbd", &[])))?;
-        if data["status"] == false && data["error"].as_str().is_some_and(|e| !e.is_empty()) {
-            return fail(format!("SABnzbd: {}", sab_error(data["error"].as_str().unwrap_or(""))));
+        serde_json::from_slice(&raw)
+            .map_err(|_| UsenetError::Failed(t("SABnzbd: die Adresse antwortet nicht wie SABnzbd", &[])))
+    }
+
+    fn call(&self, params: &[(&str, String)]) -> Result<Value> {
+        let data = self.answer(params)?;
+        match refusal(&data) {
+            Some(e) => fail(format!("SABnzbd: {}", sab_error(e))),
+            None => Ok(data),
         }
-        Ok(data)
     }
 
     pub fn test(&self) -> Result<String> {
@@ -844,20 +862,26 @@ impl<'a> Sabnzbd<'a> {
     }
 
     /// Stop a download and delete what it loaded: out of the queue, and out of the history if it finished already.
-    pub fn cancel(&self, nzo_id: &str) -> Result<()> {
-        self.call(&[
-            ("mode", "queue".into()),
-            ("name", "delete".into()),
-            ("value", nzo_id.into()),
-            ("del_files", "1".into()),
-        ])?;
-        self.call(&[
-            ("mode", "history".into()),
-            ("name", "delete".into()),
-            ("value", nzo_id.into()),
-            ("del_files", "1".into()),
-        ])?;
-        Ok(())
+    /// `Ok(Some(why))`: SABnzbd answered and will not – asking again changes nothing. An error: not done, but it may
+    /// be later (no answer, a wrong key).
+    pub fn cancel(&self, nzo_id: &str) -> Result<Option<String>> {
+        let mut refused = None;
+        for mode in ["queue", "history"] {
+            let data = self.answer(&[
+                ("mode", mode.into()),
+                ("name", "delete".into()),
+                ("value", nzo_id.into()),
+                ("del_files", "1".into()),
+            ])?;
+            match refusal(&data) {
+                Some(e) if e.to_lowercase().starts_with("api key") => {
+                    return fail(format!("SABnzbd: {}", sab_error(e)));
+                }
+                Some(e) => refused = Some(format!("SABnzbd: {}", sab_error(e))),
+                None => {}
+            }
+        }
+        Ok(refused)
     }
 
     /// Take finished downloads of our category out of SABnzbd's history – the files stay (del_files=0).
@@ -880,6 +904,35 @@ impl<'a> Sabnzbd<'a> {
         Ok(todo.len())
     }
 
+    /// One download by its id, wherever it is – also behind a long queue or a long history, and in another category.
+    pub fn find(&self, nzo_id: &str) -> Result<Option<Value>> {
+        let ask = |mode: &str| {
+            self.call(&[
+                ("mode", mode.into()),
+                ("nzo_ids", nzo_id.into()),
+                ("limit", "500".into()),
+            ])
+        };
+        // (the queue first: what finishes in between turns up in the history)
+        let queue = ask("queue")?["queue"].clone();
+        let hist = ask("history")?["history"].clone();
+        let ours = |s: &&Value| s["nzo_id"] == nzo_id;
+        let queued = queue["slots"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(ours)
+            .map(queue_item);
+        Ok(queued.or_else(|| {
+            hist["slots"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(ours)
+                .map(history_item)
+        }))
+    }
+
     pub fn activity(&self, limit: usize) -> Result<Value> {
         let queue = self.call(&[("mode", "queue".into()), ("limit", "50".into())])?["queue"].clone();
         let hist = self.call(&[
@@ -893,36 +946,42 @@ impl<'a> Sabnzbd<'a> {
             if !self.category.is_empty() && !(s["cat"].is_null() || s["cat"].as_str() == Some(&self.category)) {
                 continue;
             }
-            let pct = s["percentage"]
-                .as_str()
-                .and_then(|p| p.parse::<f64>().ok())
-                .or_else(|| s["percentage"].as_f64())
-                .unwrap_or(0.0);
-            items.push(
-                json!({"id": s["nzo_id"], "name": s["filename"], "status": s["status"], "progress": pct / 100.0,
-                              "size": s["size"], "left": s["timeleft"], "mb": number(&s["mb"]),
-                              "mbleft": number(&s["mbleft"]), "done": false}),
-            );
+            items.push(queue_item(&s));
         }
         for s in hist["slots"].as_array().cloned().unwrap_or_default() {
-            let error = s["fail_message"]
-                .as_str()
-                .filter(|m| !m.is_empty())
-                .map(Value::from)
-                .unwrap_or(Value::Null);
-            items.push(json!({"id": s["nzo_id"], "name": s["name"], "status": s["status"],
-                              "progress": if s["status"] == "Completed" { 1.0 } else { 0.0 }, "size": s["size"], "error": error,
-                              "path": s["storage"],
-                              // in the history but still being checked, repaired or unpacked: not finished yet –
-                              // only "Completed" and "Failed" are an outcome
-                              "done": matches!(s["status"].as_str(), Some("Completed" | "Failed")),
-                              "finished": s["completed"]}));
+            items.push(history_item(&s));
         }
         Ok(
             json!({"paused": queue["paused"].as_bool().unwrap_or(false), "speed": queue["speed"],
                   "kbpersec": number(&queue["kbpersec"]), "items": items}),
         )
     }
+}
+
+fn queue_item(s: &Value) -> Value {
+    let pct = s["percentage"]
+        .as_str()
+        .and_then(|p| p.parse::<f64>().ok())
+        .or_else(|| s["percentage"].as_f64())
+        .unwrap_or(0.0);
+    json!({"id": s["nzo_id"], "name": s["filename"], "status": s["status"], "progress": pct / 100.0,
+           "size": s["size"], "left": s["timeleft"], "mb": number(&s["mb"]),
+           "mbleft": number(&s["mbleft"]), "done": false})
+}
+
+fn history_item(s: &Value) -> Value {
+    let error = s["fail_message"]
+        .as_str()
+        .filter(|m| !m.is_empty())
+        .map(Value::from)
+        .unwrap_or(Value::Null);
+    json!({"id": s["nzo_id"], "name": s["name"], "status": s["status"],
+           "progress": if s["status"] == "Completed" { 1.0 } else { 0.0 }, "size": s["size"], "error": error,
+           "path": s["storage"],
+           // in the history but still being checked, repaired or unpacked: not finished yet –
+           // only "Completed" and "Failed" are an outcome
+           "done": matches!(s["status"].as_str(), Some("Completed" | "Failed")),
+           "finished": s["completed"]})
 }
 
 /// SABnzbd sends most numbers as text ("850.21"); missing or odd ones are null.
@@ -985,7 +1044,36 @@ pub struct Usenet {
     lock: Mutex<()>,
     /// indexer → (until, it is the daily limit)
     pauses: Mutex<HashMap<String, (f64, bool)>>,
-    results: Mutex<HashMap<String, Value>>,
+    results: Mutex<Found>,
+}
+
+/// The releases of the latest searches by the id the browser (or the request) picks them with: the oldest make room.
+/// (Never all at once: a search goes round by round and must still find its first round's pick.)
+#[derive(Default)]
+struct Found {
+    by_id: HashMap<String, Value>,
+    order: VecDeque<String>,
+}
+
+/// How many search results are kept.
+const FOUND_KEPT: usize = 2000;
+
+impl Found {
+    /// The results of one search: what makes room for them are older ones, never these.
+    fn add(&mut self, batch: Vec<(String, Value)>) {
+        while self.order.len() + batch.len() > FOUND_KEPT {
+            let Some(old) = self.order.pop_front() else { break };
+            self.by_id.remove(&old);
+        }
+        for (id, r) in batch {
+            self.order.push_back(id.clone());
+            self.by_id.insert(id, r);
+        }
+    }
+
+    fn get(&self, id: &str) -> Option<&Value> {
+        self.by_id.get(id)
+    }
 }
 
 /// How often a feed-mode indexer is read, how many pages (and releases per page), how long releases are kept.
@@ -1033,7 +1121,7 @@ impl Usenet {
             get,
             lock: Mutex::new(()),
             pauses: Mutex::new(HashMap::new()),
-            results: Mutex::new(HashMap::new()),
+            results: Mutex::default(),
         }
     }
 
@@ -1316,6 +1404,16 @@ impl Usenet {
         self.configured()["indexers"].as_u64().unwrap_or(0) > 0
     }
 
+    /// The indexers that are searched on their daily copy.
+    pub fn feed_names(&self) -> Vec<String> {
+        self.tiers()
+            .into_iter()
+            .flatten()
+            .filter(|i| i.feed)
+            .map(|i| i.name)
+            .collect()
+    }
+
     pub fn has_sab(&self) -> bool {
         self.configured()["sab"].as_bool().unwrap_or(false)
     }
@@ -1367,9 +1465,9 @@ impl Usenet {
     }
 
     /// Stop a running download (a request that was deleted) – SABnzbd deletes its files.
-    pub fn cancel_download(&self, nzo_id: &str) -> Result<()> {
+    pub fn cancel_download(&self, nzo_id: &str) -> Result<Option<String>> {
         if nzo_id.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         self.sab()?.cancel(nzo_id)
     }
@@ -1750,17 +1848,14 @@ impl Usenet {
         keyed.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
         let mut out = Vec::new();
         {
-            let mut cache = self.results.lock().unwrap_or_else(|p| p.into_inner());
-            if cache.len() > 2000 {
-                cache.clear();
-            }
+            let mut batch = Vec::new();
             for (_, r) in keyed {
                 let mut b = [0u8; 6];
                 rand::rng().fill_bytes(&mut b);
                 let rid = hex::encode(b);
                 let mut stored = r.clone();
                 stored["query"] = json!(query);
-                cache.insert(rid.clone(), stored);
+                batch.push((rid.clone(), stored));
                 let mut shown = r;
                 if let Some(o) = shown.as_object_mut() {
                     o.remove("link");
@@ -1768,6 +1863,7 @@ impl Usenet {
                 shown["id"] = json!(rid);
                 out.push(shown);
             }
+            self.results.lock().unwrap_or_else(|p| p.into_inner()).add(batch);
         }
         Ok(
             json!({"results": out, "errors": errs.into_iter().map(|e| e.1).collect::<Vec<_>>(), "resting": rest,
@@ -1976,6 +2072,14 @@ impl Usenet {
         self.sab()?.activity(limit)
     }
 
+    /// The download `nzo_id` in SABnzbd's queue or history (None: it is not there).
+    pub fn download(&self, nzo_id: &str) -> Result<Option<Value>> {
+        if nzo_id.is_empty() {
+            return Ok(None);
+        }
+        self.sab()?.find(nzo_id)
+    }
+
     /// Remove finished downloads from SABnzbd's history (all of our category, or just `ids`), except `keep`.
     pub fn clear_finished(&self, ids: Option<Vec<String>>, keep: &[String]) -> Result<Value> {
         let sab = self.sab()?;
@@ -2054,6 +2158,56 @@ mod tests {
 
     use super::*;
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn a_failed_caps_call_is_asked_again_after_minutes() {
+        let get: Box<Getter> = Box::new(|_| Err(UsenetError::Failed("down".into())));
+        let idx = Newznab::new("A", "http://capsfail.example", "k", "3030", &*get);
+        assert_eq!(idx.audiobook_cats(), ["3030", "3000"]);
+        let at = CAPS.lock().unwrap()[&idx.url].0;
+        assert!(at + CAPS_TTL - now() <= 900.0, "kept for a day");
+    }
+
+    #[test]
+    fn the_oldest_search_results_make_room_not_the_newest() {
+        let u = Usenet::with_getter(
+            Db::memory(),
+            Box::new(|url: &str| {
+                if url.contains("t=caps") {
+                    return Ok(b"<caps/>".to_vec());
+                }
+                let q = url
+                    .split("q=")
+                    .nth(1)
+                    .and_then(|x| x.split('&').next())
+                    .unwrap_or("")
+                    .to_string();
+                let items: String = (0..900)
+                    .map(|n| format!("<item><title>{q} {n}</title><link>http://a.example/{q}/{n}</link></item>"))
+                    .collect();
+                Ok(format!("<rss><channel>{items}</channel></rss>").into_bytes())
+            }),
+        );
+        u.update_config(&json!({"indexers": [{"name": "A", "url": "http://a.example", "apikey": "k"}], "sab": {}}));
+        let ids = |q: &str| -> Vec<String> {
+            let res = u.search(q, "", &[], false, 1, false).unwrap();
+            res["results"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| text_of(&r["id"]))
+                .collect()
+        };
+        let held = |ids: &[String]| {
+            let cache = u.results.lock().unwrap();
+            ids.iter().filter(|i| cache.get(i.as_str()).is_some()).count()
+        };
+        let (first, second, third) = (ids("eins"), ids("zwei"), ids("drei"));
+        assert_eq!(third.len(), 900);
+        let fourth = ids("vier");
+        assert_eq!((held(&first), held(&third), held(&fourth)), (0, 900, 900));
+        assert!(held(&second) < 900, "the older ones made room");
+    }
 
     /// Two indexers "a.example" and "b.example"; `has` says which of them knows the release.
     fn usenet(has: &'static [&'static str], asked: Arc<Mutex<Vec<String>>>) -> Usenet {

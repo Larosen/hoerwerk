@@ -14,7 +14,8 @@ on (below) "Wished for" reads *Searching*, and *Downloading* and *Failed* can co
 
 * **Approval:** requests from family accounts wait until an admin approves them (notification "New book request", count on
   the tab). Admins and accounts with the right *no approval* start right away.
-* **Quota:** requests per calendar month (default 5, adjustable per account; declined ones don't count).
+* **Quota:** requests per calendar month (default 5, adjustable per account; declined ones don't count; what arrived still counts when its request
+  is deleted from the list).
 * **Visibility:** everyone sees their own requests; with the right *see all requests* also everybody else's.
 * **Getting it automatically (only with downloads switched on):** Hörwerk searches all indexers and judges every release – right author,
   right title, unabridged, right language, size fitting the runtime (kbit/s), a pack with exactly this volume? A release
@@ -22,7 +23,8 @@ on (below) "Wished for" reads *Searching*, and *Downloading* and *Failed* can co
   tell the language – is not loaded by itself: the request says why and offers *Choose a release*. The best certain
   match goes to SABnzbd with the ASIN and the request number; Hörwerk then follows the download into the library. If
   the download fails or the book doesn't fit on import, that release is blocked and the next one taken (at most 5
-  attempts). Without a match it searches again every 12 hours.
+  attempts). Without a match it searches again every 12 hours. A request deleted while SABnzbd does not answer is
+  cancelled there as soon as it does.
 * **Interactive search (only with downloads switched on, and only when needed):** admins and accounts with the right *interactive search* open
   **Releases** on a request: the other recordings of the title (narrator, year, length), then every match with its verdict – the rejected ones too, with the reason ("abridged
   edition", "too small for 9 h runtime" …). Download one by hand, block one, or search again with other words.
@@ -45,7 +47,8 @@ tapped. That opens all their books at Audible, newest first (German, English or 
 * **Tick and request:** "All missing" or a selection goes out as **one** request – it counts once for the monthly
   limit and needs one approval, like a whole series. What is in the library or already requested can't be ticked.
 * **Follow:** once a day Hörwerk looks at Audible for everybody you follow. A book that came out after you started
-  following is **requested by itself** – as your request, so your monthly limit and the approval apply. Switch off
+  following is **requested by itself** – as your request, so your monthly limit and the approval apply (more than 60
+  at once follow in portions, one per day). Switch off
   "Request new books automatically" and new books are only marked under *Discover → Following*.
 * **Discover → Following** lists everybody you follow with what came of it (requested so far, new books, a note when
   the monthly limit stopped a request – it is tried again the next day) and a field to look up any name.

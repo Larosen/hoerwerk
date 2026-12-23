@@ -2360,5 +2360,10 @@
  "Verschiebt Ordner {done}/{total}": "Moving folders {done}/{total}",
  "{done} von {total} verschoben": "{done} of {total} moved",
  "{n} Bücher ließen sich nicht verschieben – Details im Protokoll": "{n} books could not be moved – details in the log",
- "{path} nicht verschoben: {error}": "{path} not moved: {error}"
+ "{path} nicht verschoben: {error}": "{path} not moved: {error}",
+ "Die Anfrage wartet noch auf die Freigabe": "The request is still waiting for approval",
+ "Die Anfrage wurde abgelehnt": "The request was declined",
+ "Die Anfrage wurde inzwischen geändert – der Download ist abgebrochen": "The request was changed in the meantime – the download is cancelled",
+ "{why} – wartet weiter auf Freigabe": "{why} – still waiting for approval",
+ "SABnzbd antwortet nicht – der Download wird abgebrochen, sobald es wieder erreichbar ist": "SABnzbd does not answer – the download is cancelled as soon as it can be reached again"
 }

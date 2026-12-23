@@ -252,10 +252,12 @@ pub fn check(app: &Arc<App>, f: &Value) -> Result<usize, String> {
                 None => {}
                 Some(user) => {
                     let group = json!({"kind": kind, "title": name});
-                    match app.requests.create_series(app, &user, &group, &json!(fresh)) {
+                    // one request holds only so many books: a long list goes in portions, one per look
+                    let portion = &fresh[..fresh.len().min(crate::requests::SERIES_MAX)];
+                    match app.requests.create_series(app, &user, &group, &json!(portion)) {
                         Ok(res) => {
                             requested = res["items"].as_array().map_or(0, Vec::len);
-                            done.extend(fresh.iter());
+                            done.extend(portion.iter());
                             let mut recent: Vec<Value> = res["items"]
                                 .as_array()
                                 .into_iter()
@@ -268,7 +270,7 @@ pub fn check(app: &Arc<App>, f: &Value) -> Result<usize, String> {
                             data["added"] = json!(data["added"].as_i64().unwrap_or(0) + requested as i64);
                         }
                         // everything already there or asked for: nothing to do, also next time
-                        Err(e) if e.status == 409 => done.extend(fresh.iter()),
+                        Err(e) if e.status == 409 => done.extend(portion.iter()),
                         // e.g. the monthly limit: keep them for the next look
                         Err(e) => data["note"] = json!(e.message),
                     }
@@ -391,5 +393,26 @@ mod tests {
         assert!(validate("narrator", "Rudi Ruhig", "xx").is_ok_and(|v| v.2.is_empty()));
         assert!(validate("publisher", "Verlag", "").is_err());
         assert!(validate("author", " . ", "").is_err());
+    }
+
+    #[test]
+    fn many_new_books_are_requested_in_portions() {
+        let mut e = crate::requests::tests::env("portions", false);
+        let works: Vec<Value> = (0..70)
+            .map(|n| {
+                json!({"asin": format!("B0NEW{n:05}"), "title": format!("Neues Buch {n}"), "language": "german",
+                       "release_date": "2020-01-01", "authors": [{"name": "Klara Klang"}]})
+            })
+            .collect();
+        let app = Arc::get_mut(&mut e.app).expect("nobody else holds it yet");
+        app.providers.client = crate::audible::Client::new(Box::new(move |_| Ok(json!({"products": works.clone()}))));
+        let f = add(&e.app, 1, "author", "Klara Klang", "de", true).unwrap();
+        let fid = f["id"].as_i64().unwrap();
+        // followed before the books came out
+        e.app.db.lock().execute("UPDATE follows SET since=0", []).unwrap();
+        let first = check(&e.app, &get(&e.app, fid).unwrap()).unwrap();
+        assert_eq!(first, 60, "{}", get(&e.app, fid).unwrap()["data"]["note"]);
+        let second = check(&e.app, &get(&e.app, fid).unwrap()).unwrap();
+        assert_eq!(second, 10);
     }
 }
