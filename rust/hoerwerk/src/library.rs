@@ -409,7 +409,14 @@ impl LibraryIndex {
             return;
         }
         let mtime = self.held_date(rel).unwrap_or(mtime);
-        let e = entry(&folder, rel, &audio, mtime);
+        let mut e = entry(&folder, rel, &audio, mtime);
+        e["bytes"] = json!(
+            audio
+                .iter()
+                .filter_map(|f| std::fs::metadata(folder.join(f)).ok())
+                .map(|m| m.len())
+                .sum::<u64>()
+        );
         {
             let mut st = self.lock();
             st.entries.insert(rel.to_string(), e.clone());
@@ -800,13 +807,14 @@ impl LibraryIndex {
             } else {
                 self.root.join(&rel)
             };
-            let mtime = audio.iter().try_fold(f64::MIN, |m, f| {
-                let t = examine(&folder.join(f), probe)?.modified()?;
-                let t = t.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
-                std::io::Result::Ok(m.max(t.as_secs_f64()))
+            // the newest date and the size of all (the statistics page asks the index, not the disk)
+            let seen = audio.iter().try_fold((f64::MIN, 0), |(newest, bytes), f| {
+                let m = examine(&folder.join(f), probe)?;
+                let t = m.modified()?.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+                std::io::Result::Ok((newest.max(t.as_secs_f64()), bytes + m.len()))
             });
-            let mtime = match mtime {
-                Ok(m) => m,
+            let (mtime, bytes) = match seen {
+                Ok(x) => x,
                 Err(e) => {
                     if e.kind() != std::io::ErrorKind::NotFound {
                         walk.doubtful.insert(rel);
@@ -823,7 +831,12 @@ impl LibraryIndex {
                 && o["files"].as_u64() == Some(audio.len() as u64)
                 && o["v"].as_i64() == Some(ENTRY_VERSION)
             {
-                found.insert(rel, o.clone());
+                let mut o = o.clone();
+                if o["bytes"].as_u64() != Some(bytes) {
+                    o["bytes"] = json!(bytes);
+                    changed.push(o.clone());
+                }
+                found.insert(rel, o);
                 continue;
             }
             // tags that cannot be read now would be remembered as none
@@ -835,6 +848,7 @@ impl LibraryIndex {
                 }
             }
             let mut e = entry(&folder, &rel, &audio, mtime);
+            e["bytes"] = json!(bytes);
             if unread {
                 e["v"] = json!(0); // a new book shows with what its folder says, and is read again next time
             }
@@ -913,6 +927,7 @@ impl LibraryIndex {
             "v": ENTRY_VERSION, "names": names_of(&author_refs), "narrators": strs(&book["narrators"]),
             "cover": has_cover_file(folder) || media::read_book(dest_file)["_cover"].as_bool().unwrap_or(false),
             "cover_v": cover_version(folder),
+            "bytes": std::fs::metadata(dest_file).map(|m| m.len()).ok(),
         });
         {
             let mut st = self.lock();

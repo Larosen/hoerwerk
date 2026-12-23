@@ -131,7 +131,7 @@ impl App {
             db_backup: Mutex::new((None, String::new(), 0.0)),
             bins_swept: Mutex::new(0.0),
             requests: Requests::new(),
-            stats: Stats::default(),
+            stats: Stats,
             accounts: Accounts::new(),
             settings,
             db,
