@@ -241,18 +241,14 @@ async fn not_yet(_: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
     )
 }
 
-pub(super) fn session_cookie(req: &Req, token: &str, persistent: bool) -> String {
-    cookie(req, token, persistent)
-}
-
-fn cookie(req: &Req, token: &str, persistent: bool) -> String {
+pub(super) fn cookie(https: bool, token: &str, persistent: bool) -> String {
     let mut parts = vec![
         format!("{}={token}", super::COOKIE),
         "Path=/".into(),
         "HttpOnly".into(),
         "SameSite=Lax".into(),
     ];
-    if req.https {
+    if https {
         parts.push("Secure".into());
     }
     if persistent {
@@ -512,7 +508,7 @@ async fn setup(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
             else {
                 return session_failed();
             };
-            with_cookie(json!({"ok": true, "user": me(&user)}), cookie(&req, &token, true))
+            with_cookie(json!({"ok": true, "user": me(&user)}), cookie(req.https, &token, true))
         }
         Err(e) => error(400, e),
     }
@@ -571,7 +567,10 @@ async fn login(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
                 "login_ok",
                 &[("user", user["name"].as_str().unwrap_or("")), ("ip", &req.ip)],
             );
-            with_cookie(json!({"ok": true, "user": me(&user)}), cookie(&req, &token, persistent))
+            with_cookie(
+                json!({"ok": true, "user": me(&user)}),
+                cookie(req.https, &token, persistent),
+            )
         }
         Err(e) => {
             let ev = if e.status == 429 {
@@ -649,7 +648,10 @@ async fn login_totp(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Repl
         "login_ok",
         &[("user", user["name"].as_str().unwrap_or("")), ("ip", &req.ip)],
     );
-    with_cookie(json!({"ok": true, "user": me(&user)}), cookie(&req, &token, persistent))
+    with_cookie(
+        json!({"ok": true, "user": me(&user)}),
+        cookie(req.https, &token, persistent),
+    )
 }
 
 /// Password and a current code of the existing second factor: what changing or switching it off needs, so a stolen
@@ -925,7 +927,7 @@ async fn password(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply 
     else {
         return session_failed();
     };
-    with_cookie(json!({"ok": true}), cookie(&req, &token, persistent))
+    with_cookie(json!({"ok": true}), cookie(req.https, &token, persistent))
 }
 
 async fn sessions_end(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
@@ -1458,7 +1460,10 @@ async fn invite_accept(app: Arc<App>, req: Req, params: HashMap<String, String>)
             else {
                 return session_failed();
             };
-            with_cookie(json!({"ok": true, "user": me(&user)}), cookie(&req, &session, true))
+            with_cookie(
+                json!({"ok": true, "user": me(&user)}),
+                cookie(req.https, &session, true),
+            )
         }
         Err((true, e)) => refuse_invite(attempt, &req.ip, e, &name).await,
         Err((false, e)) => error(400, e),

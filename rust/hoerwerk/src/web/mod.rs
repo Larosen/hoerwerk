@@ -747,7 +747,7 @@ impl From<Response<Body>> for Checked {
 }
 
 /// The pages and files themselves: they need no route.
-fn page(app: &App, parts: &Parts, session: &dyn Fn(&App) -> Option<Value>) -> Option<Response<Body>> {
+fn page(app: &App, parts: &Parts, conn: &Conn, session: &dyn Fn(&App) -> Option<Value>) -> Option<Response<Body>> {
     let h = &parts.headers;
     let path = parts.uri.path().to_string();
     match path.as_str() {
@@ -766,8 +766,16 @@ fn page(app: &App, parts: &Parts, session: &dyn Fn(&App) -> Option<Value>) -> Op
         "/me.js" => {
             // "help": whether the "So funktioniert's" boxes are shown (Einstellungen → Allgemein)
             let help = app.settings().get("show_help").and_then(Value::as_bool).unwrap_or(true);
+            // "Stay signed in": the server extends the session while it is used, so every page load sends the cookie
+            // again – otherwise the browser drops it 30 days after the sign-in
+            let mut renewed = vec![];
             let me = session(app)
                 .map(|u| {
+                    if u["persistent"] == true {
+                        let token = cookie_token(h);
+                        let cookie = api::cookie(is_https(app, conn, h), &token, true);
+                        renewed.push(("set-cookie".to_string(), cookie));
+                    }
                     let mut me = crate::accounts::me(&u);
                     me["help"] = json!(help);
                     // the colour scheme of the account – known before the page is painted
@@ -786,7 +794,7 @@ fn page(app: &App, parts: &Parts, session: &dyn Fn(&App) -> Option<Value>) -> Op
                 StatusCode::OK,
                 "text/javascript; charset=utf-8",
                 Bytes::from(format!("const ME = {me};\n")),
-                &[],
+                &renewed,
                 false,
             ));
         }
@@ -868,7 +876,7 @@ fn check(app: &App, peer: SocketAddr, parts: &Parts) -> Checked {
     }
     let token = cookie_token(h);
     let session = |app: &App| app.accounts.session_user(&app.db, &token, &conn.ip);
-    if reading && let Some(answer) = page(app, parts, &session) {
+    if reading && let Some(answer) = page(app, parts, &conn, &session) {
         return answer.into();
     }
     if !reading && !same_origin(h) {

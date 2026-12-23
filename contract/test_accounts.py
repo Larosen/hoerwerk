@@ -106,6 +106,22 @@ class Guessing(OwnServer):
         lotte.call("POST", "/api/auth/totp/disable", {"password": PASSWORD, "code": code(secret, 1)})
 
 
+class Sessions(OwnServer):
+    def cookie_of_a_page_load(self, remember):
+        _, headers, _ = self.s.request("POST", "/api/auth/login", {**ADMIN, "remember": remember}, headers=OWN)
+        cookie = headers["set-cookie"].split(";")[0]
+        return cookie, self.s.request("GET", "/me.js", cookie=cookie)[1].get("set-cookie", "")
+
+    def test_a_page_load_renews_the_cookie_of_stay_signed_in(self):
+        """The server extends such a session while it is used – the browser's cookie has to live as long."""
+        cookie, renewed = self.cookie_of_a_page_load(True)
+        self.assertTrue(renewed.startswith(cookie + ";"), renewed)
+        for part in ("Max-Age=2592000", "HttpOnly", "SameSite=Lax", "Path=/"):
+            self.assertIn(part, renewed)
+        self.assertEqual(self.cookie_of_a_page_load(False)[1], "", "a short session stays a session cookie")
+        self.assertNotIn("set-cookie", self.s.request("GET", "/me.js", cookie="hw_session=unknown")[1])
+
+
 class Provider(OwnServer):
     """Single sign-on with a provider that keeps name and groups in the userinfo answer."""
 

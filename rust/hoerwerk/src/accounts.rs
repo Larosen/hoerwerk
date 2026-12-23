@@ -814,6 +814,7 @@ impl Accounts {
         }
         let mut user = self.get(db, uid)?;
         user["session"] = json!(th[..16]);
+        user["persistent"] = json!(persistent);
         Some(user)
     }
 

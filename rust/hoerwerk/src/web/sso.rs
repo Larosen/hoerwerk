@@ -531,7 +531,7 @@ pub async fn callback(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Re
                 return failed(&req, "failed", "session could not be stored");
             };
             authlog::event("login_ok", &[("user", &name), ("ip", &req.ip), ("via", "sso")]);
-            see_other(&next, vec![clear, super::api::session_cookie(&req, &token, true)])
+            see_other(&next, vec![clear, super::api::cookie(req.https, &token, true)])
         }
     }
 }
