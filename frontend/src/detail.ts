@@ -11,11 +11,13 @@ interface DetailAnswer { book: DetailBook; similar: DetailBook[]; region: string
 const detail = {
   current: null as DetailBook | null,
   stack: [] as DetailBook[],                     // where "Zurück" leads
-  cache: new Map<string, DetailAnswer>(),
+  cache: new Map<string, { at: number; res: DetailAnswer }>(),
   token: 0,
 };
 
 const WIDE = "(min-width: 1240px)";
+/** How long an answer is used again: what the book is (owned, requested) changes while the tab stays open. */
+const DETAIL_FRESH = 5 * 60_000;
 
 /** Audible knows the book by its ASIN – only then there is a description and "similar" to ask for. */
 function knownAtAudible(b: Book): boolean {
@@ -113,12 +115,13 @@ async function deleteFromLibrary(b: DetailBook): Promise<void> {
 async function loadDetail(b: DetailBook): Promise<void> {
   const key = `${b.asin}|${b.region || ""}`;
   const token = ++detail.token;
-  let res = detail.cache.get(key);
+  const kept = detail.cache.get(key);
+  let res = kept && Date.now() - kept.at < DETAIL_FRESH ? kept.res : undefined;
   if (!res) {
     try {
       res = await api<DetailAnswer>("GET", `/api/book/detail?asin=${encodeURIComponent(b.asin || "")}&region=${encodeURIComponent(b.region || "")}`,
         undefined, { key: "bookdetail" });
-      detail.cache.set(key, res);
+      detail.cache.set(key, { at: Date.now(), res });
     } catch { res = undefined; }                  // the shop is away: the book is shown with what the list knew
   }
   if (token !== detail.token || detail.current !== b) return;
@@ -151,6 +154,7 @@ function closeDetail(): void {
 }
 
 function initDetail(): void {
+  onLive("library", () => detail.cache.clear());       // a book came or went: ask again
   $("#detailScrim").addEventListener("click", closeDetail);
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && detail.current && !window.matchMedia(WIDE).matches) closeDetail();
