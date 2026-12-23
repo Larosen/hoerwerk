@@ -1517,6 +1517,7 @@ impl Requests {
         let note = format!("{}{who}", t("Lädt: {release}", &[("release", &title)]));
         let written = self.update(app, rid, |r| {
             (r["status"] == before.as_str() || r["status"] == "searching").then(|| {
+                r["unapproved"] = Value::Null;
                 r["release"] = json!(title);
                 r["nzo_id"] = sent["nzo_id"].clone();
                 r["sent_at"] = json!(sent_at);
@@ -1585,6 +1586,10 @@ impl Requests {
             ] {
                 r[k] = Value::Null;
             }
+            if r["status"] == "pending" || r["unapproved"] == true {
+                r["unapproved"] = Value::Null;
+                return Some((Some("pending"), t("{why} – wartet weiter auf Freigabe", &[("why", why)])));
+            }
             let attempts = r["attempts"].as_i64().unwrap_or(0);
             if attempts >= MAX_ATTEMPTS {
                 r["error"] = json!(why);
@@ -1597,6 +1602,9 @@ impl Requests {
             Some((Some("searching"), t("{why} – nächstes Release", &[("why", why)])))
         });
         let Some(req) = written else { return };
+        if req["status"] == "pending" {
+            return;
+        }
         if req["status"] != "failed" {
             search_soon(app, vec![rid]);
             return;
@@ -1911,8 +1919,13 @@ impl Requests {
         );
         if req["status"] != "processing" {
             let taken = self.update(app, rid, |r| {
-                (OPEN.contains(&r["status"].as_str().unwrap_or("")) && r["status"] != "processing")
-                    .then(|| (Some("processing"), found))
+                (OPEN.contains(&r["status"].as_str().unwrap_or("")) && r["status"] != "processing").then(|| {
+                    // a book in the inbox is not an approval: if its import fails, the request waits for one again
+                    if r["status"] == "pending" {
+                        r["unapproved"] = json!(true);
+                    }
+                    (Some("processing"), found)
+                })
             });
             let Some(taken) = taken else { return };
             req = taken;

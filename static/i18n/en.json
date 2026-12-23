@@ -2349,5 +2349,6 @@
  "öffnen,": "and send",
   "Die Anfrage wartet noch auf die Freigabe": "The request is still waiting for approval",
   "Die Anfrage wurde abgelehnt": "The request was declined",
-  "Die Anfrage wurde inzwischen geändert – der Download ist abgebrochen": "The request was changed in the meantime – the download is cancelled"
+  "Die Anfrage wurde inzwischen geändert – der Download ist abgebrochen": "The request was changed in the meantime – the download is cancelled",
+  "{why} – wartet weiter auf Freigabe": "{why} – still waiting for approval"
 }
