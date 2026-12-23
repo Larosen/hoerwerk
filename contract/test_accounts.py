@@ -156,6 +156,50 @@ class Sessions(OwnServer):
         self.assertFalse(ended["stays"].is_set())
 
 
+class Import(OwnServer):
+    def take(self, settings):
+        return self.admin.call("POST", "/api/settings/import", {"hoerwerk_export": 1, "settings": settings})
+
+    def test_import_checks_like_saving_and_says_what_it_left_out(self):
+        got = self.take({"bitrate": "96k", "admin_totp_required": True, "public_url": "das ist keine Adresse"})
+        self.assertEqual(sorted(r["field"] for r in got["refused"]), ["admin_totp_required", "public_url"], got)
+        for r in got["refused"]:
+            self.assertNotIn(r["field"], r["message"])                             # in words
+        self.assertEqual(got["settings"], 1)
+        now = self.admin.get("/api/settings")
+        self.assertEqual((now["bitrate"], now["admin_totp_required"], now["public_url"]), ("96k", False, ""))
+        Client(self.s, **ADMIN).get("/api/users")                                  # nobody is locked out
+
+    def test_import_takes_effect_like_saving(self):
+        got = self.take({"log_debug": True, "public_url": "HB.example.de/", "bin_nas": False})
+        self.assertEqual((got["settings"], got["refused"]), (3, []))
+        self.assertEqual(self.admin.get("/api/settings")["public_url"], "https://hb.example.de")
+        self.admin.get("/api/users")
+        later = self.admin.get("/api/logs?after=0&level=debug")["entries"]
+        self.assertIn("debug", [e["level"] for e in later], "debug lines are recorded at once")
+
+    def test_an_export_of_a_working_installation_comes_in_completely(self):
+        self.admin.call("PUT", "/api/settings", {"public_url": "https://hb.example.de", "bitrate": "96k",
+                                                 "log_debug": True, "request_quota": 7})
+        secret = self.admin.call("POST", "/api/auth/totp/setup")["secret"]
+        self.admin.call("POST", "/api/auth/totp/confirm", {"code": code(secret)})
+        self.admin.call("PUT", "/api/settings", {"admin_totp_required": True})
+        full = self.admin.get("/api/settings/export?keys=1")
+        again = self.admin.call("POST", "/api/settings/import", full)
+        self.assertEqual((again["settings"], again["refused"]), (len(full["settings"]), []))
+        other = Server().start()
+        try:
+            fresh = Client(other, **ADMIN)
+            got = fresh.call("POST", "/api/settings/import", full)
+            # all but the rule that needs the admin's own second factor first
+            self.assertEqual([r["field"] for r in got["refused"]], ["admin_totp_required"])
+            settings = fresh.get("/api/settings")
+            self.assertEqual({k: v for k, v in settings.items() if k != "admin_totp_required"},
+                             {k: v for k, v in full["settings"].items() if k != "admin_totp_required"})
+        finally:
+            other.cleanup()
+
+
 class Provider(OwnServer):
     """Single sign-on with a provider that keeps name and groups in the userinfo answer."""
 

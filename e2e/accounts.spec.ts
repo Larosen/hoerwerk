@@ -62,3 +62,19 @@ test("Zweitfaktor ausschalten: leere Felder werden am Feld gemeldet, nichts wird
   expect(errors).toEqual([]);
   await page.context().close();
 });
+
+test("Import: was dieser Server nicht übernehmen kann, bleibt auf dem Schirm, bis es gelesen ist", async ({ page }) => {
+  const errors = watch(page);
+  await signIn(page);
+  await page.goto("/settings/general");
+  const file = { hoerwerk_export: 1, settings: { admin_totp_required: true, show_help: true } };
+  await page.locator("#importFile").setInputFiles({ name: "umzug.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(file)) });
+  const dialog = page.locator("#confirmDialog[open]");
+  await dialog.locator("button[value=ok]").click();                              // "Importieren"
+  await expect(dialog.locator("#confirmText")).toContainText("Übernommen: 1 Einstellungen, 0 Indexer. Nicht übernommen: Zuerst für das eigene Konto");
+  const reloaded = page.waitForEvent("load");
+  await dialog.locator("button[value=ok]").click();
+  await reloaded;
+  expect(((await (await page.request.get("/api/settings")).json()) as { admin_totp_required: boolean }).admin_totp_required).toBe(false);
+  expect(errors).toEqual([]);
+});

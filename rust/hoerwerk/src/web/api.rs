@@ -15,6 +15,7 @@ use super::{Reply, Req, error, field_error, json_reply};
 use crate::accounts::{SESSION_LONG, me};
 use crate::app::App;
 use crate::authlog;
+use crate::settings::Refused;
 use crate::text::{self, t};
 
 type Handler = fn(Arc<App>, Req, HashMap<String, String>) -> Pin<Box<dyn Future<Output = Reply> + Send>>;
@@ -302,9 +303,40 @@ async fn settings_put(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Re
         Ok(c) => c,
         Err(r) => return field_error(&r.field, r.message),
     };
+    if let Some(r) = check_settings(&req, &mut clean).into_iter().next() {
+        return field_error(&r.field, r.message);
+    }
+    let ntfy = match ntfy.map(|n| app.notifier.prepare(&n)).transpose() {
+        Ok(n) => n,
+        Err(r) => return field_error(&r.field, r.message),
+    };
+    // checked: from here on it is written
+    if let Some(n) = ntfy
+        && let Err(e) = app.notifier.commit(&n)
+    {
+        return error(500, e);
+    }
+    match store_settings(&app, clean) {
+        Ok(s) => json_reply(Value::Object(s)),
+        Err(e) => error(500, e.to_string()),
+    }
+}
+
+/// What saving and importing settings check beyond [`crate::settings::Settings::clean`]. What is refused is taken
+/// out of `clean` and returned, field by field.
+pub(super) fn check_settings(req: &Req, clean: &mut Map<String, Value>) -> Vec<Refused> {
+    let mut refused = vec![];
+    let mut refuse = |clean: &mut Map<String, Value>, field: &str, message: String| {
+        clean.remove(field);
+        refused.push(Refused {
+            field: field.to_string(),
+            message,
+        });
+    };
     // the rule would lock out the admin who sets it, as long as this account has no second factor of its own
     if clean.get("admin_totp_required") == Some(&json!(true)) && req.user.as_ref().is_none_or(|u| u["totp"] != true) {
-        return field_error(
+        refuse(
+            clean,
             "admin_totp_required",
             t(
                 "Zuerst für das eigene Konto einen Zweitfaktor einrichten (Konto → Zweitfaktor) – sonst sperrt sich der Admin selbst aus",
@@ -315,45 +347,42 @@ async fn settings_put(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Re
     if let Some(Value::String(raw)) = clean.get("public_url").cloned() {
         let url = crate::settings::public_url(&raw);
         if !raw.trim().is_empty() && url.is_empty() {
-            return field_error(
+            refuse(
+                clean,
                 "public_url",
                 t(
                     "Öffentliche Adresse: bitte so angeben: https://hoerwerk.example.de",
                     &[],
                 ),
             );
-        }
-        clean.insert("public_url".into(), json!(url));
-    }
-    let ntfy = match ntfy.map(|n| app.notifier.prepare(&n)).transpose() {
-        Ok(n) => n,
-        Err(r) => return field_error(&r.field, r.message),
-    };
-    // checked: from here on it is written
-    if let Some(on) = data.get("log_debug").and_then(Value::as_bool) {
-        text::set_debug(on);
-        let msg = if on {
-            t("Debug-Protokoll eingeschaltet", &[])
         } else {
-            t("Debug-Protokoll ausgeschaltet", &[])
-        };
-        text::info("Protokoll", &msg);
-    }
-    if let Some(n) = ntfy
-        && let Err(e) = app.notifier.commit(&n)
-    {
-        return error(500, e);
-    }
-    match app.settings.update(&app.db, clean) {
-        Ok(s) => {
-            if let Some(lang) = s.get("language").and_then(Value::as_str) {
-                text::set_language(lang);
-            }
-            app.apply_settings();
-            json_reply(Value::Object(s))
+            clean.insert("public_url".into(), json!(url));
         }
-        Err(e) => error(500, e.to_string()),
     }
+    refused
+}
+
+/// Write checked settings and let them take effect – the one way for saving and importing.
+pub(super) fn store_settings(app: &App, clean: Map<String, Value>) -> rusqlite::Result<Map<String, Value>> {
+    let debug = clean.get("log_debug").and_then(Value::as_bool);
+    if let Some(on) = debug {
+        let changed = app.settings().get("log_debug").and_then(Value::as_bool) != Some(on);
+        text::set_debug(on);
+        if changed {
+            let msg = if on {
+                t("Debug-Protokoll eingeschaltet", &[])
+            } else {
+                t("Debug-Protokoll ausgeschaltet", &[])
+            };
+            text::info("Protokoll", &msg);
+        }
+    }
+    let stored = app.settings.update(&app.db, clean)?;
+    if let Some(lang) = stored.get("language").and_then(Value::as_str) {
+        text::set_language(lang);
+    }
+    app.apply_settings();
+    Ok(stored)
 }
 
 async fn events(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
