@@ -10,11 +10,12 @@ use std::collections::{HashMap, HashSet};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use serde_json::{Value, json};
 
 use crate::app::App;
-use crate::filing;
+use crate::filing::{self, Shelf};
 use crate::library::rel_of;
 use crate::text::t;
 
@@ -90,33 +91,56 @@ fn not_author_title(parts: &[&str], authors: &[String]) -> Option<&'static str> 
     (!named.is_disjoint(&known)).then_some("flat")
 }
 
-/// Where a book should be instead: (folder relative to the library, why) – None when it is where it belongs.
-/// `place` is where the folder template would put it (asked only for folders that are wrong as a whole).
-fn wanted(entry: &Value, root: &Path, place: &dyn Fn(&Value) -> PathBuf) -> Option<(String, Vec<&'static str>)> {
+/// Author and title swapped in the tags: one "author" holds the whole title and more – no place is guessed from that.
+fn swapped(title: &str, authors: &[String]) -> bool {
+    static DISC: std::sync::LazyLock<regex_lite::Regex> = std::sync::LazyLock::new(|| {
+        regex_lite::Regex::new(r"(?i)[\s_–-]*[\(\[]?\b(?:cd|dis[ck])\s*\d+[\)\]]?\s*$").expect("valid regex")
+    });
+    let (title, words) = filing::folder_keys(&DISC.replace(title, ""));
+    words.contains(' ')
+        && authors.iter().any(|a| {
+            let author = filing::folder_keys(a).0;
+            author.len() > title.len() && author.contains(&title)
+        })
+}
+
+/// Where a book should be instead: (folder relative to the library, why) – None when it is where it belongs,
+/// "" as the folder: it is wrong, but the tags cannot say where it goes. `place` is where the folder template would
+/// put it (asked only for folders that are wrong as a whole).
+fn wanted(
+    entry: &Value,
+    root: &Path,
+    place: &dyn Fn(&Value) -> PathBuf,
+    shelf: &Shelf,
+) -> Option<(String, Vec<&'static str>)> {
     let path = s(entry, "path");
     if path.is_empty() || path == "." {
         return None;
     }
     let parts: Vec<&str> = path.split('/').collect();
-    let (title, authors) = (s(entry, "title"), strs(&entry["authors"]));
+    let title = s(entry, "title");
+    // an editor nobody else stands beside keeps no suffix, and a heap ("Div.") beside a real author is no person
+    let mut authors = crate::audible::without_roles(&strs(&entry["authors"]));
+    authors.retain(|a| !crate::library::is_catch_all(a));
     let last = parts[parts.len() - 1];
     // without a real author and title there is no better place to name
-    let known = !title.is_empty()
-        && !authors.is_empty()
-        && !authors
-            .iter()
-            .any(|a| crate::library::is_catch_all(a) || is_short_name(a));
+    let known = !title.is_empty() && !authors.is_empty() && !authors.iter().any(|a| is_short_name(a));
     let short = parts.iter().any(|p| is_short_name(p));
     let whole = not_author_title(&parts, &authors).or_else(|| short.then_some("shortname"));
     if let Some(why) = whole.filter(|_| known && !(short && title == last)) {
-        let full = place(entry);
+        if swapped(title, &authors) {
+            return Some((String::new(), vec![why]));
+        }
+        let mut book = entry.clone();
+        book["authors"] = json!(authors);
+        let full = place(&book);
         // a short name of the book's own folder only: the folders above stay as they are arranged
         let target = if why == "shortname" && !parts[..parts.len() - 1].iter().any(|p| is_short_name(p)) {
             root.join(parts[..parts.len() - 1].join("/")).join(full.file_name()?)
         } else {
             full
         };
-        let target = respelled(root, &target)?;
+        let target = respelled(root, path, &target, shelf)?;
         return (target != path).then(|| (target, vec![why]));
     }
     let above = parts.len() - 1;
@@ -139,15 +163,20 @@ fn wanted(entry: &Value, root: &Path, place: &dyn Fn(&Value) -> PathBuf) -> Opti
     if reasons.is_empty() {
         return None;
     }
-    let target = respelled(root, &root.join(fixed.join("/")))?;
+    let target = respelled(root, path, &root.join(fixed.join("/")), shelf)?;
     (target != path).then_some((target, reasons))
 }
 
 /// The target relative to the library, with the author or series folders that are there already under another
-/// spelling (not the book's own folder: that would merge two books).
-fn respelled(root: &Path, target: &Path) -> Option<String> {
-    let parent = filing::reuse_existing_where(root, target.parent()?, &|d| {
-        right_folder_name(d, &[], true).is_none() && !is_short_name(d) && !crate::library::is_catch_all(d)
+/// spelling (not the book's own folder `path`: it is no author's folder, however much its name says the same).
+fn respelled(root: &Path, path: &str, target: &Path, shelf: &Shelf) -> Option<String> {
+    let own = root.join(path);
+    let parent = shelf.reuse(root, target.parent()?, &|folder| {
+        let d = folder.file_name().unwrap_or_default().to_string_lossy();
+        folder != own
+            && right_folder_name(&d, &[], true).is_none()
+            && !is_short_name(&d)
+            && !crate::library::is_catch_all(&d)
     });
     Some(rel_of(root, &parent.join(target.file_name()?)))
 }
@@ -160,7 +189,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
 }
 
 /// What stands in the way of this one move (the others are compared by `plan`).
-fn in_the_way(root: &Path, from: &str, to: &str, all: &[String]) -> Option<(&'static str, String)> {
+fn in_the_way(root: &Path, from: &str, to: &str, all: &[String], shelf: &Shelf) -> Option<(&'static str, String)> {
     let source = root.join(from);
     // a folder that is reached over a link (or is one): moving it could move somebody else's files
     if std::fs::canonicalize(&source).is_ok_and(|real| real != source) {
@@ -187,12 +216,8 @@ fn in_the_way(root: &Path, from: &str, to: &str, all: &[String]) -> Option<(&'st
     }
     // the same name in another spelling (case, umlauts): on a share that ignores case it is the same folder
     let (parent, name) = (target.parent()?, target.file_name()?.to_string_lossy().into_owned());
-    let key = filing::folder_keys(&name).0;
-    let near = std::fs::read_dir(parent)
-        .ok()?
-        .flatten()
-        .find(|e| filing::folder_keys(&e.file_name().to_string_lossy()).0 == key && !same_file(&source, &e.path()))?;
-    Some(("exists", rel_of(root, &near.path())))
+    let near = shelf.spelled(parent, &name, &|p| !same_file(&source, p))?;
+    Some(("exists", rel_of(root, &near)))
 }
 
 /// Every book folder that would move, with what stands in the way of each. `fine`: books whose folder a person called
@@ -202,13 +227,18 @@ pub fn propose(entries: &[Value], fine: &HashSet<String>, root: &Path, place: &d
         return Vec::new();
     }
     let all: Vec<String> = entries.iter().map(|e| s(e, "path").to_string()).collect();
+    let shelf = Shelf::default();
     let mut out: Vec<Move> = entries
         .iter()
         .filter(|e| !fine.contains(s(e, "path")))
         .filter_map(|e| {
-            let (target, reasons) = wanted(e, root, place)?;
+            let (target, reasons) = wanted(e, root, place, &shelf)?;
             let path = s(e, "path").to_string();
-            let conflict = in_the_way(root, &path, &target, &all);
+            let conflict = if target.is_empty() {
+                Some(("swapped", String::new()))
+            } else {
+                in_the_way(root, &path, &target, &all, &shelf)
+            };
             Some(Move {
                 title: s(e, "title").to_string(),
                 path,
@@ -220,7 +250,7 @@ pub fn propose(entries: &[Value], fine: &HashSet<String>, root: &Path, place: &d
         .collect();
     out.sort_by(|a, b| a.path.cmp(&b.path));
     let mut by_target: HashMap<String, Vec<usize>> = HashMap::new();
-    for (i, m) in out.iter().enumerate() {
+    for (i, m) in out.iter().enumerate().filter(|(_, m)| !m.target.is_empty()) {
         by_target.entry(filing::folder_keys(&m.target).0).or_default().push(i);
     }
     for group in by_target.into_values().filter(|g| g.len() > 1) {
@@ -234,6 +264,20 @@ pub fn propose(entries: &[Value], fine: &HashSet<String>, root: &Path, place: &d
         }
     }
     out
+}
+
+/// "Herbstfrühling (Walter Muster 4)": the title without series and number, which have their own places in the template.
+fn series_once<'a>(title: &'a str, series: &str, nr: &str) -> &'a str {
+    match title.rsplit_once(" (") {
+        Some((head, tail))
+            if !series.is_empty()
+                && !nr.is_empty()
+                && filing::folder_keys(tail).0 == filing::folder_keys(&format!("{series} {nr}")).0 =>
+        {
+            head
+        }
+        _ => title,
+    }
 }
 
 /// The place the folder template of the settings names for a library book – as filing a new book would.
@@ -255,13 +299,15 @@ fn template_place(app: &App, settings: &serde_json::Map<String, Value>, entry: &
         .and_then(Value::as_str)
         .unwrap_or_default();
     let title = crate::tagger::clean_title(&book, &Value::Object(settings.clone()));
-    filing::destination(root, &book, template, "", Some(&title)).0
+    let title = series_once(&title, s(&book, "series"), s(&book, "series_position"));
+    filing::destination(root, &book, template, "", Some(title)).0
 }
 
 /// Where the template puts a book is asked once per book: it reads the book's file, which takes its time on a share.
 type Places = std::cell::RefCell<HashMap<String, PathBuf>>;
 
-fn plan_with(app: &App, places: &Places) -> Vec<Move> {
+fn compute(app: &App) -> Vec<Move> {
+    let places = Places::default();
     let settings = app.settings();
     let fine = app.health.folders_settled();
     propose(&app.library.entries(), &fine, &app.library.root, &|e| {
@@ -275,15 +321,10 @@ fn plan_with(app: &App, places: &Places) -> Vec<Move> {
     })
 }
 
-pub fn plan(app: &App) -> Vec<Move> {
-    plan_with(app, &Places::default())
-}
-
-/// How many books `plan` lists – for the tile, which asks every few seconds while something runs: worked out again only
-/// when the library, the template or what was called fine changed.
-pub fn count(app: &App) -> usize {
+/// What a plan is made of, as Hörwerk knows it: the library, the settings (the template) and what was called fine.
+/// What other programs do on the share is not in it.
+fn key_of(app: &App) -> u64 {
     use std::hash::{Hash, Hasher};
-    static LAST: std::sync::Mutex<Option<(u64, usize)>> = std::sync::Mutex::new(None);
     let mut entries = app.library.entries();
     entries.sort_by(|a, b| s(a, "path").cmp(s(b, "path")));
     let mut h = std::collections::hash_map::DefaultHasher::new();
@@ -295,14 +336,53 @@ pub fn count(app: &App) -> usize {
     let mut fine: Vec<String> = app.health.folders_settled().into_iter().collect();
     fine.sort();
     fine.hash(&mut h);
-    let key = h.finish();
-    let last = || LAST.lock().unwrap_or_else(|p| p.into_inner());
-    if let Some((_, n)) = last().filter(|(k, _)| *k == key) {
-        return n;
+    h.finish()
+}
+
+/// The last plan, shared by the tile, the list and the preview. The lock is held while one is worked out: a second
+/// caller waits for it instead of working it out again – so all of this belongs on the blocking pool.
+#[derive(Default)]
+pub struct Plans {
+    last: Mutex<Option<(u64, Arc<Vec<Move>>)>>,
+}
+
+impl Plans {
+    fn last(&self) -> std::sync::MutexGuard<'_, Option<(u64, Arc<Vec<Move>>)>> {
+        self.last.lock().unwrap_or_else(|p| p.into_inner())
     }
-    let n = plan(app).len();
-    *last() = Some((key, n));
-    n
+
+    /// For the tile and the list: worked out again only when something it is made of changed – and not while books
+    /// are moving, when every one of them changes it (the page shows the progress then).
+    pub fn get(&self, app: &App) -> Arc<Vec<Move>> {
+        let moving = app.mover.running();
+        let key = key_of(app);
+        let mut last = self.last();
+        if let Some((known, plan)) = last.as_ref()
+            && (moving || *known == key)
+        {
+            return plan.clone();
+        }
+        let plan = Arc::new(compute(app));
+        *last = Some((key, plan.clone()));
+        plan
+    }
+
+    /// For the preview and before moving: a new look, as something may have changed on the share.
+    pub fn fresh(&self, app: &App) -> Arc<Vec<Move>> {
+        let key = key_of(app);
+        let mut last = self.last();
+        let plan = Arc::new(compute(app));
+        *last = Some((key, plan.clone()));
+        plan
+    }
+}
+
+/// How many books the plan lists – for the tile, which asks every few seconds while something runs.
+pub fn count(app: &App) -> usize {
+    let plan = app.plans.get(app);
+    // while moving, the plan is the one from before: what has moved since no longer counts
+    let moved = if app.mover.running() { app.mover.changed() } else { 0 };
+    plan.len().saturating_sub(moved)
 }
 
 fn why_not(code: &str, other: &str) -> String {
@@ -311,6 +391,10 @@ fn why_not(code: &str, other: &str) -> String {
         "same" => t("Ein anderes Buch soll an dieselbe Stelle: {path}", &[("path", other)]),
         "nested" => t("Im Ordner liegt noch ein anderes Buch: {path}", &[("path", other)]),
         "inside" => t("Das Ziel liegt im Ordner selbst", &[]),
+        "swapped" => t(
+            "In den Angaben sind Autor und Titel vertauscht – erst neu zuordnen",
+            &[],
+        ),
         _ => t("Der Ordner ist eine Verknüpfung", &[]),
     }
 }
@@ -347,11 +431,28 @@ fn move_folder(from: &Path, to: &Path) -> std::io::Result<()> {
     }
 }
 
-fn checked(app: &App, places: &Places, path: &str, target: &str) -> Result<(PathBuf, PathBuf), String> {
+/// Move one confirmed book, only if it still goes where the preview said: `plan` was made when the run began, so what
+/// may have changed since is looked at again. `again`: a restart cut this book's move off. Blocking.
+pub fn move_one(app: &Arc<App>, plan: &[Move], path: &str, target: &str, again: bool) -> Result<(), String> {
+    let _guard = app.pipeline.file_guard();
+    if app.renamer.running() || app.enricher.running() {
+        return Err(t(
+            "Gerade werden Bücher im Hintergrund geändert – bitte danach noch einmal",
+            &[],
+        ));
+    }
     let root = &app.library.root;
-    let found = plan_with(app, places).into_iter().find(|m| m.path == path);
-    let Some(m) = found.filter(|_| std::fs::symlink_metadata(root.join(path)).is_ok()) else {
-        return Err(t("Nicht mehr da oder schon verschoben", &[]));
+    let (from, to) = (root.join(path), root.join(target));
+    let gone = || t("Nicht mehr da oder schon verschoben", &[]);
+    let there = std::fs::symlink_metadata(&from).is_ok();
+    let found = plan.iter().find(|m| m.path == path);
+    // the folder made it to the new place before the restart, what belongs to it did not yet
+    if again && !there && !target.is_empty() && to.is_dir() {
+        follow(app, path, target);
+        return Ok(());
+    }
+    let Some(m) = found.filter(|_| there && !app.health.folders_settled().contains(path)) else {
+        return Err(gone());
     };
     if m.target != target {
         return Err(t(
@@ -359,62 +460,28 @@ fn checked(app: &App, places: &Places, path: &str, target: &str) -> Result<(Path
             &[],
         ));
     }
-    if let Some((code, other)) = &m.conflict {
-        return Err(why_not(code, other));
+    // "same" and "swapped" are about the plan, the rest about the disk as it is now
+    let conflict = match &m.conflict {
+        Some((code @ ("same" | "swapped"), other)) => Some((*code, other.clone())),
+        _ => in_the_way(root, path, target, &app.library.paths(), &Shelf::default()),
+    };
+    if let Some((code, other)) = conflict {
+        return Err(why_not(code, &other));
     }
-    let (from, to) = (root.join(path), root.join(target));
     if app.pipeline.works_in(&from) {
         return Err(t("Wird gerade bearbeitet – erst abbrechen", &[]));
     }
-    Ok((from, to))
-}
-
-/// Move the confirmed books, each only if it still goes where the preview said. Returns (moved, failed). Blocking.
-pub fn apply(app: &std::sync::Arc<App>, wanted: &[(String, String)]) -> (Vec<Value>, Vec<Value>) {
-    let (mut moved, mut failed) = (Vec::new(), Vec::new());
-    let mut seen = HashSet::new();
-    let places = Places::default();
-    for (path, target) in wanted {
-        if !seen.insert(path.as_str()) {
-            continue;
-        }
-        let done = {
-            let _guard = app.pipeline.file_guard();
-            if app.renamer.status()["running"] == true || app.enricher.status()["running"] == true {
-                Err(t(
-                    "Gerade werden Bücher im Hintergrund geändert – bitte danach noch einmal",
-                    &[],
-                ))
-            } else {
-                checked(app, &places, path, target).and_then(|(from, to)| {
-                    let parent = to.parent().unwrap_or(&app.library.root).to_path_buf();
-                    std::fs::create_dir_all(&parent)
-                        .and_then(|()| move_folder(&from, &to))
-                        .map_err(|e| {
-                            crate::pipeline::remove_empty_parents(&parent, &app.library.root);
-                            t("Verschieben fehlgeschlagen: {error}", &[("error", &e.to_string())])
-                        })?;
-                    follow(app, path, target);
-                    crate::pipeline::remove_empty_parents(
-                        from.parent().unwrap_or(&app.library.root),
-                        &app.library.root,
-                    );
-                    Ok(())
-                })
-            }
-        };
-        match done {
-            Ok(()) => {
-                crate::text::info(path, &t("Ordner verschoben nach {path}", &[("path", target)]));
-                moved.push(json!({"path": path, "target": target}));
-            }
-            Err(e) => failed.push(json!({"path": path, "error": e})),
-        }
-    }
-    if !moved.is_empty() {
-        crate::mediaservers::request_scans(app);
-    }
-    (moved, failed)
+    let parent = to.parent().unwrap_or(root).to_path_buf();
+    std::fs::create_dir_all(&parent)
+        .and_then(|()| move_folder(&from, &to))
+        .map_err(|e| {
+            crate::pipeline::remove_empty_parents(&parent, root);
+            t("Verschieben fehlgeschlagen: {error}", &[("error", &e.to_string())])
+        })?;
+    follow(app, path, target);
+    crate::pipeline::remove_empty_parents(from.parent().unwrap_or(root), root);
+    crate::text::info(path, &t("Ordner verschoben nach {path}", &[("path", target)]));
+    Ok(())
 }
 
 /// What Hörwerk keeps under the path of a book goes along: the index (with the dates), what was decided about it,
@@ -512,6 +579,107 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// Seen in a library: volume 15 of a series was to move into a new folder "…, Wolf - Regisseur" instead of to the
+    /// other volumes, and a heap into another heap.
+    #[test]
+    fn a_director_is_no_author_and_a_heap_is_no_better_place() {
+        let root = tmp("director");
+        let book = |path: &str, authors: &[&str]| json!({"path": path, "title": "T", "authors": authors});
+        let books = [
+            book(
+                "Anna Autorin, Uwe Umsetzer - Übersetzer, Rolf Regie - Regisseur/Reihe/15 - Band",
+                &["Anna Autorin"],
+            ),
+            book("Anna Autorin, Rita Regie - Regisseurin/Allein", &["Anna Autorin"]),
+            book("Div/Eine Box", &["div."]),
+        ];
+        for b in &books {
+            std::fs::create_dir_all(root.join(s(b, "path"))).unwrap();
+        }
+        std::fs::create_dir_all(root.join("Anna Autorin/Reihe/14 - Band")).unwrap();
+        let place = |e: &Value| filing::destination(&root, e, "", "", None).0;
+        let got: Vec<(String, String)> = propose(&books, &HashSet::new(), &root, &place)
+            .into_iter()
+            .map(|m| (m.path, m.target))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (s(&books[1], "path").to_string(), "Anna Autorin/Allein".to_string()),
+                (
+                    s(&books[0], "path").to_string(),
+                    "Anna Autorin/Reihe/15 - Band".to_string()
+                ),
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Seen in a library: "Div." as the first author of a play kept it in the heap "Div" for good.
+    #[test]
+    fn a_heap_among_the_authors_is_no_person() {
+        let root = tmp("heap");
+        let book = |path: &str, authors: &[&str]| json!({"path": path, "title": "Ein Stück", "authors": authors});
+        let books = [
+            book("Div/Eins", &["Div.", "Anna Autorin"]),
+            book("Div/Zwei", &["Bert Beispiel", "Div."]),
+            book("Div/Drei", &["div."]),
+        ];
+        for b in &books {
+            std::fs::create_dir_all(root.join(s(b, "path"))).unwrap();
+        }
+        let place = |e: &Value| filing::destination(&root, e, "", "", None).0;
+        let got: Vec<String> = propose(&books, &HashSet::new(), &root, &place)
+            .into_iter()
+            .map(|m| format!("{} -> {}", m.path, m.target))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                "Div/Eins -> Anna Autorin/Ein Stück",
+                "Div/Zwei -> Bert Beispiel/Ein Stück"
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Seen in a library: author and title swapped in the tags – the book's own folder was taken for the author's
+    /// and the proposal pointed into itself. Nothing is guessed; the preview asks to match the book again.
+    #[test]
+    fn swapped_tags_are_not_guessed_from_and_the_own_folder_is_no_authors() {
+        let root = tmp("swapped");
+        let book = |path: &str, title: &str, author: &str| json!({"path": path, "title": title, "authors": [author]});
+        let books = [
+            book(
+                "Paul Autor - Der grüne Schlüssel",
+                "Der grüne Schlüssel - CD 01",
+                "Der grüne Schlüssel - Paul Autor",
+            ),
+            // the same words as the folder, but nothing swapped: still not into itself
+            book("Tom Autor - Buch", "Etwas Anderes", "Buch - Tom Autor"),
+            // one word only says nothing about a swap
+            book("Anna Autorin - Anna", "Anna", "Anna Autorin"),
+        ];
+        for b in &books {
+            std::fs::create_dir_all(root.join(s(b, "path"))).unwrap();
+        }
+        let place = |e: &Value| filing::destination(&root, e, "", "", None).0;
+        let got: Vec<(String, String, Option<&str>)> = propose(&books, &HashSet::new(), &root, &place)
+            .into_iter()
+            .map(|m| (m.path, m.target, m.conflict.map(|c| c.0)))
+            .collect();
+        let want = |p: &str, to: &str, why| (p.to_string(), to.to_string(), why);
+        assert_eq!(
+            got,
+            [
+                want("Anna Autorin - Anna", "Anna Autorin/Anna", None),
+                want("Paul Autor - Der grüne Schlüssel", "", Some("swapped")),
+                want("Tom Autor - Buch", "Buch - Tom Autor/Etwas Anderes", None),
+            ]
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn odd_folders_go_to_the_place_the_template_names() {
         let root = tmp("odd");
@@ -593,6 +761,18 @@ mod tests {
         assert!(move_folder(&root.join("missing"), &root.join("new")).is_err());
         assert!(!root.join("new").exists());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn series_and_number_are_named_once() {
+        let once = |title| series_once(title, "Walter Muster", "04");
+        assert_eq!(once("Herbstfrühling (Walter Muster 4)"), "Herbstfrühling");
+        assert_eq!(once("Herbstfrühling (Ungekürzt)"), "Herbstfrühling (Ungekürzt)");
+        assert_eq!(
+            once("Herbstfrühling (Walter Muster 5)"),
+            "Herbstfrühling (Walter Muster 5)"
+        );
+        assert_eq!(series_once("Buch (Die Reihe)", "Die Reihe", ""), "Buch (Die Reihe)");
     }
 
     #[test]

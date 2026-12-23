@@ -93,6 +93,12 @@ second tap turns the direction around. Everything else a book offers is in its "
 **Selection:** the tick on the cover picks a book, *All (N)* every match of the search and the filter. For the selection
 there are *Chapters* (preview), *Add* and *Delete*.
 
+**Folder** (a sixth tile, admins): books whose folder is named or placed wrong – a translator among the authors, a
+heap such as "Div", author and title in one folder. The preview shows where each book is and where it would go; what
+cannot move comes first and says why (something is at the target already, or author and title are swapped in the book's
+details – then *Match again*). Only the ticked books move, never over anything. Moving many takes a while on a network
+share: it goes on in the background when the window is closed and over a restart, and the tile area shows how far it is.
+
 **Own cover** (in the "⋯" menu of every M4B book): your own picture (JPEG/PNG) for books nobody offers a cover for. It becomes
 `cover.jpg`/`cover.png` in the book folder and the picture inside the M4B; all other tags stay.
 

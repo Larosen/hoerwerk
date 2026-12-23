@@ -133,9 +133,27 @@ fn without_unabridged(title: &str) -> (String, bool) {
 /// Folders people sort books into that are no author.
 pub fn is_catch_all(folder: &str) -> bool {
     matches!(
-        folder.trim().to_lowercase().as_str(),
+        folder.trim().trim_end_matches('.').to_lowercase().as_str(),
         "div" | "misc" | "sonstige" | "sonstiges" | "unsortiert" | "unsorted"
     )
+}
+
+thread_local! {
+    static QUIET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Runs `f` without telling open pages about each change it makes to the index: a job over many books tells them once,
+/// at its end – each event made every page load its list and tiles again.
+pub fn quietly<T>(f: impl FnOnce() -> T) -> T {
+    // set back also when `f` panics: the thread may go on, and everything after would stay silent
+    struct Loud(bool);
+    impl Drop for Loud {
+        fn drop(&mut self) {
+            QUIET.set(self.0);
+        }
+    }
+    let _loud = Loud(QUIET.replace(true));
+    f()
 }
 
 /// Told the folder of a book Hörwerk took out of the library.
@@ -179,7 +197,7 @@ fn strs(v: &Value) -> Vec<String> {
 /// The version of the book's picture file – when it was last changed (in milliseconds: two covers chosen within one
 /// second are two) plus its size (for file systems that keep whole seconds only): part of the cover's address, so a
 /// new cover is fetched instead of the one the browser kept.
-fn cover_version(folder: &Path) -> u64 {
+pub(crate) fn cover_version(folder: &Path) -> u64 {
     COVER_FILES
         .iter()
         .find_map(|n| {
@@ -437,7 +455,7 @@ impl LibraryIndex {
     }
 
     fn changed(&self) {
-        if let Some(f) = self.notify.get() {
+        if let Some(f) = self.notify.get().filter(|_| !QUIET.get()) {
             f();
         }
     }
@@ -693,6 +711,7 @@ impl LibraryIndex {
             "series": book["series"].clone(), "series_position": book["series_position"].clone(), "format": "m4b",
             "v": ENTRY_VERSION, "names": names_of(&author_refs), "narrators": strs(&book["narrators"]),
             "cover": has_cover_file(folder) || media::read_book(dest_file)["_cover"].as_bool().unwrap_or(false),
+            "cover_v": cover_version(folder),
         });
         {
             let mut st = self.lock();
@@ -784,6 +803,11 @@ impl LibraryIndex {
     // -- lookups -------------------------------------------------------------------------------------
     pub fn entries(&self) -> Vec<Value> {
         self.lock().entries.values().cloned().collect()
+    }
+
+    /// The folders of all books.
+    pub fn paths(&self) -> Vec<String> {
+        self.lock().entries.keys().cloned().collect()
     }
 
     pub fn entry(&self, rel: &str) -> Option<Value> {
@@ -1485,6 +1509,22 @@ fn entry(folder: &Path, rel: &str, audio: &[String], mtime: f64) -> Value {
 
 #[cfg(test)]
 mod tests {
+    /// Seen in a library: the author tag "div." made "div/Sammlung" the proposed place for "Div/Sammlung".
+    #[test]
+    fn a_heap_is_a_heap_with_or_without_a_full_stop() {
+        for name in ["Div", "Div.", "div.", " DIV. ", "Misc.", "Sonstige"] {
+            assert!(super::is_catch_all(name), "{name}");
+        }
+        for name in ["Diva", "Diverse", "Miss C.", "Vera Sonstig"] {
+            assert!(!super::is_catch_all(name), "{name}");
+        }
+    }
+    #[test]
+    fn quiet_ends_also_with_a_panic() {
+        assert!(std::panic::catch_unwind(|| super::quietly(|| panic!("boom"))).is_err());
+        assert!(!super::QUIET.get());
+    }
+
     #[test]
     fn a_book_in_a_folder_of_its_own_inside_another_book_is_not_part_of_it() {
         let dir = std::env::temp_dir().join(format!("hw-nested-{}", std::process::id()));

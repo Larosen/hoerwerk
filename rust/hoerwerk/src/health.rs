@@ -623,7 +623,7 @@ impl Health {
             .collect();
         json!({"running": self.running.load(Ordering::SeqCst), "done": done, "total": total, "checked": n,
                "books": known.len(), "tiles": tiles, "autofix": app.autofix.status(),
-               "chapters": app.renamer.status(), "enrich": app.enricher.status()})
+               "chapters": app.renamer.status(), "enrich": app.enricher.status(), "folders": app.mover.status()})
     }
 
     /// The books that are there twice (in the library, or inside their own folder): the "Doppelt" tile.
