@@ -1271,12 +1271,20 @@ impl Requests {
             ];
             return self.note_search(app, rid, &waits, note);
         }
+        // the first search of a request asks the indexers themselves (an older book is not in their newest releases),
+        // until the ones in feed mode have really answered; the repeated ones search their daily copy
+        // (a request that only waited while downloads were switched off counts as not searched yet)
+        let direct = req["last_search"].is_null() || req["waiting_noted"] == true || req["ask_direct"] == true;
         if !app.usenet.has_indexers() {
             let none = json!(t("Noch kein Indexer eingerichtet", &[]));
             return self.note_search(
                 app,
                 rid,
-                &[("last_search", json!(now())), ("error", none)],
+                &[
+                    ("last_search", json!(now())),
+                    ("error", none),
+                    ("ask_direct", json!(direct)),
+                ],
                 String::new(),
             );
         }
@@ -1291,6 +1299,7 @@ impl Requests {
                 ("last_search", json!(now())),
                 ("error", Value::Null),
                 ("pack_noted", json!(release)),
+                ("ask_direct", json!(direct)),
             ];
             return self.note_search(app, rid, &comes, note);
         }
@@ -1298,10 +1307,6 @@ impl Requests {
             self.editions_of(app, &mut req);
             req = self.keep_editions(app, rid, &req).ok()?;
         }
-        // the first search of a request asks the indexers themselves (an older book is not in their newest releases);
-        // the repeated ones search the daily copy of the indexers in feed mode
-        // (a request that only waited while downloads were switched off counts as not searched yet)
-        let direct = req["last_search"].is_null() || req["waiting_noted"] == true;
         let (mut ranked, queries, errors, resting) = match Self::find(app, &req, None, direct) {
             Ok(x) => x,
             Err(e) => {
@@ -1312,7 +1317,11 @@ impl Requests {
                         text_of(&req["book"]["title"])
                     ),
                 );
-                let failed = [("last_search", json!(now())), ("error", json!(e.to_string()))];
+                let failed = [
+                    ("last_search", json!(now())),
+                    ("error", json!(e.to_string())),
+                    ("ask_direct", json!(direct)),
+                ];
                 return self.note_search(app, rid, &failed, String::new());
             }
         };
@@ -1324,6 +1333,15 @@ impl Requests {
                 r["verdict"]["reason"] = json!(t("gesperrt (Download oder Import ging schief)", &[]));
             }
         }
+        // a feed indexer that failed or rested has not been asked yet: its copy alone would never find an old book
+        let ask_direct = match direct {
+            true => app
+                .usenet
+                .feed_names()
+                .iter()
+                .any(|n| resting.contains(n) || errors.iter().any(|e| e.starts_with(n.as_str()))),
+            false => req["ask_direct"] == true,
+        };
         let fits = ranked.iter().filter(|r| r["verdict"]["ok"] == true).count();
         let have = req["upgrade"]["have"].clone();
         // a better release for a book that is there: automatically only what is clearly better
@@ -1348,6 +1366,7 @@ impl Requests {
             ("found", json!(good.len())),
             ("seen", json!(ranked.len())),
             ("queries", json!(queries)),
+            ("ask_direct", json!(ask_direct)),
         ];
         if good.is_empty() && fits > 0 && !have.is_null() {
             let note = t(
@@ -2627,5 +2646,32 @@ mod tests {
         e.app.requests.tick(&e.app);
         assert_eq!(e.get(rid)["blocked"], json!([NAME]));
         assert_eq!(e.calls("name=delete"), 2);
+    }
+
+    #[test]
+    fn a_feed_indexer_is_asked_itself_until_it_answered() {
+        let e = env("feeddown", true);
+        e.fake.lock().unwrap().releases = vec![NAME.into()];
+        e.fake.lock().unwrap().indexer_down = true;
+        let rid = e.request("searching", searching());
+        e.app.requests.search(&e.app, rid);
+        assert!(e.get(rid)["error"].is_string());
+        // the daily copy of a book older than the newest releases never has it
+        e.fake.lock().unwrap().indexer_down = false;
+        e.fake.lock().unwrap().calls.clear();
+        e.app.requests.search(&e.app, rid);
+        assert!(e.calls("q=") > 0, "{:?}", e.fake.lock().unwrap().calls);
+    }
+
+    #[test]
+    fn an_answered_feed_indexer_is_then_read_from_its_copy() {
+        let e = env("feedup", true);
+        let rid = e.request("searching", searching());
+        e.app.requests.search(&e.app, rid);
+        assert!(e.calls("q=") > 0, "the first search asks the indexer itself");
+        e.app.requests.search(&e.app, rid);
+        e.fake.lock().unwrap().calls.clear();
+        e.app.requests.search(&e.app, rid);
+        assert_eq!(e.calls("q="), 0, "from then on the daily copy");
     }
 }

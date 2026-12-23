@@ -1312,6 +1312,16 @@ impl Usenet {
         self.configured()["indexers"].as_u64().unwrap_or(0) > 0
     }
 
+    /// The indexers that are searched on their daily copy.
+    pub fn feed_names(&self) -> Vec<String> {
+        self.tiers()
+            .into_iter()
+            .flatten()
+            .filter(|i| i.feed)
+            .map(|i| i.name)
+            .collect()
+    }
+
     pub fn has_sab(&self) -> bool {
         self.configured()["sab"].as_bool().unwrap_or(false)
     }
