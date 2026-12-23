@@ -265,5 +265,41 @@ class TakenBack(FilesTest):
         self.assertBack()
 
 
+class Broken(FilesTest):
+    """A file that cannot be read, or that is less than it claims: the job fails and says which – it is never left
+    out quietly while the originals are cleared away."""
+
+    TAGS = {"artist": "Frida Autorin", "album_artist": "Frida Autorin", "album": "Kaputt", "genre": "Hörbuch"}
+
+    def download(self, name: str, make) -> dict:
+        tmp = os.path.join(self.s.dir, ".incoming", name)
+        tone(os.path.join(tmp, "01.mp3"), tags=self.TAGS)
+        make(tmp)
+        self.before = inventory(tmp)
+        os.rename(tmp, os.path.join(self.s.inbox, name))
+        self.s.scan_now()
+        return self.job(name)
+
+    def assertKept(self, job: dict) -> None:
+        self.assertEqual(job["status"], "failed", job)
+        self.assertFalse(self.before - inventory(self.s.inbox), "originals are gone")
+        self.assertFalse([f for _, _, files in os.walk(self.s.library) for f in files if f.endswith(".m4b")])
+
+    def test_an_unreadable_file_fails_the_book(self):
+        def junk(tmp):
+            with open(os.path.join(tmp, "02.mp3"), "wb") as fh:
+                fh.write(os.urandom(4000))
+        job = self.download("Frida Autorin - Kaputt", junk)
+        self.assertKept(job)
+        self.assertIn("02.mp3", job["error"])
+
+    def test_a_cut_off_file_fails_the_book(self):
+        def cut(tmp):
+            path = os.path.join(tmp, "02.mp3")
+            tone(path, 60, self.TAGS)
+            os.truncate(path, os.path.getsize(path) // 3)  # its header still promises a minute
+        self.assertKept(self.download("Frida Autorin - Kurz", cut))
+
+
 if __name__ == "__main__":
     unittest.main()

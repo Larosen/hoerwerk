@@ -1922,7 +1922,6 @@ impl Pipeline {
             && j.matched.is_none()
             && j.hints["request_conflict"].is_null()
             && j.duplicate.is_none()
-            && j.taken.is_none() // taken back to be corrected: a person picks
     }
 
     pub fn choose(&self, app: &Arc<App>, id: &str, cand_id: &str, asin: &str, region: &str) -> Res<JobRef> {
@@ -3081,6 +3080,7 @@ impl Pipeline {
         for n in skip_notes(&dups) {
             slot.lock().info(&n);
         }
+        Self::all_readable(&folder, &files)?;
         let suspicious = suspicious_files(&source);
         let infos: Vec<Value> = files.iter().map(|f| probe_cached(&folder.join(f))).collect();
         let duration: f64 = infos.iter().map(|i| i["duration"].as_f64().unwrap_or(0.0)).sum();
@@ -4096,10 +4096,72 @@ impl Pipeline {
         }
     }
 
+    /// A file ffprobe cannot read stops the book and is named – left out quietly, the book would be filed without
+    /// it and its original cleared away. (A file of nothing but tags is a stub, see `without_stubs`.)
+    fn all_readable(folder: &Path, files: &[String]) -> Res<()> {
+        let bad: Vec<&str> = files
+            .iter()
+            .filter(|f| {
+                let path = folder.join(f);
+                probe_cached(&path)["unreadable"] == true && !media::tags_only(&path)
+            })
+            .map(String::as_str)
+            .take(3)
+            .collect();
+        if bad.is_empty() {
+            return Ok(());
+        }
+        Err(PipeError::Failed(t(
+            "Datei nicht lesbar: {files}",
+            &[("files", &bad.join(", "))],
+        )))
+    }
+
+    /// What was built is not shorter than what it was built from: a file that ends early (a broken download) would
+    /// otherwise be filed, and its original cleared away.
+    fn check_length(folder: &Path, files: &[String], made: &Path) -> Res<()> {
+        let length = probe_cached(made)["duration"].as_f64().unwrap_or(0.0);
+        let parts: f64 = files
+            .iter()
+            .map(|f| probe_cached(&folder.join(f))["duration"].as_f64().unwrap_or(0.0))
+            .sum();
+        let short = |sum: f64| length + (sum * 0.01).max(5.0) < sum;
+        if !short(parts) {
+            return Ok(());
+        }
+        // some files only guess their length: count what they really hold before calling anything missing
+        let real: f64 = files
+            .iter()
+            .map(|f| {
+                let path = folder.join(f);
+                let info = probe_cached(&path);
+                let stated = info["duration"].as_f64().unwrap_or(0.0);
+                let rate = info["sample_rate"].as_i64().unwrap_or(0);
+                if !media::length_is_a_guess(&path) {
+                    return stated;
+                }
+                let samples = match info["audio_codec"].as_str() {
+                    Some("mp3") if rate <= 24_000 => 576.0,
+                    Some("mp3") => 1152.0,
+                    _ => 1024.0,
+                };
+                encoder::packet_seconds(&path, samples, rate).unwrap_or(stated)
+            })
+            .sum();
+        if !short(real) {
+            return Ok(());
+        }
+        let minutes = |secs: f64| crate::settings::number((secs / 6.0).round() / 10.0);
+        Err(PipeError::Failed(t(
+            "Die M4B ist kürzer als die Dateien ({made} statt {parts} Minuten) – vermutlich ist eine Datei unvollständig",
+            &[("made", &minutes(length)), ("parts", &minutes(real))],
+        )))
+    }
+
     /// Files without any sound (an empty "Opening Credits" chapter of a split download, a stub with only tags) are
-    /// left out – the book is built from the files that have sound, with their names. Only files that are
-    /// shorter than two seconds count as stubs, and only when other files do have sound; a long file that cannot
-    /// be read still stops the book.
+    /// left out – the book is built from the files that have sound, with their names. Only files that were read and
+    /// are shorter than two seconds (or hold nothing but tags) count as stubs, and only when other files do have
+    /// sound.
     fn without_stubs(
         folder: &Path,
         files: Vec<String>,
@@ -4110,6 +4172,9 @@ impl Pipeline {
             .iter()
             .map(|f| {
                 let i = probe_cached(&folder.join(f));
+                if i["unreadable"] == true {
+                    return media::tags_only(&folder.join(f));
+                }
                 i["sample_rate"].as_i64().unwrap_or(0) == 0 && i["duration"].as_f64().unwrap_or(0.0) < 2.0
             })
             .collect();
@@ -4189,6 +4254,7 @@ impl Pipeline {
                 }
             }
         }
+        Self::all_readable(&folder, &files)?;
         let (files, chapter_names) = Self::without_stubs(&folder, files, chapter_names, slot);
         let first = folder.join(&files[0]);
         let single = files.len() == 1
@@ -4266,6 +4332,7 @@ impl Pipeline {
                 "info",
             );
         }
+        Self::check_length(&folder, &files, &out)?;
         let d = probe_cached(&out)["duration"].as_f64().filter(|d| *d != 0.0);
         let cover = if source.is_dir() {
             encoder::find_cover(&folder)

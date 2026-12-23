@@ -487,15 +487,15 @@ fn chapter_list(
     (chapters, repetitive)
 }
 
-/// Exact length of a raw AAC segment: packets x 1024 samples.
-fn adts_seconds(path: &Path, rate: i64) -> f64 {
+/// What a file really holds: its audio packets x the samples each stands for (None: it cannot be counted).
+pub fn packet_seconds(path: &Path, samples: f64, rate: i64) -> Option<f64> {
     let args = s(&[
         "-v",
         "error",
         "-protocol_whitelist",
         "file",
         "-format_whitelist",
-        "aac",
+        "aac,mp3",
         "-count_packets",
         "-select_streams",
         "a:0",
@@ -510,16 +510,20 @@ fn adts_seconds(path: &Path, rate: i64) -> f64 {
     let out = command(&ffprobe_bin(), &args, &[path], &[], "")
         .ok()
         .and_then(|a| media::run_output(&a, Duration::from_secs(600)));
-    match out.and_then(|(_, o, _)| {
+    out.and_then(|(_, o, _)| {
         String::from_utf8_lossy(&o)
             .trim()
             .split(',')
             .next()
             .and_then(|x| x.parse::<f64>().ok())
-    }) {
-        Some(packets) => packets * 1024.0 / rate as f64,
-        None => probe_cached(path)["duration"].as_f64().unwrap_or(0.0),
-    }
+    })
+    .filter(|_| rate > 0)
+    .map(|packets| packets * samples / rate as f64)
+}
+
+/// Exact length of a raw AAC segment: packets x 1024 samples.
+fn adts_seconds(path: &Path, rate: i64) -> f64 {
+    packet_seconds(path, 1024.0, rate).unwrap_or_else(|| probe_cached(path)["duration"].as_f64().unwrap_or(0.0))
 }
 
 struct TempDir(PathBuf);
@@ -571,17 +575,18 @@ pub fn merge_to_m4b(
         return fail(t("Keine Audiodateien gefunden", &[]));
     }
     let all_infos: Vec<Value> = files.iter().map(|f| probe_cached(&folder.join(f))).collect();
-    // files without an audio track ("00 - Opening Credits.m4b" that holds only a cover) are left out, not fatal
-    let keep: Vec<usize> = (0..files.len())
-        .filter(|i| all_infos[*i]["sample_rate"].as_i64().unwrap_or(0) != 0)
+    // empty stubs are left out before (`without_stubs`): a file without sound here is one that is missing
+    let silent: Vec<&str> = files
+        .iter()
+        .zip(&all_infos)
+        .filter(|(_, i)| i["sample_rate"].as_i64().unwrap_or(0) == 0)
+        .map(|(f, _)| f.as_str())
+        .take(3)
         .collect();
-    if keep.is_empty() {
-        let bad: Vec<&str> = files.iter().map(String::as_str).take(3).collect();
-        return fail(t("Keine Tonspur in: {files}", &[("files", &bad.join(", "))]));
+    if !silent.is_empty() {
+        return fail(t("Keine Tonspur in: {files}", &[("files", &silent.join(", "))]));
     }
-    let files: Vec<String> = keep.iter().map(|i| files[*i].clone()).collect();
-    let files = files.as_slice();
-    let infos: Vec<Value> = keep.iter().map(|i| all_infos[*i].clone()).collect();
+    let infos = all_infos;
     let paths: Vec<PathBuf> = files.iter().map(|f| folder.join(f)).collect();
     let codecs: HashSet<&str> = infos.iter().map(|i| i["audio_codec"].as_str().unwrap_or("")).collect();
     let shapes: HashSet<(i64, i64)> = infos
