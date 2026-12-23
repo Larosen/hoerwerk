@@ -89,6 +89,7 @@ test("Verschieben im Hintergrund: Fortschritt im Fenster und in der Kachel, auch
   await expect(d.locator(".folder-run")).toContainText("1 von 2 verschoben");
   await d.locator("#foldersCancel").click();
   await expect(page.locator(".tiles-head")).toContainText("Verschiebt Ordner 1/2");
+  await page.waitForTimeout(2500);                                   // what the page had set out to load before
   const lists = state.lists;
   await page.waitForTimeout(3500);                                   // two looks at the progress
   expect(state.lists).toBe(lists);                                   // the list is not loaded again for every book
