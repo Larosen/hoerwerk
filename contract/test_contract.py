@@ -23,7 +23,7 @@ import unittest
 import urllib.parse
 from typing import Optional
 
-from harness import ADMIN, OWN, ROOT, Client, FakeAnswer, FakeIdP, FakeMediaServers, FakeUsenet, Server, deliver, quote, tone
+from harness import ADMIN, OWN, ROOT, Client, FakeAnswer, FakeIdP, FakeMediaServers, FakeTelegram, FakeUsenet, Server, deliver, quote, tone
 
 ROUTES = json.load(open(os.path.join(os.path.dirname(__file__), "routes.json"), encoding="utf-8"))["routes"]
 FIXTURE_DB = os.path.join(os.path.dirname(__file__), "fixtures", "hoerwerk-7.13.db")
@@ -815,6 +815,174 @@ class SettingsSaves(ContractTest):
             self.admin.call("PUT", "/api/sources", {"indexers": [], "sab": {}, "abs": {"url": ""}, "plex": {"url": ""}})
             refused.close()
             broken.close()
+
+
+class Telegram(unittest.TestCase):
+    """Notifications over a Telegram bot, beside ntfy or alone."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.fake = FakeTelegram()
+        cls.server = Server(env={"TELEGRAM_API": cls.fake.url}).start()
+        cls.admin = Client(cls.server, **ADMIN)
+        cls.admin.call("POST", "/api/users", {**FAMILY, "role": "user"})
+        cls.admin.call("PUT", "/api/settings", {"log_debug": True, "public_url": "https://hoerwerk.example.de",
+                                                    "request_quota": 100})
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.server.cleanup()
+        cls.fake.close()
+
+    def setUp(self):
+        self.put(url="", topic="", telegram_token=self.fake.TOKEN, telegram_chat="4711", priority=3)
+        self.fake.calls.clear()
+        self.fake.updates, self.fake.busy, self.fake.webhook, self.fake.page = [], 0, False, False
+
+    def put(self, expect=200, **fields):
+        return self.admin.call("PUT", "/api/notify", fields, expect=expect)
+
+    def refused(self, **fields):
+        status, body = self.put(expect=None, **fields)
+        self.assertEqual(status, 400, body)
+        return body["field"], body["error"]
+
+    def try_it(self):
+        r = self.admin.call("POST", "/api/notify/test", {"channel": "telegram"})
+        return r["ok"], r["message"]
+
+    def ask_for(self, who: Client, title: str) -> dict:
+        return who.call("POST", "/api/requests", {"book": {"title": title, "authors": ["Theodor <Storm> & Co"], "language": "german"}})
+
+    def test_a_message_arrives_with_its_link_and_only_text(self):
+        """Names come from tags and shops: they must not become markup, and nothing in them may break the message."""
+        self.ask_for(Client(self.server, **FAMILY), "Der <b>Schimmelreiter")
+        body = self.admin.wait(self.fake.sent, 10, what="message about the new request")[0]
+        self.assertEqual((body["chat_id"], body["parse_mode"], body["disable_notification"]), (4711, "HTML", False))
+        self.assertIn("<b>", body["text"].split("\n")[0])
+        self.assertIn("Der &lt;b&gt;Schimmelreiter", body["text"])
+        self.assertIn("Theodor &lt;Storm&gt; &amp; Co", body["text"])
+        self.assertRegex(body["text"], r'<a href="https://hoerwerk\.example\.de/requests\?id=\d+">In Hörwerk öffnen</a>$')
+        self.assertTrue(body["link_preview_options"]["is_disabled"])
+
+    def test_the_token_never_shows(self):
+        """Telegram wants the token in the address: neither the log (debug on) nor an answer may repeat it."""
+        self.assertEqual(self.try_it(), (True, "Testnachricht gesendet"))
+        config = self.admin.get("/api/notify")
+        self.assertEqual((config["telegram_token_set"], config["telegram_chat"], config["telegram_configured"]), (True, "4711", True))
+        secret = self.fake.TOKEN.split(":")[1]
+        for where in (json.dumps(config), json.dumps(self.admin.get("/api/logs")), self.server.output(),
+                      json.dumps(self.admin.get("/api/settings/export?keys=1"))):
+            self.assertNotIn(secret, where)
+        self.assertIn("sendMessage", self.server.output(), "the debug log does list the call")
+
+    def test_every_refusal_says_what_to_do(self):
+        for chat, words in ((1, "Chat nicht gefunden"), (self.fake.BLOCKED, "darf dir nicht schreiben"), (self.fake.MOVED, "-1001234")):
+            self.put(telegram_chat=str(chat))
+            ok, message = self.try_it()
+            self.assertFalse(ok)
+            self.assertIn(words, message)
+            self.assertNotIn("Bad Request", message)
+        self.put(telegram_token="123456:ein-anderer-token-der-nicht-stimmt", telegram_chat="4711")
+        self.assertEqual(self.try_it(), (False, "Telegram: Der Bot-Token stimmt nicht"))
+        self.fake.page = True
+        self.assertEqual(self.try_it()[0], False)
+
+    def test_fields_are_checked_and_an_empty_chat_switches_it_off(self):
+        for token in ("abc", "123456:zu kurz", "123456:../../getMe?x=aaaaaaaaaaaaaaaaaaaa"):
+            self.assertEqual(self.refused(telegram_token=token)[0], "telegram_token")
+        for chat in ("Anna", "12 34", "@x", "@ä-gruppe", "-"):
+            self.assertEqual(self.refused(telegram_chat=chat)[0], "telegram_chat")
+        self.assertEqual(self.admin.get("/api/notify")["telegram_chat"], "4711", "a refused change stores nothing")
+        self.put(telegram_chat=" @hoerbuch_kanal ")
+        self.assertEqual(self.try_it()[0], True)
+        self.assertEqual(self.fake.sent()[-1]["chat_id"], "@hoerbuch_kanal")
+        off = self.put(telegram_chat="")
+        self.assertEqual((off["telegram_configured"], off["telegram_token_set"]), (False, False))
+        self.assertEqual(self.refused(telegram_chat="4711")[0], "telegram_token")     # a chat alone reaches nobody
+        half = self.put(telegram_token=self.fake.TOKEN)                                # the token first, the chat later
+        self.assertEqual((half["telegram_configured"], half["telegram_token_set"]), (False, True))
+
+    def test_finding_the_chat(self):
+        person = {"id": 4711, "type": "private", "first_name": "Anna", "last_name": "Muster"}
+        group = {"id": -100200, "type": "supergroup", "title": "Familie <3"}
+        self.fake.updates = [{"update_id": 1, "message": {"chat": person, "text": "/start"}},
+                             {"update_id": 2, "my_chat_member": {"chat": group}},
+                             {"update_id": 3, "message": {"chat": person, "text": "Hallo"}},
+                             {"update_id": 4, "poll": {}}]
+        found = self.admin.call("POST", "/api/notify/telegram/chats", {})              # with the stored token
+        self.assertEqual(found["bot"], "hoerwerk_test_bot")
+        self.assertEqual(found["chats"], [{"id": "4711", "name": "Anna Muster", "group": False},
+                                          {"id": "-100200", "name": "Familie <3", "group": True}])
+        # a typed token counts before the stored one, and is not stored by looking
+        status, body = self.admin.call("POST", "/api/notify/telegram/chats", {"telegram_token": "123456:ein-anderer-token-der-nicht-stimmt"},
+                                       expect=None)
+        self.assertEqual((status, body["field"]), (400, "telegram_token"))
+        self.assertEqual(self.try_it()[0], True)
+        self.fake.webhook = True
+        status, body = self.admin.call("POST", "/api/notify/telegram/chats", {}, expect=None)
+        self.assertEqual(status, 400)
+        self.assertIn("anderes Programm", body["error"])
+
+    def test_a_busy_telegram_loses_nothing(self):
+        """Many books at once: Telegram asks for a pause – the messages come after it, in their order."""
+        self.fake.busy = 2
+        eva = Client(self.server, **FAMILY)
+        for n in range(3):
+            self.ask_for(eva, f"Wunsch Nummer {n}")
+        self.admin.wait(lambda: len(self.fake.sent()) >= 5, 15, what="3 messages after 2 refusals")
+        self.assertEqual([re.search(r"Wunsch Nummer \d", b["text"])[0] for b in self.fake.sent()[2:]],
+                         [f"Wunsch Nummer {n}" for n in range(3)])
+
+    def test_broken_ntfy_does_not_touch_telegram(self):
+        ntfy = FakeAnswer(403)
+        try:
+            self.put(url=ntfy.url, topic="familie")
+            self.ask_for(Client(self.server, **FAMILY), "Zwei Wege")
+            self.admin.wait(lambda: self.fake.sent() and self.admin.get("/api/notify")["last_error"], 10, what="both ways tried")
+            config = self.admin.get("/api/notify")
+            self.assertEqual((config["last_error"], config["telegram_error"]),
+                             ("ntfy: Zugang abgelehnt – Token oder Passwort prüfen", None))
+            by = {c["id"]: c for c in self.admin.get("/api/diagnostics")["checks"]}
+            self.assertEqual((by["ntfy"]["status"], by["ntfy"]["title"]), ("error", "ntfy: Zugang abgelehnt – Token oder Passwort prüfen"))
+            self.assertEqual((by["telegram"]["status"], by["telegram"]["title"]), ("ok", "Telegram eingerichtet"))
+        finally:
+            ntfy.close()
+        self.put(url="", topic="")
+        ids = [c["id"] for c in self.admin.get("/api/diagnostics")["checks"]]
+        self.assertNotIn("ntfy", ids, "Telegram alone is enough: no hint about a missing ntfy")
+
+    def test_quiet_messages_and_a_link_in_the_home_network(self):
+        self.put(priority=2, app_url="http://tower:8080")
+        try:
+            self.assertTrue(self.try_it()[0])
+            self.ask_for(Client(self.server, **FAMILY), "Leise")
+            body = self.admin.wait(lambda: [b for b in self.fake.sent() if "Leise" in b["text"]], 10, what="message")[0]
+            self.assertTrue(body["disable_notification"])
+            # Telegram makes no link of a name without a dot: the address stays readable instead
+            self.assertRegex(body["text"], r"\nhttp://tower:8080/requests\?id=\d+$")
+        finally:
+            self.put(app_url="")
+
+    def test_everyone_has_their_own_chat(self):
+        eva = Client(self.server, **FAMILY)
+        prefs = eva.get("/api/auth/prefs")
+        self.assertEqual((prefs["telegram_chat"], prefs["telegram"], prefs["ntfy_server"]), ("", True, False))
+        status, _ = eva.call("PUT", "/api/auth/prefs", {"telegram_chat": "mein chat"}, expect=None)
+        self.assertEqual(status, 400)
+        self.assertEqual(eva.call("PUT", "/api/auth/prefs", {"telegram_chat": "815"})["telegram_chat"], "815")
+        tried = eva.call("POST", "/api/auth/prefs/test", {"telegram_chat": "816"})
+        self.assertTrue(tried["ok"], tried)
+        self.assertEqual(self.fake.sent()[-1]["chat_id"], 816)
+        blocked = eva.call("POST", "/api/auth/prefs/test", {"telegram_chat": str(self.fake.BLOCKED)})
+        self.assertFalse(blocked["ok"])
+        rid = self.ask_for(eva, "Abgelehntes Buch")["id"]
+        self.admin.call("POST", f"/api/requests/{rid}/decline", {"reason": "Haben wir schon"})
+        own = self.admin.wait(lambda: [b for b in self.fake.sent() if b["chat_id"] == 815], 10, what="message to the requester")[0]
+        self.assertIn("Abgelehntes Buch", own["text"])
+        self.assertIn(f"/requests?id={rid}", own["text"])
+        self.put(telegram_chat="")
+        self.assertFalse(eva.get("/api/auth/prefs")["telegram"])
 
 
 class System(ContractTest):
@@ -3453,7 +3621,7 @@ class Robustness(unittest.TestCase):
               "kind", "target_id", "user_id", "token", "code", "issuer", "client_id", "client_secret", "indexers", "sab",
               "action", "choice", "release", "guid", "series", "book", "books", "works", "auto", "reason", "text",
               "address", "category", "nzb", "files", "size", "offset", "limit", "keys", "settings", "sources", "theme", "paper",
-              "moves", "target")
+              "moves", "target", "telegram_token", "telegram_chat", "channel")
     WRONG = ([], {}, 12345678901234567890, -1, True, None, 1.5, "x")
     ODD = ("", "\u0000", "../../../etc/passwd", "<script>alert(1)</script>", "ä😀\u202e", " " * 50, "%00", "-1", "1e309")
     IDS = ("0", "-1", "99999999999999999999", "abc", "%2e%2e", "%00", "%C3%A4", "x" * 300)

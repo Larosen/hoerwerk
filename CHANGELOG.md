@@ -7,6 +7,7 @@ What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`)
 
 ### Added
 - **A *Folder* task under *To tidy up*:** it lists books whose folder is wrong because of how another tool named it – a translator among the authors, a Windows short name ("NEBOA1~T"), a stray backslash, a heap like "Div", or author and title in one folder. A preview shows where each book is and where it would go; only the books you confirm are moved, and nothing is ever overwritten. *Fine as it is* takes a folder off the list for good.
+- **Notifications over Telegram:** beside ntfy or instead of it, through a bot of your own. *Settings → Notifications* leads through it, *Find chat* spares you looking up the chat ID, and everyone can enter their own chat under *Account* to hear about their requests. A wrong token, a blocked bot or a moved group is said in words; when many messages come at once, they wait for Telegram's pause instead of getting lost.
 - **One ASIN on two different books is reported** under *Match*: "True Crime Neuseeland" and "True Crime Neuseeland 2" cannot both be the same title at Audible.
 
 ### Changed
@@ -24,6 +25,7 @@ What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`)
 - **A book you have in another edition is no longer suggested** in *Discover* – also when the library's title carries the subtitle and the shop's does not.
 - **"(Ungekürzt)" is no longer part of a title** in the library; the detail view shows it as the edition. A backslash left over from tags ("Name\") is no longer part of an author's name.
 - **A failed job is shown as failed once its files lie in `_failed`:** it said so a moment earlier, so *Try again* could be pressed while the folder was still being moved.
+- **An ntfy error in the system check** no longer says "ntfy: ntfy: …".
 - **Unsaved settings are no longer lost silently:** leaving a settings page with changes – for another area or page, with *Back* or by closing the tab – now asks first.
 - **Accounts on narrower screens:** *Password* and *Delete account* were cut off; where the table does not fit, each account is now a card of its own.
 - **Indexer fields at laptop widths:** name, address and key were squeezed until they were unreadable. They now stack by the space they have.

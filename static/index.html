@@ -222,7 +222,7 @@
         <a href="/settings/transfers" data-section="transfers">Downloads <small>Laufende Downloads, Verlauf aufräumen</small></a>
         <a href="/settings/services" data-section="services">Audiobookshelf &amp; Plex <small>Bibliothek nach dem Ablegen neu einlesen</small></a>
         <a href="/settings/discover" data-section="discover">Entdecken &amp; Anfragen <small>Qualität, Monatslimit</small></a>
-        <a href="/settings/notify" data-section="notify">Benachrichtigungen <small>Push-Nachrichten über ntfy</small></a>
+        <a href="/settings/notify" data-section="notify">Benachrichtigungen <small>Push-Nachrichten über ntfy oder Telegram</small></a>
         <a href="/settings/users" data-section="users">Konten <small>Familie, Rechte, Einladungen</small></a>
         <a href="/settings/security" data-section="security">Anmeldung &amp; Sicherheit <small>Zweitfaktor, Sperren, OpenID Connect</small></a>
         <a href="/stats">Statistik <small>Wer wie viel angefragt und gehört hat</small></a>
@@ -420,26 +420,46 @@
         <textarea name="discover_trusted_authors" rows="3" spellcheck="false" placeholder="z. B. Mai Thi Nguyen-Kim, Harald Lesch"></textarea>
       </label>
     </fieldset>
-    <fieldset id="notifyBox" data-section="notify">
-      <legend>Benachrichtigungen (ntfy)</legend>
-      <p class="muted small">Push-Nachrichten über <a href="https://ntfy.sh" target="_blank" rel="noopener">ntfy</a>, auf ntfy.sh oder einem eigenen Server.</p>
+    <fieldset data-section="notify">
+      <legend>ntfy</legend>
+      <p class="muted small">Push-Nachrichten über <a href="https://ntfy.sh" target="_blank" rel="noopener">ntfy</a>, auf ntfy.sh oder einem eigenen Server. Statt ntfy geht auch Telegram (weiter unten), oder beides zusammen.</p>
       <div class="grid2">
         <label>Server <input name="ntfy_url" type="text" placeholder="https://ntfy.sh" spellcheck="false"></label>
         <label>Topic <input name="ntfy_topic" type="text" placeholder="hoerbuecher-1234" spellcheck="false"></label>
         <label>Access-Token <small>Oder Benutzer + Passwort</small><input name="ntfy_token" type="password" autocomplete="off" spellcheck="false"></label>
-        <label>Priorität
+        <label>Benutzer <input name="ntfy_user" type="text" autocomplete="off" spellcheck="false"></label>
+        <label>Passwort <input name="ntfy_password" type="password" autocomplete="off" spellcheck="false"></label>
+      </div>
+      <div class="row gap"><button type="button" class="btn small" id="notifyTestBtn">Testnachricht senden</button><span class="muted small" id="notifyState"></span></div>
+    </fieldset>
+    <fieldset data-section="notify">
+      <legend>Telegram</legend>
+      <ol class="install-steps muted small">
+        <li>In Telegram <a href="https://t.me/BotFather" target="_blank" rel="noopener">@BotFather</a> öffnen, <b>/newbot</b> schicken und den Bot-Token hier eintragen.</li>
+        <li>Dem neuen Bot schreiben (auf „Start“ tippen) oder ihn in eine Gruppe aufnehmen.</li>
+        <li><b>Chat suchen</b> antippen und den eigenen Chat auswählen.</li>
+      </ol>
+      <div class="grid2">
+        <label>Bot-Token <input name="telegram_token" type="password" autocomplete="off" spellcheck="false"></label>
+        <label>Chat-ID <small>Leeren schaltet Telegram ab und löscht den Token</small><input name="telegram_chat" type="text" autocomplete="off" spellcheck="false" placeholder="123456789"></label>
+      </div>
+      <div id="telegramChats" class="chat-hits" aria-live="polite" hidden></div>
+      <div class="row gap"><button type="button" class="btn small" id="telegramFindBtn">Chat suchen</button>
+        <button type="button" class="btn small" id="telegramTestBtn">Testnachricht senden</button><span class="muted small" id="telegramState"></span></div>
+    </fieldset>
+    <fieldset data-section="notify">
+      <legend>Was gemeldet wird</legend>
+      <div class="grid2">
+        <label>Priorität <small>1 und 2 kommen bei Telegram ohne Ton</small>
           <select name="ntfy_priority">
             <option value="1">1 – minimal</option><option value="2">2 – niedrig</option><option value="3">3 – normal</option>
             <option value="4">4 – hoch</option><option value="5">5 – dringend</option>
           </select>
         </label>
-        <label>Benutzer <input name="ntfy_user" type="text" autocomplete="off" spellcheck="false"></label>
-        <label>Passwort <input name="ntfy_password" type="password" autocomplete="off" spellcheck="false"></label>
         <label>Adresse für Links in Nachrichten <small>Leer: öffentliche Adresse aus „Allgemein“</small><input name="ntfy_app_url" type="text" placeholder="https://hoerwerk.example.de" spellcheck="false"></label>
       </div>
       <div class="small">Benachrichtigen bei:</div>
       <div class="grid2" id="notifyEvents"></div>
-      <div class="row gap"><button type="button" class="btn small" id="notifyTestBtn">Testnachricht senden</button><span class="muted small" id="notifyState"></span></div>
     </fieldset>
     <div class="save-bar"><button type="submit" class="btn primary">Speichern</button></div>
     </form>
@@ -697,8 +717,10 @@
     </fieldset>
     <fieldset>
       <legend>Benachrichtigungen an mich</legend>
-      <label>Eigenes ntfy-Topic <small>Dorthin meldet Hörwerk erfüllte und abgelehnte Anfragen (leer = keine)</small>
+      <label id="myTopicField">Eigenes ntfy-Topic <small>Dorthin meldet Hörwerk erfüllte und abgelehnte Anfragen (leer = keine)</small>
         <input id="myTopic" type="text" maxlength="64" spellcheck="false" autocomplete="off" placeholder="z. B. eva-hoerbuecher"></label>
+      <label id="myChatField" hidden>Eigene Telegram-Chat-ID <small>Dorthin meldet Hörwerk erfüllte und abgelehnte Anfragen (leer = keine). Schreib zuerst dem Bot; deine Chat-ID sieht der Admin unter Einstellungen → Benachrichtigungen mit „Chat suchen“.</small>
+        <input id="myChat" type="text" maxlength="33" spellcheck="false" autocomplete="off" placeholder="123456789"></label>
       <div class="row gap" id="myTopicLoadErr" hidden><span class="err small" id="myTopicLoadMsg"></span>
         <button type="button" class="btn small" id="myTopicRetry">Erneut versuchen</button></div>
       <div class="row gap"><button type="button" class="btn small" id="myTopicSave">Speichern</button>

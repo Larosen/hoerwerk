@@ -99,6 +99,7 @@ fn handler_for(method: &str, path: &str) -> Handler {
         ("GET", "/api/notify") => h!(super::requests::notify_get),
         ("PUT", "/api/notify") => h!(super::requests::notify_put),
         ("POST", "/api/notify/test") => h!(super::requests::notify_test),
+        ("POST", "/api/notify/telegram/chats") => h!(super::requests::telegram_chats),
         ("POST", "/api/auth/prefs/test") => h!(super::requests::prefs_test),
         ("GET", "/api/library") => h!(super::library::stats),
         ("GET", "/api/library/books") => h!(super::library::books),
@@ -933,13 +934,11 @@ const PAPERS: [&str; 2] = ["warm", "linen"];
 
 async fn prefs_get(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
     let p = prefs(&app, req.user_id());
-    let server = app
-        .db
-        .get("ntfy")
-        .is_some_and(|n| n["url"].as_str().is_some_and(|u| !u.is_empty()));
     json_reply(json!({
         "ntfy_topic": p.get("ntfy_topic").cloned().unwrap_or(json!("")),
-        "ntfy_server": server,
+        "ntfy_server": app.notifier.configured(),
+        "telegram_chat": p.get("telegram_chat").cloned().unwrap_or(json!("")),
+        "telegram": app.notifier.telegram_configured(),
         "theme": theme_of(&p),
         "paper": paper_of(&p),
         "hidden": hidden_of(&p),
@@ -968,7 +967,7 @@ pub fn paper_of(p: &Map<String, Value>) -> &'static str {
     PAPERS.iter().copied().find(|x| *x == t).unwrap_or("warm")
 }
 
-/// Saves what was sent: the ntfy topic, the colour scheme and paper, hidden suggestions, the "Erste Schritte" card folded away
+/// Saves what was sent: the ntfy topic, the Telegram chat, the colour scheme and paper, hidden suggestions, the "Erste Schritte" card folded away
 /// – a key that is missing stays as it is.
 async fn prefs_put(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
     let mut p = prefs(&app, req.user_id());
@@ -980,6 +979,13 @@ async fn prefs_put(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply
             return error(400, t("Topic: nur Buchstaben, Ziffern, - und _ (max. 64 Zeichen)", &[]));
         }
         p.insert("ntfy_topic".into(), json!(topic));
+    }
+    if !req.get("telegram_chat").is_null() {
+        let chat = req.str("telegram_chat").trim().to_string();
+        if !chat.is_empty() && !crate::telegram::valid_chat(&chat) {
+            return error(400, crate::notify::bad_chat());
+        }
+        p.insert("telegram_chat".into(), json!(chat));
     }
     if let Some(list) = req.get("hidden").as_array() {
         let mut keep: Vec<String> = Vec::new();
@@ -1017,7 +1023,8 @@ async fn prefs_put(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply
         rusqlite::params![Value::Object(p.clone()).to_string(), req.user_id()],
     );
     json_reply(
-        json!({"ok": true, "ntfy_topic": p.get("ntfy_topic").cloned().unwrap_or(json!("")), "theme": theme_of(&p),
+        json!({"ok": true, "ntfy_topic": p.get("ntfy_topic").cloned().unwrap_or(json!("")),
+               "telegram_chat": p.get("telegram_chat").cloned().unwrap_or(json!("")), "theme": theme_of(&p),
                "paper": paper_of(&p), "hidden": hidden_of(&p)}),
     )
 }

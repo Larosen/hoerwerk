@@ -127,6 +127,75 @@ test("Benachrichtigungen: sind die gespeicherten Werte nicht geladen, bleibt das
   await expect(page.locator(`${FORM} .load-failed`)).toHaveCount(0);
 });
 
+test("Telegram: der Chat wird gesucht statt abgetippt, und ohne Chat-ID ist es wieder aus", async ({ page }) => {
+  const errors = await open(page, "/settings/notify");
+  const token = page.locator(`${FORM} [name=telegram_token]`), chat = page.locator(`${FORM} [name=telegram_chat]`);
+  const find = page.locator("#telegramFindBtn"), hits = page.locator("#telegramChats"), stateText = page.locator("#telegramState");
+  const SECRET = "123456:nur-ein-token-fuer-den-test";
+  await expect(stateText).toHaveText("Nicht eingerichtet");
+  await find.click();                                                // the server's own answers: no token, not a token
+  await expect(token).toHaveAttribute("aria-invalid", "true");
+  await expect(page.locator(`${FORM} .field-err`).first()).toHaveText("Bitte zuerst den Bot-Token von @BotFather eintragen");
+  await token.fill("kein token");
+  await find.click();
+  await expect(page.locator(`${FORM} .field-err`).first()).toHaveText("Telegram: Der Bot-Token stimmt nicht");
+  await expect(token).toHaveValue("kein token");
+  let chats: unknown[] = [];
+  const asked: unknown[] = [];
+  await page.route("**/api/notify/telegram/chats", (r) => { asked.push(r.request().postDataJSON()); return r.fulfill({ json: { bot: "hoerwerk_test_bot", chats } }); });
+  await token.fill(SECRET);
+  await find.click();
+  await expect(hits).toContainText("Noch hat niemand geschrieben");
+  await expect(hits.locator("a")).toHaveAttribute("href", "https://t.me/hoerwerk_test_bot");
+  expect(asked).toEqual([{ telegram_token: SECRET }]);
+  chats = [{ id: "4711", name: "Anna Muster", group: false }, { id: "-100200", name: "<b>Familie</b>", group: true }];
+  await find.click();
+  await expect(hits.locator("button")).toHaveText(["Anna Muster (Privat) 4711", "<b>Familie</b> (Gruppe) -100200"]);
+  await hits.locator("button").last().click();
+  await expect(chat).toHaveValue("-100200");
+  await expect(hits).toBeHidden();
+  const bodies: unknown[] = [];
+  await page.route("**/api/settings", (r) => { if (r.request().method() === "PUT") bodies.push(r.request().postDataJSON()); return r.continue(); });
+  await save(page);
+  await expect(toasts(page).last()).toHaveText("Einstellungen gespeichert");
+  expect(bodies).toEqual([{ ntfy: { telegram_token: SECRET, telegram_chat: "-100200" } }]);
+  await expect(stateText).toHaveText("Eingerichtet");
+  await expect(token).toHaveValue("");
+  await expect(token).toHaveAttribute("placeholder", "Gespeichert – leer lassen");
+  await chat.fill("Anna");                                           // refused at the field, nothing lost
+  await save(page);
+  await expect(chat).toHaveAttribute("aria-invalid", "true");
+  await expect(chat).toHaveValue("Anna");
+  await chat.fill("");
+  await save(page);
+  await expect(stateText).toHaveText("Nicht eingerichtet");
+  await expect(token).toHaveAttribute("placeholder", "");
+  expect(errors).toEqual([]);
+});
+
+test("Testnachricht: jeder Weg hat seine eigene, ein Doppelklick schickt eine, und ein Fehler steht da", async ({ page }) => {
+  const errors = await open(page, "/settings/notify");
+  const sent: unknown[] = [];
+  let answer = { ok: true, message: "Testnachricht gesendet" };
+  await page.route("**/api/notify/test", async (r) => {
+    sent.push(r.request().postDataJSON());
+    await new Promise((done) => setTimeout(done, 300));
+    return r.fulfill({ json: answer });
+  });
+  await page.locator("#telegramTestBtn").dblclick();
+  await expect(toasts(page).last()).toHaveText("✓ Testnachricht gesendet");
+  await expect(page.locator("#telegramTestBtn")).toBeEnabled();
+  answer = { ok: false, message: "ntfy: Zugang abgelehnt – Token oder Passwort prüfen" };
+  await page.locator("#notifyTestBtn").click();
+  await expect(toasts(page).last()).toHaveText("✗ ntfy: Zugang abgelehnt – Token oder Passwort prüfen");
+  expect(sent).toEqual([{ channel: "telegram" }, { channel: "ntfy" }]);
+  await page.route("**/api/notify/telegram/chats", (r) => r.fulfill({ status: 500, json: { error: "Testfehler" } }));
+  await page.locator("#telegramFindBtn").click();
+  await expect(toasts(page).last()).toHaveText("Testfehler");
+  await expect(page.locator("#telegramFindBtn")).toBeEnabled();
+  expect(errors).toEqual([]);
+});
+
 test("Eine späte Antwort einer früheren Seite überschreibt nichts, was inzwischen gewählt wurde", async ({ page }) => {
   await open(page, "/settings/convert");
   let n = 0;

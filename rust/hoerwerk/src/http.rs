@@ -1,4 +1,4 @@
-//! Outgoing HTTP (ntfy, Audible, indexers, SABnzbd, Audiobookshelf, Plex): blocking – call it off the async threads.
+//! Outgoing HTTP (ntfy, Telegram, Audible, indexers, SABnzbd, Audiobookshelf, Plex): blocking – call it off the async threads.
 //! System certificates like Python's urllib; credentials never follow a redirect (`follow` = false).
 
 use std::time::Duration;
@@ -138,13 +138,8 @@ impl<'a> Call<'a> {
         }
 
         let started = std::time::Instant::now();
-        // where to, without query string or user info (both may hold keys)
         let target = if crate::text::debug_on() {
-            let u = self.url.split(['?', '#']).next().unwrap_or("");
-            match u.split_once("://") {
-                Some((scheme, rest)) => format!("{scheme}://{}", rest.rsplit_once('@').map_or(rest, |x| x.1)),
-                None => u.to_string(),
-            }
+            without_keys(self.url)
         } else {
             String::new()
         };
@@ -190,6 +185,26 @@ impl<'a> Call<'a> {
             location,
         })
     }
+}
+
+/// An address for the log: no query string, no user info and no Telegram bot token ("/bot<token>/…") – all may hold keys.
+fn without_keys(url: &str) -> String {
+    let u = url.split(['?', '#']).next().unwrap_or("");
+    let u = match u.split_once("://") {
+        Some((scheme, rest)) => format!("{scheme}://{}", rest.rsplit_once('@').map_or(rest, |x| x.1)),
+        None => u.to_string(),
+    };
+    u.split('/')
+        .map(|part| {
+            let token = part.strip_prefix("bot").and_then(|x| x.split_once(':'));
+            if token.is_some_and(|(id, _)| !id.is_empty() && id.chars().all(|c| c.is_ascii_digit())) {
+                "bot…"
+            } else {
+                part
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
 }
 
 /// Why a request got no answer, in words for people – it ends up in messages and in the log.
@@ -299,6 +314,20 @@ pub fn valid_url(url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_log_gets_no_keys() {
+        for (url, shown) in [
+            (
+                "https://api.telegram.org/bot123456:AAE-geheim/sendMessage",
+                "https://api.telegram.org/bot…/sendMessage",
+            ),
+            ("https://u:p@x.example/api?apikey=geheim#a", "https://x.example/api"),
+            ("https://bot.example:8443/bottle/1", "https://bot.example:8443/bottle/1"),
+        ] {
+            assert_eq!(without_keys(url), shown);
+        }
+    }
 
     #[test]
     fn outgoing_tls_offers_the_post_quantum_key_exchange_first() {

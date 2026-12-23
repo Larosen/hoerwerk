@@ -51,6 +51,7 @@ This page explains what the program protects against, what was tested and what y
 | Indexer XML with DTD/entities (billion laughs, XXE) | Responses containing `<!DOCTYPE`/`<!ENTITY` are refused; the XML parser (roxmltree) does not load external entities anyway. |
 | `javascript:` links from foreign data (indexer details, store pages) | The server only passes `http(s)` links, the interface filters `href`/`src` centrally as well. |
 | ntfy token/password | Only on the server, never sent to the browser (the interface only sees “saved”), not carried over when the server address changes. Redirects are not followed. Address must be `http(s)` without `user:password@`, topic only `A–Z a–z 0–9 - _`. Messages are sent as JSON (no header injection through book titles); the “open” link is only the `http(s)` address you entered. |
+| Telegram bot token | Only on the server, never sent to the browser, not part of the settings export. Telegram wants it in the address, so only what looks like a token gets there, the debug log leaves it out and redirects are not followed. Titles and names are escaped – they cannot become markup or links. *Find chat* (names and IDs of who wrote to the bot) is for admins only. Clearing the chat ID deletes the token. |
 | Plex token | Like the Audiobookshelf token: only on the server, never sent to the browser, not carried over when the address changes, redirects not followed, no `user:password@` in the address. Hörwerk only asks Plex to refresh and (if ticked) to empty the trash of the one chosen library. |
 | Audiobookshelf token | Like the indexer keys: only on the server, never sent to the browser, not carried over when the address changes. Redirects are not followed so the token never ends up at another server. |
 | Discover | Fixed addresses over HTTPS only: the Audible API, `www.deutschlandfunkkultur.de`, `www.deutschlandfunk.de`, `bilder.deutschlandfunk.de` and `www.perlentaucher.de` (RSS or a list page, max. 8 MB, no redirects elsewhere, feeds with a DTD/entities are rejected; HTML is only scanned with fixed patterns for author and title; the monthly best-of list PDFs are read by a small built-in text reader that only unpacks FlateDecode streams, with size limits per stream and in total, skips images and executes nothing). Review links are only shown if they are `https://`. Suggestions never trigger a download by themselves. |
@@ -131,7 +132,7 @@ symmetric keys of sufficient length. For Hörwerk this means:
 | GitHub Actions | checkout v7, setup-python v7 (tests only), setup-node v7, docker/* v4/v6/v7 | same | current |
 
 Checked interfaces: Audiobookshelf 2.37 (`metadata.json`, library scan), SABnzbd 5.1 (`addurl`, `queue`, `history`,
-`get_cats`), ntfy 2.35 (JSON publish, token/basic auth).
+`get_cats`), ntfy 2.35 (JSON publish, token/basic auth), Telegram Bot API (`sendMessage`, `getMe`, `getUpdates`).
 
 **ffmpeg:** Up to version 3, ffmpeg 7.1.5 came from Debian stable; OSV listed 40 open CVEs for it (almost all in parts
 Hörwerk does not use). Since version 4 the image builds ffmpeg 9.0.2 itself (`docker/build-ffmpeg.sh`): only the

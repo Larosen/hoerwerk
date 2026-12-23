@@ -206,6 +206,37 @@ test("Eigenes ntfy-Thema: nicht geladen = gesperrt mit „Erneut versuchen“; o
   expect(puts).toEqual([{ ntfy_topic: "mein-thema" }]);
 });
 
+test("Eigene Benachrichtigungen: gezeigt und gespeichert wird nur, was der Admin eingerichtet hat", async ({ page }) => {
+  await signIn(page);
+  const ways = { ntfy_server: false, telegram: true };
+  const sent: unknown[] = [];
+  await page.route("**/api/auth/prefs", (r) => {
+    if (r.request().method() === "PUT") { sent.push(r.request().postDataJSON()); return r.fulfill({ json: { ok: true } }); }
+    return r.fulfill({ json: { ntfy_topic: "mein-thema", telegram_chat: "815", ...ways, theme: "auto", paper: "warm", hidden: [] } });
+  });
+  await page.route("**/api/auth/prefs/test", (r) => { sent.push(r.request().postDataJSON()); return r.fulfill({ json: { ok: true, message: "Testnachricht über Telegram gesendet" } }); });
+  await page.goto("/account");
+  await expect(page.locator("#myChat")).toHaveValue("815");
+  await expect(page.locator("#myTopic")).toBeHidden();
+  await page.locator("#myChat").fill("816");
+  await page.locator("#myTopicTest").click();
+  await expect(toasts(page).last()).toHaveText("✓ Testnachricht über Telegram gesendet");
+  await page.locator("#myTopicSave").click();
+  await expect(toasts(page).last()).toHaveText("Gespeichert");
+  expect(sent).toEqual([{ telegram_chat: "816" }, { telegram_chat: "816" }]);
+  ways.ntfy_server = true;
+  await page.reload();
+  await expect(page.locator("#myTopic")).toHaveValue("mein-thema");
+  await expect(page.locator("#myTopicSave")).toBeEnabled();
+  await page.locator("#myTopicSave").click();
+  await expect.poll(() => sent.length).toBe(3);
+  expect(sent[2]).toEqual({ ntfy_topic: "mein-thema", telegram_chat: "815" });
+  ways.telegram = false;
+  await page.reload();
+  await expect(page.locator("#myTopic")).toBeEnabled();
+  await expect(page.locator("#myChat")).toBeHidden();
+});
+
 test("Abmelden: schlägt es fehl, bleibt die Seite stehen und sagt es", async ({ page }) => {
   await signIn(page);
   await page.route("**/api/auth/logout", (r) => r.fulfill({ status: 500, json: { error: "Testfehler" } }));

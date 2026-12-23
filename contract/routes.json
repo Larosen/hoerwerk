@@ -584,6 +584,12 @@
    "raw_body": false
   },
   {
+   "method": "POST",
+   "path": "/api/notify/telegram/chats",
+   "access": "admin",
+   "raw_body": false
+  },
+  {
    "method": "GET",
    "path": "/api/requests",
    "access": "user",

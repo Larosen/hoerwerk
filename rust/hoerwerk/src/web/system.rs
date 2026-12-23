@@ -780,16 +780,16 @@ pub async fn diagnostics(app: Arc<App>, req: Req, _: Params) -> Reply {
             "sab",
         );
     }
+    if ntfy["telegram_configured"] == true {
+        let (status, title) = match ntfy["telegram_error"].as_str() {
+            Some(e) => ("error", e.to_string()),
+            None => ("ok", t("Telegram eingerichtet", &[])),
+        };
+        add("services", status, title, none(), none(), "telegram");
+    }
     if ntfy["configured"] == true {
         match ntfy["last_error"].as_str() {
-            Some(e) => add(
-                "services",
-                "error",
-                t("ntfy: {error}", &[("error", e)]),
-                none(),
-                none(),
-                "ntfy",
-            ),
+            Some(e) => add("services", "error", e.to_string(), none(), none(), "ntfy"),
             None => add(
                 "services",
                 "ok",
@@ -802,11 +802,14 @@ pub async fn diagnostics(app: Arc<App>, req: Req, _: Params) -> Reply {
                 "ntfy",
             ),
         }
-    } else {
+    } else if ntfy["telegram_configured"] != true {
         add(
             "services",
             "info",
-            t("ntfy nicht eingerichtet – keine Benachrichtigungen aufs Handy", &[]),
+            t(
+                "Keine Benachrichtigungen aufs Handy – weder ntfy noch Telegram ist eingerichtet",
+                &[],
+            ),
             none(),
             none(),
             "ntfy",

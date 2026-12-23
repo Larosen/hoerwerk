@@ -97,7 +97,7 @@ impl App {
             library: LibraryIndex::new(&cfg.library, db.clone()),
             library_ready: AtomicBool::new(false),
             library_error: Mutex::new(String::new()),
-            notifier: Notifier::new(db.clone(), {
+            notifier: Notifier::new(db.clone(), cfg.env.get("TELEGRAM_API").map_or("", String::as_str), {
                 let (db, settings) = (db.clone(), Settings::new(&cfg.env));
                 Box::new(move || {
                     settings

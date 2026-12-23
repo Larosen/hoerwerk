@@ -82,24 +82,35 @@ function renderInstall(): void {
     el("p", { class: "muted small" }, t("Danach startet Hörwerk mit eigenem Symbol im Vollbild.")));
 }
 
-/** The own ntfy topic: the field is locked until the stored value is known – saving a field that never loaded would
- *  wipe the topic. When loading fails, a retry is offered. Without an ntfy server there is nothing to save. */
+/** The own ntfy topic and the own Telegram chat: the fields are locked until the stored values are known – saving a field
+ *  that never loaded would wipe it. When loading fails, a retry is offered. Only the ways the admin has set up are
+ *  shown; without any there is nothing to save. */
 async function loadPrefs(): Promise<void> {
-  const input = $<HTMLInputElement>("#myTopic"), save = $<HTMLButtonElement>("#myTopicSave"), test = $<HTMLButtonElement>("#myTopicTest");
+  const topic = $<HTMLInputElement>("#myTopic"), chat = $<HTMLInputElement>("#myChat");
+  const save = $<HTMLButtonElement>("#myTopicSave"), test = $<HTMLButtonElement>("#myTopicTest");
   const failed = $("#myTopicLoadErr");
-  const lock = (locked: boolean): void => { input.disabled = save.disabled = test.disabled = locked; };
   failed.hidden = true;
-  lock(true);
+  topic.disabled = chat.disabled = save.disabled = test.disabled = true;
   try {
-    const p = await api<{ ntfy_topic: string; ntfy_server: boolean }>("GET", "/api/auth/prefs");
-    input.value = p.ntfy_topic;
-    input.title = p.ntfy_server ? "" : t("Der Admin hat noch keinen ntfy-Server eingerichtet");
-    save.title = test.title = input.title;
-    lock(!p.ntfy_server);
+    const p = await api<{ ntfy_topic: string; ntfy_server: boolean; telegram_chat?: string; telegram?: boolean }>("GET", "/api/auth/prefs");
+    topic.value = p.ntfy_topic;
+    chat.value = p.telegram_chat || "";
+    $("#myTopicField").hidden = !p.ntfy_server && !!p.telegram;
+    $("#myChatField").hidden = !p.telegram;
+    topic.disabled = !p.ntfy_server;
+    chat.disabled = !p.telegram;
+    save.disabled = test.disabled = !p.ntfy_server && !p.telegram;
+    topic.title = save.title = test.title = save.disabled ? t("Der Admin hat noch keine Benachrichtigungen eingerichtet") : "";
   } catch (e) {
     $("#myTopicLoadMsg").textContent = t("Das eigene Thema konnte nicht geladen werden: {error}", { error: errMsg(e) });
     failed.hidden = false;
   }
+}
+
+/** What is typed in for the own notifications – only the ways that are set up. */
+function myNotify(): Record<string, string> {
+  const topic = $<HTMLInputElement>("#myTopic"), chat = $<HTMLInputElement>("#myChat");
+  return { ...(topic.disabled ? {} : { ntfy_topic: topic.value }), ...(chat.disabled ? {} : { telegram_chat: chat.value }) };
 }
 
 async function openAccount(): Promise<void> {
@@ -432,6 +443,7 @@ const AUDIT_CALLS: [RegExp, () => string][] = [
   [/^DELETE \/api\/security\/blocked$/, () => t("Gesperrte Adresse freigegeben")],
   [/^PUT \/api\/settings$/, () => t("Einstellungen geändert")],
   [/^POST \/api\/settings\/import$/, () => t("Einstellungen importiert")],
+  [/^POST \/api\/notify\/telegram\/chats$/, () => t("Nach Telegram-Chats gesucht")],
   [/^(PUT|POST) \/api\/(sources|notify)/, () => t("Quellen oder Benachrichtigungen geändert")],
   [/^\w+ \/api\/requests\//, () => t("Anfrage bearbeitet")],
   [/^\w+ \/api\/(audiobooks|inbox|upload|bin|downloads)/, () => t("Auftrag oder Eingang bearbeitet")],
@@ -787,13 +799,13 @@ function initAccount(): void {
   $("#logoutBtn").addEventListener("click", logout);
   $("#myTopicTest").addEventListener("click", async () => {
     try {
-      const r = await api<{ ok: boolean; message: string }>("POST", "/api/auth/prefs/test", { ntfy_topic: $<HTMLInputElement>("#myTopic").value });
+      const r = await api<{ ok: boolean; message: string }>("POST", "/api/auth/prefs/test", myNotify());
       toast((r.ok ? "✓ " : "✗ ") + r.message, !r.ok);
     } catch (e) { toast(errMsg(e), true); }
   });
   $("#myTopicRetry").addEventListener("click", () => { void loadPrefs(); });
   $("#myTopicSave").addEventListener("click", async () => {
-    try { await api("PUT", "/api/auth/prefs", { ntfy_topic: $<HTMLInputElement>("#myTopic").value }); toast(t("Gespeichert")); }
+    try { await api("PUT", "/api/auth/prefs", myNotify()); toast(t("Gespeichert")); }
     catch (e) { toast(errMsg(e), true); }
   });
   document.addEventListener("viewchange", (e) => { if ((e as CustomEvent<string>).detail === "account") openAccount(); });
