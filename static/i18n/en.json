@@ -2371,5 +2371,8 @@
  "Das Buch auswählen": "Select the book",
  "Das Buch zuordnen": "Match the book",
  "Die Dateien werden gelesen – das kann eine Weile dauern.": "The files are being read – this can take a while.",
- "Zuordnen|Buch": "Match"
+ "Zuordnen|Buch": "Match",
+ "Die Vorschläge konnten gerade nicht geladen werden.": "The suggestions could not be loaded just now.",
+ "Plex: keine Mediathek gewählt – solange zählt nichts aus Plex als gehört": "Plex: no library chosen – until then nothing from Plex counts as heard",
+ "Leer = wird beim Testen gewählt. Ohne Mediathek zählt nichts aus Plex als gehört.": "Empty = chosen during the test. Without a library nothing from Plex counts as heard."
 }

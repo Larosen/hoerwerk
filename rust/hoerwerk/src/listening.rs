@@ -44,12 +44,7 @@ pub fn prefs(app: &App, uid: i64) -> Map<String, Value> {
 }
 
 fn set_prefs(app: &App, uid: i64, changes: Map<String, Value>) {
-    let mut p = prefs(app, uid);
-    p.extend(changes);
-    let _ = app.db.lock().execute(
-        "UPDATE users SET prefs=? WHERE id=?",
-        rusqlite::params![crate::db::compact(&Value::Object(p)), uid],
-    );
+    crate::web::api::update_prefs(app, uid, |p| p.extend(changes));
 }
 
 fn date(ts: f64) -> String {
@@ -204,6 +199,14 @@ impl Listening {
                 continue;
             }
             linked.push(kind.into());
+            // nothing to log: the settings are simply not complete, and every page that shows numbers says so
+            if kind == "plex" && !app.plex.has_library() {
+                errors.push(t(
+                    "Plex: keine Mediathek gewählt – solange zählt nichts aus Plex als gehört",
+                    &[],
+                ));
+                continue;
+            }
             let id = text_of(&link["id"]);
             let key = (kind.to_string(), uid, id.clone());
             let hit = self

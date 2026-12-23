@@ -296,6 +296,7 @@ class FakeMediaServers:
         self.extra_items = []                  # further library items a test puts in (id, relPath, path)
         self.plex_albums = []                  # Plex albums: {ratingKey, addedAt, tracks: [{ratingKey, addedAt, file}]}
         self.on_refresh = None                 # called when Hörwerk asks Plex to read the files
+        self.broken = set()                    # paths that answer 500
         fake = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -317,7 +318,9 @@ class FakeMediaServers:
                     fake.bodies.append((self.command, path, sent))
                 query = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
                 item = next((i for i in fake.extra_items if path.startswith(f"/api/items/{i['id']}")), None)
-                if item and path == f"/api/items/{item['id']}/cover":
+                if path in fake.broken:
+                    status = 500
+                elif item and path == f"/api/items/{item['id']}/cover":
                     # as Audiobookshelf: a cover must be a file it has read in; the same path again changes nothing
                     media = item.setdefault("media", {})
                     if self.command == "DELETE":
