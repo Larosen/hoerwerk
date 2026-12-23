@@ -2347,5 +2347,11 @@
  "schicken und den Bot-Token hier eintragen.": "to it, then enter the bot token here.",
  "antippen und den eigenen Chat auswählen.": "– tap it and pick your own chat.",
  "öffnen,": "and send",
- "Zu viele Anfragen auf einmal: {n} abgewiesen, zuletzt {path}": "Too many requests at once: {n} turned away, most recently {path}"
+ "Zu viele Anfragen auf einmal: {n} abgewiesen, zuletzt {path}": "Too many requests at once: {n} turned away, most recently {path}",
+ "Alle {n} auswählen": "Select all {n}",
+ "Alle {n} zuordnen": "Match all {n}",
+ "Audible führt dieses Buch nicht mehr.": "Audible no longer lists this book.",
+ "Das Buch auswählen": "Select the book",
+ "Das Buch zuordnen": "Match the book",
+ "Die Dateien werden gelesen – das kann eine Weile dauern.": "The files are being read – this can take a while."
 }

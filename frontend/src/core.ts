@@ -412,6 +412,75 @@ function genColour(tile: HTMLElement): string {
   return `hsl(${tile.style.getPropertyValue("--h") || "30"} 34% 38%)`;
 }
 
+// A picture that did not come shows its stand-in and is tried again: a restart or a busy proxy answers 503 for a
+// moment, and an <img> cannot tell that from "there is no picture". So: few tries, longer and longer apart
+// (3, 6, 12, 24, 48 s), only a handful at once – and all of them again when the connection is back.
+const PICTURE_WAIT = 3000, PICTURE_TRIES = 5, PICTURES_AT_ONCE = 4;
+interface LostPicture { img: HTMLImageElement; src: string; stand: HTMLElement; due: number; busy: boolean }
+const lostPictures = new Set<LostPicture>();
+const pictureTries = new Map<string, number>();         // by address: a list drawn anew does not start over
+let pictureTimer: number | undefined;
+
+function pumpPictures(): void {
+  clearTimeout(pictureTimer);
+  const now = Date.now();
+  let free = PICTURES_AT_ONCE;
+  let next = Infinity;
+  for (const p of [...lostPictures]) {
+    if (p.busy) free--;
+    else if (!p.stand.isConnected) lostPictures.delete(p);      // the page shows something else by now
+  }
+  for (const p of lostPictures) {
+    if (p.busy) continue;
+    if (p.due <= now && free > 0) {
+      free--;
+      p.busy = true;
+      pictureTries.set(p.src, (pictureTries.get(p.src) || 0) + 1);
+      p.img.loading = "eager";                                   // not on the page: a lazy one would never load
+      p.img.src = p.src;
+    } else if (p.due > now) next = Math.min(next, p.due);
+  }
+  if (next < Infinity) pictureTimer = setTimeout(pumpPictures, next - now);
+}
+
+/** `node` (the picture as it stands on the page) gives way to `stand()` when `img` cannot be loaded from `src`, and
+ *  comes back once a later try succeeds. */
+function keepTrying(img: HTMLImageElement, node: HTMLElement, src: string, stand: () => HTMLElement, back?: () => void): void {
+  let lost: LostPicture | null = null;
+  img.addEventListener("load", () => {
+    if (!lost) return;
+    lostPictures.delete(lost);
+    pictureTries.delete(src);
+    lost.stand.replaceWith(node);
+    lost = null;
+    back?.();
+    pumpPictures();
+  });
+  img.addEventListener("error", () => {
+    if (!lost) {
+      const shown = stand();
+      node.replaceWith(shown);
+      lost = { img, src, stand: shown, due: 0, busy: false };
+    }
+    const tries = pictureTries.get(src) || 0;
+    lost.busy = false;
+    // used up: it waits for the connection to come back
+    lost.due = tries < PICTURE_TRIES ? Date.now() + PICTURE_WAIT * 2 ** tries : Infinity;
+    lostPictures.add(lost);
+    pumpPictures();
+  });
+}
+
+/** The server is there again (or the tab is looked at again): every missing picture gets a new round, soon. */
+function retryPictures(): void {
+  pictureTries.clear();
+  for (const p of lostPictures) p.due = Date.now() + 500;
+  pumpPictures();
+}
+document.addEventListener("livechange", (e) => { if ((e as CustomEvent<boolean>).detail) retryPictures(); });
+window.addEventListener("online", retryPictures);
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") retryPictures(); });
+
 /** The cover of an online result – or the stand-in tile. The card around it (`.tint-card`) takes the book's colour as `--c`. */
 function coverFor(url: string | null | undefined, title: string, author = "", cls = "thumb", attrs: Record<string, string> = {}): HTMLElement {
   const paint = (node: HTMLElement, colour: string | null): void => {
@@ -425,14 +494,13 @@ function coverFor(url: string | null | undefined, title: string, author = "", cl
   };
   if (!url) return stand();
   const img = el("img", { class: cls, src: coverSrc(url, cls.includes("big")), alt: "", loading: "lazy", decoding: "async", ...attrs }) as HTMLImageElement;
-  let direct = false;
   img.addEventListener("load", () => paint(img, pictureColour(img)));
-  img.addEventListener("error", () => {
-    if (!direct) { direct = true; img.src = url; return; }          // the cache could not get it: the shop's own address, once
-    const tile = stand();
-    img.replaceWith(tile);
-    queueMicrotask(() => paint(tile, genColour(tile)));
+  let direct = url.startsWith("/");                                  // our own address: there is no other way to it
+  img.addEventListener("error", (e) => {
+    if (direct) return;
+    direct = true; img.src = url; e.stopImmediatePropagation();      // the cache could not get it: the shop's own address, once
   });
+  keepTrying(img, img, coverSrc(url, cls.includes("big")), stand, () => paint(img, pictureColour(img)));
   return img;
 }
 
@@ -447,7 +515,7 @@ function libraryCover(path: string, title: string, author = "", tag = "", versio
   });
   // MP3 & co.: keep the format visible on top of the picture
   const node: HTMLElement = tag ? el("div", { class: "thumb-wrap" }, img, el("span", { class: "gen-tag" }, tag)) : img;
-  img.addEventListener("error", () => node.replaceWith(fallback()), { once: true });
+  keepTrying(img as HTMLImageElement, node, img.getAttribute("src")!, fallback);
   return node;
 }
 
@@ -515,7 +583,9 @@ class ApiError extends Error {
   status: number;
   /** the form field the answer is about (`{"error": …, "field": "client_id"}`), else "" */
   field: string;
-  constructor(message: string, status: number, field = "") { super(message); this.status = status; this.field = field; }
+  /** "there is no such thing any more" (`{"error": …, "gone": true}`), unlike "not reachable just now" */
+  gone: boolean;
+  constructor(message: string, status: number, field = "", gone = false) { super(message); this.status = status; this.field = field; this.gone = gone; }
 }
 
 type FormField = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
@@ -584,7 +654,7 @@ async function request<T>(method: string, url: string, body: unknown, opts: ApiO
         : t("Keine Verbindung zu Hörwerk – Netzwerk prüfen und noch einmal versuchen"), 0);
     }
     if (!current()) throw new SupersededError();          // a newer search answered meanwhile or is running
-    let data = {} as T & { error?: string; field?: string; login?: boolean };
+    let data = {} as T & { error?: string; field?: string; login?: boolean; gone?: boolean };
     // an empty answer to a read is no answer (a proxy that cut it off): the pages would fail on the missing data
     let parsed = !text && (write || res.status === 204);
     try { if (text) { data = JSON.parse(text) as typeof data; parsed = true; } } catch { /* not JSON: a proxy or the limit page */ }
@@ -599,7 +669,7 @@ async function request<T>(method: string, url: string, body: unknown, opts: ApiO
         : res.status === 421 ? cleanMessage(text)
         : res.status >= 500 ? t("Hörwerk hat einen Fehler gemeldet – bitte noch einmal versuchen")
         : t("Hörwerk hat die Anfrage nicht angenommen");
-      throw new ApiError(cleanMessage(data.error || "") || fallback, res.status, typeof data.field === "string" ? data.field : "");
+      throw new ApiError(cleanMessage(data.error || "") || fallback, res.status, typeof data.field === "string" ? data.field : "", data.gone === true);
     }
     // a 200 whose body is cut off or no JSON is no success
     if (!parsed) throw new ApiError(t("Die Antwort von Hörwerk war unvollständig – bitte noch einmal versuchen"), res.status);
