@@ -1073,7 +1073,6 @@
  "Upload-Reste nicht aufgeräumt: {error}": "Upload leftovers not cleaned up: {error}",
  "Zu viele Dateien in einem Upload (höchstens {n})": "Too many files in one upload (at most {n})",
  "Zu viele Daten in deinen offenen Uploads – erst diese abschließen": "Too much data in your open uploads – finish those first",
- "Nach Neustart nicht aufgeräumt ({name}): {error}": "Not tidied up after restart ({name}): {error}",
  "Nach Neustart: alte Fassung wieder an ihren Platz gestellt": "After restart: old version put back in its place",
  "Nach Neustart: war schon abgelegt – {path}": "After restart: was already filed – {path}",
  "Aktualisieren fehlgeschlagen: {error}": "Refresh failed: {error}",
@@ -2394,5 +2393,10 @@
  "metadata.json nicht geschrieben: {error}": "metadata.json not written: {error}",
  "Wartet, bis die Bibliothek erreichbar ist": "Waiting until the library can be reached",
  "Zum Abbrechen zu spät – das Hörbuch ist schon abgelegt": "Too late to cancel – the audiobook is filed already",
- "Audible führt dieses Buch nicht mehr": "Audible no longer carries this book"
+ "Audible führt dieses Buch nicht mehr": "Audible no longer carries this book",
+ "Reihe behalten: {series}, Folge {n}": "Keep series: {series}, volume {n}",
+ "Reihe behalten: {series}": "Keep series: {series}",
+ "Dieselbe ASIN wie „{title}“ – eine Zuordnung ist vermutlich falsch": "Same ASIN as “{title}” – one of the two is probably matched wrongly",
+ "„{title}“ ansehen": "View “{title}”",
+ "Bitte prüfen: der Treffer nennt keine Reihe, das Hörbuch gehört bisher zu „{series}“": "Please check: the hit names no series, so far the audiobook belongs to “{series}”"
 }

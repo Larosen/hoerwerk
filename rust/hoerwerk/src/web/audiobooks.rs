@@ -408,6 +408,12 @@ pub async fn choose(app: Arc<App>, req: Req, p: Params) -> Reply {
     } else {
         r
     };
+    // "Reihe behalten" as ticked at the hit: the series the book had is kept, also over one the hit names
+    let keep_series = match req.get("keep_series") {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        _ => return error(400, t("Ungültige Daten", &[])),
+    };
     keep_cover(&app, &req, &p);
     let (a, id) = (app.clone(), p["job_id"].clone());
     let keep = req.get("keep") == &Value::Bool(true);
@@ -425,7 +431,7 @@ pub async fn choose(app: Arc<App>, req: Req, p: Params) -> Reply {
                 )));
             }
         }
-        a.pipeline.choose(&a, &id, &cand, &asin, &r)
+        a.pipeline.choose(&a, &id, &cand, &asin, &r, keep_series)
     })
     .await
     {

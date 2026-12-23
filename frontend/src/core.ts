@@ -148,6 +148,8 @@ interface AudiobookJob {
   id: string; source: string; rel: string; name: string; origin: string; status: BookStatus; stage: string;
   message: string; progress: number; duration: number; hints: Hints;
   file_count?: number; candidate_count?: number; taken?: unknown;
+  /** series and volume of the library book being matched anew */
+  series_before?: { series: string; series_position: string | null } | null;
   /** in the list only while a decision is waiting, otherwise only with the job itself (GET /api/audiobooks/{id}) */
   candidates?: Book[]; files?: string[];
   match: Book | null; region: string | null; dest: string | null; error: string | null;

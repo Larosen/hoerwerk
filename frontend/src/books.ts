@@ -19,7 +19,7 @@ const TILE_FINDINGS: Record<string, string[]> = {
   chapters: ["chapters", "chapters_part"], details: ["no_cover", "no_year", "no_narrator"], match: ["no_asin", "runtime_off", "asin_shared"],
   folders: ["folder_translator", "folder_separator", "folder_shortname", "folder_catchall", "folder_flat"],
 };
-function findingText(code: string, runtime?: { file: number; audible: number } | null): string {
+function findingText(code: string, runtime?: { file: number; audible: number } | null, clash?: { title: string }[] | null): string {
   switch (code) {
     case "runtime_off": return runtime?.audible
       ? t("Laufzeit {file}, bei Audible {audible} – vermutlich eine andere Fassung", { file: fmtDuration(runtime.file * 60), audible: fmtDuration(runtime.audible * 60) })
@@ -36,14 +36,16 @@ function findingText(code: string, runtime?: { file: number; audible: number } |
     case "folder_shortname": return t("Der Ordner trägt einen Windows-Kurznamen");
     case "folder_catchall": return t("Sammelordner statt Autor");
     case "folder_flat": return t("Autor und Titel in einem Ordner");
-    case "asin_shared": return t("Dieselbe ASIN wie ein Buch mit anderem Titel – eine Zuordnung ist vermutlich falsch");
+    case "asin_shared": return clash?.length
+      ? t("Dieselbe ASIN wie „{title}“ – eine Zuordnung ist vermutlich falsch", { title: clash.map((o) => o.title).join(", ") })
+      : t("Dieselbe ASIN wie ein Buch mit anderem Titel – eine Zuordnung ist vermutlich falsch");
     default: return "";
   }
 }
 /** Why a book is in the tidy-up tile that is open (only that tile's findings), in words. */
-function whyInTile(findings: string[] | undefined, runtime?: { file: number; audible: number } | null, tile = books.libIssue): string {
+function whyInTile(findings: string[] | undefined, runtime?: { file: number; audible: number } | null, clash?: { title: string }[] | null, tile = books.libIssue): string {
   const mine = TILE_FINDINGS[tile];
-  return (findings || []).filter((f) => !mine || mine.includes(f)).map((f) => findingText(f, runtime)).filter(Boolean).join(" · ");
+  return (findings || []).filter((f) => !mine || mine.includes(f)).map((f) => findingText(f, runtime, clash)).filter(Boolean).join(" · ");
 }
 /** Filters shown only while at least one book is in them. */
 const HIDE_WHEN_EMPTY: BookFilter[] = ["all", "review", "active", "done", "failed", "unconverted"];
@@ -55,6 +57,7 @@ const books = {
   filter: store.get<BookFilter>("bookFilter", "all"),
   open: new Set<string>(),                   // expanded cards
   keepCover: new Map<string, boolean>(),      // "Eigenes Cover behalten" as ticked per job (unticked: the match's cover)
+  keepSeries: new Map<string, boolean>(),     // "Reihe behalten" as ticked per job and hit
   focus: "",                                 // a job to show (picked on the Werkbank): scrolled to once it is drawn
   queries: {} as Record<string, string>,     // search box contents per job (survive re-renders)
   timer: undefined as number | undefined,
@@ -427,6 +430,7 @@ interface LibraryBook {
   copies?: { path: string; why: "asin" | "title" | "series" }[];
   findings?: string[];                                    // in a tidy-up list: why the book is on it
   runtime?: { file: number; audible: number } | null;     // … and both lengths (minutes) when the length is the reason
+  clash?: LibraryBook[] | null;                           // … and the other books under the same ASIN
   spare?: boolean;                                        // "Doppelt": another copy of it is better – this one can go
   file_copies?: [string, string][];                       // "Doppelt": [copy, original] inside its own folder
   leftovers?: string[];                                   // "Doppelt": what tools left in its folder (.tmp, accessTest, empty files)
@@ -671,7 +675,11 @@ function libraryRow(b: LibraryBook): HTMLLIElement {
         other.length ? el("span", { class: "faint", title: t("Weitere Namen aus Tags und Ordnern – zählen beim Abgleich mit") },
           " · " + other.slice(0, 4).join(" / ")) : null),
       el("code", { class: "lib-path" }, b.path),
-      whyInTile(b.findings, b.runtime) ? el("div", { class: "muted small lib-why" }, whyInTile(b.findings, b.runtime)) : null,
+      whyInTile(b.findings, b.runtime, b.clash) ? el("div", { class: "muted small lib-why" }, whyInTile(b.findings, b.runtime, b.clash),
+        // the other book under the same ASIN: one click to look at it
+        ...(b.findings?.includes("asin_shared") ? b.clash || [] : []).map((o) => el("button", {
+          type: "button", class: "btn small ghost lib-clash", title: o.path, onclick: () => showDetail(libraryAsBook(o)),
+        }, t("„{title}“ ansehen", { title: o.title })))) : null,
       ...(b.copies || []).map((c) => el("div", { class: "muted small" },
         t("Auch hier ({why}): {path}", { why: COPY_WHY[c.why](), path: c.path }))),
       b.spare ? el("div", { class: "small spare-hint" }, t("Vorschlag: diese Kopie löschen – die andere ist vollständiger")) : null,
@@ -1267,6 +1275,28 @@ function searchForm(j: AudiobookJob): HTMLFormElement {
   return form;
 }
 
+/** "Reihe behalten: X, Folge n" – for a book matched anew that was part of a series the hit does not name the same way. */
+function seriesText(before: NonNullable<AudiobookJob["series_before"]>): string {
+  return before.series_position
+    ? t("Reihe behalten: {series}, Folge {n}", { series: before.series, n: before.series_position })
+    : t("Reihe behalten: {series}", { series: before.series });
+}
+const seriesKey = (j: AudiobookJob, c: Book): string => `${j.id}:${c.id || c.asin}`;
+function offersSeries(j: AudiobookJob, c: Book): boolean {
+  const b = j.series_before;
+  return !!b && (c.series !== b.series || String(c.series_position ?? "") !== String(b.series_position ?? ""));
+}
+/** Ticked unless the person chose otherwise, or the hit names a series of its own. */
+function keepsSeries(j: AudiobookJob, c: Book): boolean { return books.keepSeries.get(seriesKey(j, c)) ?? !c.series; }
+
+function seriesTick(j: AudiobookJob, c: Book): HTMLElement | null {
+  if (!offersSeries(j, c)) return null;
+  const tick = el("input", { type: "checkbox" }) as HTMLInputElement;
+  tick.checked = keepsSeries(j, c);
+  tick.addEventListener("change", () => books.keepSeries.set(seriesKey(j, c), tick.checked));
+  return el("label", { class: "check keep-series" }, tick, el("span", {}, seriesText(j.series_before!)));
+}
+
 function candidate(j: AudiobookJob, c: Book, best = false): HTMLLIElement {
   const runtime = c.runtime_min ? c.runtime_min * 60 : 0;
   const diff = runtime && j.duration ? Math.abs(j.duration - runtime) / runtime : null;
@@ -1295,6 +1325,7 @@ function candidate(j: AudiobookJob, c: Book, best = false): HTMLLIElement {
         el("span", { class: "tag soft" }, SOURCE_NAMES[c.source || "audible"] || "Audible"),
         c.url ? el("a", { href: c.url, target: "_blank", rel: "noopener" }, c.asin || t("Seite")) : null,
       ),
+      seriesTick(j, c),
     ),
     el("div", { class: "cand-side" },
       el("span", { class: "score " + (score >= 80 ? "hi" : score >= 60 ? "mid" : "lo"), style: `--p:${score}%`, title: t("Übereinstimmung mit den Dateien") }, score + " %"),
@@ -1314,7 +1345,8 @@ async function decideConflict(j: AudiobookJob, what: "wrong-release" | "keep"): 
 async function chooseBook(j: AudiobookJob, c: Book, keep = false): Promise<void> {
   try {
     const cover = books.keepCover.has(j.id) ? { keep_cover: books.keepCover.get(j.id) } : {};
-    await api("POST", `/api/audiobooks/${j.id}/choose`, { id: c.id || c.asin, asin: c.asin, region: c.region, keep, ...cover });
+    const series = offersSeries(j, c) ? { keep_series: keepsSeries(j, c) } : {};
+    await api("POST", `/api/audiobooks/${j.id}/choose`, { id: c.id || c.asin, asin: c.asin, region: c.region, keep, ...cover, ...series });
     follow(j.id, c.title);
     toast(t("„{title}“ wird abgelegt", { title: c.title }), "info");
     pollBooks(true);
@@ -1349,6 +1381,15 @@ function fillManual(c: Book): void {
   source.hidden = false;
 }
 
+/** A book matched anew keeps its series in the form, unless the data there names one: the person sees it and may empty it. */
+function prefillSeries(j: AudiobookJob): void {
+  const f = $<HTMLFormElement>("#manualForm");
+  const before = j.series_before;
+  if (!before || field(f, "series").value) return;
+  field(f, "series").value = before.series;
+  field(f, "series_position").value = before.series_position || "";
+}
+
 function manualBook(j: AudiobookJob, c: Book | null = null): void {
   const d = $<HTMLDialogElement>("#manualDialog");
   const f = $<HTMLFormElement>("#manualForm");
@@ -1364,6 +1405,7 @@ function manualBook(j: AudiobookJob, c: Book | null = null): void {
     field(f, "authors").value = j.hints?.author || "";
     field(f, "narrators").value = j.hints?.narrator || "";
   }
+  prefillSeries(j);
   // the cover the files came with: kept (ticked) unless the title becomes another one altogether
   const own = ownCoverUrl(j);
   const keep = $<HTMLInputElement>("#manualKeepCover");
@@ -1390,6 +1432,7 @@ async function fetchLinkIntoManual(): Promise<void> {
   try {
     const res = await api<{ job: AudiobookJob; candidate: Book }>("POST", `/api/audiobooks/${d.dataset.jobId}/link`, { url: input.value });
     fillManual(res.candidate);
+    prefillSeries(res.job);
     toast(t("Daten von {source} übernommen – bitte prüfen", { source: SOURCE_NAMES[res.candidate.source || "audible"] || "Audible" }));
     pollBooks(true);
   } catch (e) { toast(errMsg(e), true); } finally { btn.disabled = false; btn.textContent = t("Daten holen"); }
@@ -1914,7 +1957,7 @@ interface EnrichProposal { id: string; title: string; authors?: string[]; narrat
   runtime_min?: number; release_date?: string | null; cover_url?: string | null; duration_fit?: number | null }
 interface EnrichCurrent { authors?: string[]; narrators?: string[]; year?: string; runtime_min?: number }
 interface EnrichPlan { status: string; match?: { title: string; source: string }; changes: EnrichChange[]; proposal?: EnrichProposal | null;
-  current?: EnrichCurrent; findings?: string[]; runtime?: { file: number; audible: number } | null }
+  current?: EnrichCurrent; findings?: string[]; runtime?: { file: number; audible: number } | null; clash?: LibraryBook[] | null }
 
 const SOURCE_LABEL: Record<string, string> = { audible: "Audible", audnexus: "Audnexus", apple: "Apple Books", applemusic: "Apple Music",
   dnb: "Deutsche Nationalbibliothek", openlibrary: "Open Library", musicbrainz: "MusicBrainz", bookbeat: "BookBeat", thalia: "Thalia", penguin: "Penguin",
@@ -2007,7 +2050,7 @@ async function previewEnrich(items: { path: string; title: string }[], matching 
         left.push(it.path);
       }
       // nothing to add, but still on the list: say why (e.g. the length does not fit the linked edition)
-      const why = plan.changes.length ? "" : whyInTile(plan.findings, plan.runtime);
+      const why = plan.changes.length ? "" : whyInTile(plan.findings, plan.runtime, plan.clash);
       if (why) reason = el("p", { class: "muted small enrich-why" }, t("In der Liste, weil: {why}", { why }));
     } catch (e) { head.append(" ", el("span", { class: "muted small" }, errMsg(e))); }
     list.append(el("section", { class: "chap-book" }, head, reason, detail));

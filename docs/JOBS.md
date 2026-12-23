@@ -59,10 +59,10 @@ A **job** is an audiobook on its way from the inbox (or from the library) into t
 | `matching` | `cancelled` | this volume of a series is already in the library | – |
 | `converting` | `queued` (finish) | M4B ready, match known | – |
 | `converting` | `review` (finish) | M4B ready, no match | – |
-| `tagging` | `done` | filed | `dest` set, source moved to `_fertig` or deleted, work folder gone |
+| `tagging` | `done` | filed | `dest` set, source moved to `_fertig` or deleted, work folder gone; see "After filing" |
 | `tagging` | `review` | duplicate and `ab_duplicates=ask` | `duplicate` is set |
 | `tagging` | `cancelled` | duplicate and `ab_duplicates=skip` | source cleared away |
-| `review` | `queued` (finish) | match picked (`choose`) or own details (`manual`) | – |
+| `review` | `queued` (finish) | match picked (`choose`) or own details (`manual`) | `by_hand` set; `choose` with `keep_series` keeps the series and volume of `series_before` |
 | `review` | `queued` | duplicate decided (`replace`/`keep`) | – |
 | `failed`, `review` | `queued` | `retry` | stage `finish` if the M4B still exists, otherwise `prepare` |
 | `done` | `review` (finish) | `reopen` (fetch back from the library) | the job holds the only copy (`taken`) |
@@ -72,12 +72,32 @@ A **job** is an audiobook on its way from the inbox (or from the library) into t
 | `queued`, `review` | `cancelled` | user cancels | waiting step removed from the queue |
 | `done`, `failed`, `cancelled` | (removed) | "Remove finished" or delete | – |
 
+## What a person decided
+
+`by_hand` is set when a person picks the match (`choose`) or types the data in (`manual`), and cleared as soon as the
+job is taken up anew (`reopen`, any recognition by itself), so that a later automatic match is no decision.
+`series_before` is the series and volume of the library book being matched anew, noted when the job is created (or the
+book taken back). A correction in bulk does not take a sure hit that names no series for a book that had one: it waits
+in `review`.
+
+### After filing
+
+The same steps run after a book was placed, also when a restart came in between (the journal carries what they need):
+`metadata.json`, the old dates, the library entry, then the findings of the library check:
+
+1. A book replaced as a duplicate loses its decisions ("fine as it is"), like a book deleted from the library.
+2. A book of the library filed anew takes its decisions to the new folder, except the one about the folder.
+3. The book is checked; with `by_hand`, `no_asin`, `runtime_off`, `no_year` and `no_narrator` are settled ("admin") –
+   and `asin_shared` when the same ASIN was picked again.
+
+A correction that ends with "unchanged" settles `asin_shared` for the book.
+
 ## Restart and shutdown
 
 | state at shutdown | after the start |
 |---|---|
 | `queued`, `matching`, `converting`, `tagging` | `queued` in the same `stage`: the step runs again. A finished M4B in the work folder is reused. |
-| filing interrupted (filing journal `filing` set) | If the M4B is complete in the library (name and size match), the job is `done` and the old edition is archived or deleted. Otherwise the old edition that was set aside comes back and the job is `queued[finish]`. Half copies (`.hw-part-*`) are removed. |
+| filing interrupted (filing journal `filing` set) | If the M4B is complete in the library (name and size match), the job is `done`, the old edition is archived or deleted and the steps under "After filing" run. Otherwise the old edition that was set aside comes back and the job is `queued[finish]`. Half copies (`.hw-part-*`) are removed. |
 | `docker stop` (SIGTERM) | A running ffmpeg ends at once. The job is `queued` (not `cancelled`) with the message "interrupted on shutdown". |
 | final states | unchanged |
 
@@ -113,7 +133,7 @@ Known fields in `data` (`struct Job` in `rust/hoerwerk/src/pipeline.rs`):
 | origin | `id`, `source`, `rel`, `name`, `origin` |
 | state | `status`, `stage`, `message`, `progress`, `log`, `error`, `created`, `updated` |
 | files | `files`, `duration`, `m4b`, `cover`, `dest`, `converted_info` |
-| matching | `hints`, `candidates`, `match`, `region` |
+| matching | `hints`, `candidates`, `match`, `region`, `by_hand`, `series_before` |
 | duplicate | `duplicate`, `dup_decision` |
 | chapters | `chapter_names`, `rename_files` |
 | other | `pack`, `filing`, `taken` |

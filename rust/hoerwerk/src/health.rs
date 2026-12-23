@@ -121,6 +121,8 @@ pub const SETTLEABLE: [&str; 6] = [
 /// Settled by "fine as it is" on the chapters only: nothing else (an own cover, a decision about the match) says anything
 /// about the names of the chapters.
 pub const SETTLEABLE_CHAPTERS: [&str; 2] = ["chapters", "chapters_part"];
+/// A person chose the edition (in the dialog, or a proposal taken over): what it does not have is no open question.
+pub const SETTLED_BY_CHOICE: [&str; 4] = ["no_asin", "runtime_off", "no_year", "no_narrator"];
 const SETTLED_KEY: &str = "library_settled";
 /// What the tool settled by itself (nothing sure to add) is looked at again after this long – new releases appear;
 /// what an admin or an uploaded cover settled stays.
@@ -188,6 +190,9 @@ impl Item {
         (score_of(&issues), issues)
     }
 }
+
+/// Book -> the other books (their paths) linked to the same ASIN under other titles.
+pub type Clashes = HashMap<String, Vec<String>>;
 
 pub struct Health {
     items: Mutex<HashMap<String, Item>>,
@@ -408,11 +413,7 @@ impl Health {
 
     /// path -> (score, findings) of the books looked at so far; `runtimes` (asin -> Audible's minutes) adds the
     /// online finding where Audible's data is known.
-    pub fn snapshot(
-        &self,
-        runtimes: &HashMap<String, i64>,
-        shared: &std::collections::HashSet<String>,
-    ) -> HashMap<String, (i64, Vec<String>)> {
+    pub fn snapshot(&self, runtimes: &HashMap<String, i64>, shared: &Clashes) -> HashMap<String, (i64, Vec<String>)> {
         self.lock()
             .iter()
             .map(|(p, i)| (p.clone(), self.found(p, i, runtimes, shared)))
@@ -446,23 +447,17 @@ impl Health {
     }
 
     /// The findings of one book, also the one only the whole library shows: its ASIN is on another title too.
-    fn found(
-        &self,
-        rel: &str,
-        item: &Item,
-        runtimes: &HashMap<String, i64>,
-        shared: &std::collections::HashSet<String>,
-    ) -> (i64, Vec<String>) {
+    fn found(&self, rel: &str, item: &Item, runtimes: &HashMap<String, i64>, shared: &Clashes) -> (i64, Vec<String>) {
         let settled = self.settled_codes(rel);
         let (score, mut issues) = item.effective(runtimes, &settled);
-        if shared.contains(rel) && !settled.iter().any(|c| c == "asin_shared") {
+        if shared.contains_key(rel) && !settled.iter().any(|c| c == "asin_shared") {
             issues.push("asin_shared".to_string());
             return (score_of(&issues), issues);
         }
         (score, issues)
     }
 
-    pub fn why(&self, rel: &str, runtimes: &HashMap<String, i64>, shared: &std::collections::HashSet<String>) -> Value {
+    pub fn why(&self, rel: &str, runtimes: &HashMap<String, i64>, shared: &Clashes) -> Value {
         let items = self.lock();
         let Some(i) = items.get(rel) else {
             return json!({"findings": [], "runtime": null});
@@ -486,7 +481,29 @@ impl Health {
             .iter()
             .filter(|f| !f.contains('|') && findings.iter().any(|x| x == "leftovers"))
             .collect();
-        json!({"findings": findings, "runtime": runtime, "copies": copies, "leftovers": leftovers})
+        // the other books under this one's ASIN
+        let clash = shared.get(rel).filter(|_| findings.iter().any(|f| f == "asin_shared"));
+        json!({"findings": findings, "runtime": runtime, "copies": copies, "leftovers": leftovers, "clash": clash})
+    }
+
+    /// Of the books that share an ASIN (`LibraryIndex::asin_clashes`), the ones to report: a book whose length is the
+    /// shop's, while every other one's is not, is the edition the ASIN stands for. In doubt all of them.
+    pub fn clashes(&self, runtimes: &HashMap<String, i64>, mut pairs: Clashes) -> Clashes {
+        let items = self.lock();
+        let off = |rel: &str| {
+            items
+                .get(rel)
+                .and_then(|i| runtimes.get(&i.asin).map(|m| runtime_off(i.duration, *m)))
+        };
+        let fits: Vec<String> = pairs
+            .iter()
+            .filter(|(rel, others)| off(rel) == Some(false) && others.iter().all(|o| off(o) == Some(true)))
+            .map(|(rel, _)| rel.clone())
+            .collect();
+        for rel in fits {
+            pairs.remove(&rel); // the others still name it
+        }
+        pairs
     }
 
     pub fn is_empty(&self) -> bool {
@@ -550,6 +567,51 @@ impl Health {
         let _ = db.put(KEY, &json!({"v": VERSION, "items": items}));
     }
 
+    /// A book of the library was filed anew, from `old` to `new`: what a person decided about it holds there, too –
+    /// except about the folder, which was the old one. What is decided about `new` already stays. What the tool
+    /// settled by itself was about the old match and is looked at again.
+    pub fn carry_over(&self, db: &Db, old: &str, new: &str) {
+        if old == new {
+            return;
+        }
+        {
+            let mut all = self.lock_settled();
+            let Some(mut from) = all.remove(old) else {
+                return;
+            };
+            from.folder = false;
+            // the tool's own "nothing to add" is left behind
+            if from.why != "auto" || from.chapters {
+                if let Some(to) = all.get_mut(new) {
+                    for c in from.codes {
+                        if !to.codes.contains(&c) {
+                            to.codes.push(c);
+                        }
+                    }
+                    to.chapters |= from.chapters;
+                    if to.why == "auto" {
+                        to.why = from.why;
+                    }
+                } else {
+                    all.insert(new.to_string(), from);
+                }
+            }
+        }
+        self.save_settled(db);
+    }
+
+    /// Hörwerk took this book out of the library (deleted, or replaced by another one): what was found and decided
+    /// about it must not pass to whatever is filed at its path later. (Never for a book a scan merely did not see:
+    /// the share may be away.) Books below it that are still there keep theirs.
+    pub fn forget(&self, app: &App, rel: &str) {
+        let below = format!("{rel}/");
+        let gone = |k: &str| k == rel || (k.starts_with(&below) && !app.cfg.library.join(k).exists());
+        self.lock().retain(|k, _| !gone(k));
+        self.lock_settled().retain(|k, _| !gone(k));
+        self.save_settled(&app.db);
+        self.save(&app.db);
+    }
+
     /// A book folder moved (the task "folders"): its findings and what was decided about it go along.
     pub fn relocate(&self, app: &App, old: &str, new: &str) {
         {
@@ -573,7 +635,7 @@ impl Health {
     /// lowrated (from Audible's ratings).
     pub fn status(&self, app: &App) -> Value {
         let folders = crate::folders::count(app);
-        let shared = app.library.asin_clashes();
+        let shared = self.clashes(&app.ratings.runtimes(), app.library.asin_clashes());
         let items = self.lock();
         let entries = app.library.entries();
         let known: std::collections::HashSet<String> = entries
@@ -1153,5 +1215,62 @@ mod tests {
         assert_eq!(group_of("no_chapters"), None);
         assert!(!in_group(&["no_chapters".to_string()], "chapters"));
         assert_eq!(group_of("chapters"), Some("chapters"));
+    }
+
+    #[test]
+    fn of_two_books_under_one_asin_the_one_of_the_shops_length_is_not_accused() {
+        let health = Health::new(&Db::memory());
+        for (rel, minutes) in [
+            ("A/Richtig", 300.0),
+            ("A/Falsch 2", 100.0),
+            ("B/Eins", 60.0),
+            ("B/Zwei", 61.0),
+        ] {
+            let item = Item {
+                mtime: 0.0,
+                count: 1,
+                score: 100,
+                issues: Vec::new(),
+                asin: rel[..1].to_string(),
+                duration: minutes * 60.0,
+                other: false,
+                files: Vec::new(),
+            };
+            health.lock().insert(rel.into(), item);
+        }
+        let pairs: Clashes = [
+            ("A/Richtig", "A/Falsch 2"),
+            ("A/Falsch 2", "A/Richtig"),
+            ("B/Eins", "B/Zwei"),
+            ("B/Zwei", "B/Eins"),
+        ]
+        .map(|(a, b)| (a.to_string(), vec![b.to_string()]))
+        .into();
+        let runtimes = HashMap::from([("A".to_string(), 300), ("B".to_string(), 60)]);
+        let mut named: Vec<String> = health.clashes(&runtimes, pairs.clone()).into_keys().collect();
+        named.sort();
+        // both fit the length of B: in doubt both
+        assert_eq!(named, ["A/Falsch 2", "B/Eins", "B/Zwei"]);
+        assert_eq!(health.clashes(&HashMap::new(), pairs).len(), 4);
+    }
+
+    #[test]
+    fn what_was_decided_goes_along_except_about_the_folder() {
+        let db = Db::memory();
+        let health = Health::new(&db);
+        health.settle(&db, "A/Alt", &["no_asin"], "admin");
+        health.settle_folder(&db, "A/Alt");
+        health.settle_chapters(&db, "A/Alt");
+        health.settle(&db, "A/Neu", &["no_year"], "auto");
+        health.carry_over(&db, "A/Alt", "A/Neu");
+        assert!(health.settled_codes("A/Alt").is_empty());
+        assert!(health.settled_codes("A/Neu").contains(&"no_asin".to_string()));
+        assert!(health.settled_codes("A/Neu").contains(&"no_year".to_string()));
+        assert!(health.chapters_settled().contains("A/Neu") && health.settled_by_hand().contains("A/Neu"));
+        assert!(!health.folders_settled().contains("A/Neu"));
+        // the tool's own "nothing to add" was about the old match
+        health.settle(&db, "B/Alt", &["no_asin"], "auto");
+        health.carry_over(&db, "B/Alt", "B/Neu");
+        assert!(health.settled_codes("B/Neu").is_empty());
     }
 }
