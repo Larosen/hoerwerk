@@ -274,6 +274,9 @@ test("Schmale Fenster: Sortierleiste ganz zu sehen, Kopfzeile nicht dreizeilig",
       return Math.max(...tops) - Math.min(...tops);
     });
     expect(lines, `buttons beside the heading at ${width} px`).toBeLessThan(16);
+    const apart = await page.locator(".lib-search").evaluate((e) =>
+      Math.abs(e.querySelector("input")!.getBoundingClientRect().bottom - e.querySelector(".view-toggle")!.getBoundingClientRect().bottom));
+    expect(apart, `the view switch beside the search field at ${width} px`).toBeLessThan(16);
   }
 });
 

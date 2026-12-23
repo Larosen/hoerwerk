@@ -502,7 +502,7 @@ function renderLibrary(list: HTMLElement): void {
       for (const b of view.querySelectorAll("button")) b.setAttribute("aria-pressed", String(b === view.children[key === "regal" ? 0 : 1]));
     } }, icon(ico)));
   }
-  list.append(el("li", { class: "lib-search" }, icon("search"), q, sort, view),
+  list.append(el("li", { class: "lib-search" }, icon("search"), q, view, sort),
     ...(IS_ADMIN ? [el("li", { class: "lib-tiles", id: "libTiles" }), el("li", { class: "lib-bar", id: "libBar", hidden: true })] : []), el("li", { class: "lib-wrap" }, rows));
   updateLibBar();
   if (IS_ADMIN) loadCheck();

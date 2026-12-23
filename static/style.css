@@ -1506,7 +1506,7 @@ a.person-card:hover { border-color: var(--accent); background: var(--panel-2); }
 .enrich-cover { width: 56px; height: 56px; object-fit: cover; border-radius: 6px; }
 
 /* library: one slim row of sort keys (arrow = direction), view as two icons, findings as one scrolling row */
-/* search, order and view in one row (a phone puts order and view on a second one) */
+/* search, view and order in one row; where they do not fit, the order goes below (never the view switch alone) */
 .lib-search { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; }
 .lib-search input { flex: 1 1 220px; min-width: 0; }
 .view-toggle button { padding: 6px 9px; }
@@ -1514,14 +1514,11 @@ a.person-card:hover { border-color: var(--accent); background: var(--panel-2); }
 .lib-search .sort-bar::-webkit-scrollbar { display: none; }
 .lib-search .sort-bar .chip { flex: none; display: inline-flex; align-items: center; gap: 4px; padding: 4px 9px; font-size: 13px; }
 .lib-search .sort-bar .chip .ico { width: 14px; height: 14px; }
-/* phone: the search on its own line, order and view below it (the order scrolls sideways) */
 @media (max-width: 600px) {
-  /* search and view in one line, the sort keys below over the full width: all of them in sight */
+  /* the sort keys below the search over the full width: all of them in sight */
   .lib-search > .ico { display: none; }                  /* the field needs its width for the hint in it */
   .lib-search input { flex: 1 1 calc(100% - 90px); }
-  .lib-search .view-toggle { order: 1; }
-  /* a real starting width: with none it would squeeze into the search line */
-  .lib-search .sort-bar { order: 2; flex: 1 1 100%; flex-wrap: wrap; }
+  .lib-search .sort-bar { flex: 1 1 100%; flex-wrap: wrap; }
   .lib-search .view-toggle { flex: none; }
 }
 .lib-check-bar { gap: 6px; }
