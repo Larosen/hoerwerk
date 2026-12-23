@@ -818,6 +818,20 @@ impl Accounts {
         Some(user)
     }
 
+    /// The role of the session's account while it still holds (None: ended, expired or locked). Unlike
+    /// [`Accounts::session_user`] it does not count as use.
+    pub fn session_role(&self, db: &Db, token: &str) -> Option<String> {
+        db.lock()
+            .query_row(
+                "SELECT u.role FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token_hash=? AND s.expires>=? AND u.disabled=0",
+                params![token_hash(token), now()],
+                |r| r.get(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+    }
+
     pub fn end_session(&self, db: &Db, token: &str) {
         let _ = db
             .lock()

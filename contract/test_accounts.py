@@ -121,6 +121,40 @@ class Sessions(OwnServer):
         self.assertEqual(self.cookie_of_a_page_load(False)[1], "", "a short session stays a session cookie")
         self.assertNotIn("set-cookie", self.s.request("GET", "/me.js", cookie="hw_session=unknown")[1])
 
+    def stream(self, client):
+        """The open event stream of a signed-in browser; the event is set when the server ends it."""
+        c = http.client.HTTPConnection("127.0.0.1", self.s.port, timeout=40)
+        c.request("GET", "/api/events?topics=library", headers={"Host": f"127.0.0.1:{self.s.port}", "Cookie": client.cookie})
+        r = c.getresponse()
+        self.assertEqual(r.status, 200)
+        ended = threading.Event()
+
+        def read():
+            try:
+                while r.read1(65536):
+                    pass
+                ended.set()
+            except (OSError, http.client.HTTPException):
+                pass
+
+        threading.Thread(target=read, daemon=True).start()
+        self.addCleanup(c.close)
+        return ended
+
+    def test_the_event_stream_ends_with_the_session(self):
+        names = ("signs-out", "new-password", "disabled", "demoted", "stays")
+        ids = {n: self.add(n, "admin") for n in names}
+        clients = {n: Client(self.s, n, PASSWORD) for n in names}
+        ended = {n: self.stream(c) for n, c in clients.items()}
+        clients["signs-out"].call("POST", "/api/auth/logout")
+        self.admin.call("PUT", f"/api/users/{ids['new-password']}", {"password": "Ganz neuer Satz fuer das Konto"})
+        self.admin.call("PUT", f"/api/users/{ids['disabled']}", {"disabled": True})
+        self.admin.call("PUT", f"/api/users/{ids['demoted']}", {"role": "user"})
+        deadline = time.time() + 25                                       # the heartbeat comes every 15 s
+        for n in names[:-1]:
+            self.assertTrue(ended[n].wait(max(0.0, deadline - time.time())), n)
+        self.assertFalse(ended["stays"].is_set())
+
 
 class Provider(OwnServer):
     """Single sign-on with a provider that keeps name and groups in the userinfo answer."""

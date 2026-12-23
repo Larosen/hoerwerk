@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
 use axum::http::{Method, StatusCode};
@@ -373,7 +373,15 @@ async fn events(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
     if !app.sse_open() {
         return error(503, t("Zu viele offene Verbindungen", &[]));
     }
-    Reply::Stream(Box::new(Box::pin(live_stream(app, topics))))
+    let watch = Watch {
+        role: req
+            .user
+            .as_ref()
+            .map_or_else(String::new, |u| u["role"].as_str().unwrap_or("").to_string()),
+        token: req.token.clone(),
+        checked: Instant::now(),
+    };
+    Reply::Stream(Box::new(Box::pin(live_stream(app, topics, watch))))
 }
 
 struct SseGuard(Arc<App>);
@@ -385,18 +393,43 @@ impl Drop for SseGuard {
     }
 }
 
+/// The session an open stream was asked with: the stream ends with it, and when the account's role changes.
+struct Watch {
+    token: String,
+    role: String,
+    checked: Instant,
+}
+
+/// The database is asked at most this often, however many events come.
+const LOOK_AGAIN: Duration = Duration::from_secs(3);
+
+impl Watch {
+    async fn holds(&mut self, app: &Arc<App>) -> bool {
+        if self.checked.elapsed() < LOOK_AGAIN {
+            return true;
+        }
+        self.checked = Instant::now();
+        let (a, token) = (app.clone(), self.token.clone());
+        super::blocking(move || a.accounts.session_role(&a.db, &token))
+            .await
+            .as_ref()
+            == Some(&self.role)
+    }
+}
+
 /// First the full state of each topic, then every change (at most every 0.5 s), a heartbeat every 15 s;
-/// ends when Hörwerk shuts down.
+/// ends when Hörwerk shuts down, or when the session ends (looked up again before anything more is sent).
 fn live_stream(
     app: Arc<App>,
     topics: Vec<String>,
+    watch: Watch,
 ) -> impl futures_util::Stream<Item = Result<Bytes, std::convert::Infallible>> {
     let guard = SseGuard(app.clone());
     let shutdown = app.shutdown.subscribe();
     let mut stop = app.shutdown.subscribe();
     futures_util::stream::unfold(
-        (app, topics, HashMap::<String, u64>::new(), true, guard),
-        move |(app, topics, mut seen, first, guard)| {
+        (app, topics, HashMap::<String, u64>::new(), true, watch, guard),
+        move |(app, topics, mut seen, first, mut watch, guard)| {
             let mut shutdown = shutdown.clone();
             async move {
                 if *shutdown.borrow() {
@@ -413,7 +446,7 @@ fn live_stream(
                             }
                         }
                     }
-                    return Some((Ok(Bytes::from(out)), (app, topics, seen, false, guard)));
+                    return Some((Ok(Bytes::from(out)), (app, topics, seen, false, watch, guard)));
                 }
                 tokio::time::sleep(Duration::from_millis(500)).await;
                 let changed: Vec<String> = topics
@@ -425,7 +458,10 @@ fn live_stream(
                     tokio::select! {
                         _ = app.changed.notified() => {}
                         _ = tokio::time::sleep(Duration::from_secs(15)) => {
-                            return Some((Ok(Bytes::from_static(b": ping\n\n")), (app, topics, seen, false, guard)));
+                            if !watch.holds(&app).await {
+                                return None;
+                            }
+                            return Some((Ok(Bytes::from_static(b": ping\n\n")), (app, topics, seen, false, watch, guard)));
                         }
                         _ = shutdown.changed() => return None,
                     }
@@ -443,9 +479,12 @@ fn live_stream(
                         }
                     }
                 }
+                if !watch.holds(&app).await {
+                    return None;
+                }
                 Some((
                     Ok(Bytes::from(if out.is_empty() { ": ping\n\n".to_string() } else { out })),
-                    (app, topics, seen, false, guard),
+                    (app, topics, seen, false, watch, guard),
                 ))
             }
         },
