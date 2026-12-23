@@ -13,6 +13,11 @@ What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`)
 - **One ASIN on two different books is reported** under *Match*: "True Crime Neuseeland" and "True Crime Neuseeland 2" cannot both be the same title at Audible.
 
 ### Changed
+- **Book details without the shop:** when Audible no longer carries a book of your library, the details say so (instead of “could not be loaded just now”) and show description, narrators, year, publisher and length from the files – also when the shop is only unreachable.
+- **A file that cannot be read now stops the book:** it is named at the job instead of being left out quietly (an
+  empty 0-byte file counts too). Files that hold nothing but tags, or have no sound and are tiny, are still skipped.
+- **A shortened M4B is never filed:** if the result is clearly shorter than its parts (a cut-off download), the job
+  fails and the originals stay.
 - **Plex needs a chosen library:** without one, nothing Plex reports counts as heard any more (before, music and films counted as audiobooks). The account page, the statistics and the Plex settings say so. The statistics now also show which media server could not be asked.
 - **Monthly limit:** books that arrived keep counting when their request is deleted from the list.
 - **Family accounts** no longer receive server folder paths with their requests.
@@ -25,6 +30,27 @@ What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`)
 - **The list of audiobook jobs is small:** it was sent whole with every change and every percent of a conversion – about 2 MB with 200 finished jobs, on a phone too. It now holds what is open and the 25 finished last (*Show more* brings the others), without the hits and files only an opened job shows; a running conversion sends just its numbers. In a test with 200 finished books that is 27 KB instead of 1.7 MB. All longer answers of the server are sent compressed as well. What is open now stands above what is finished.
 
 ### Fixed
+- **“Re-match” finds books with many authors and long subtitles:** it searches with the tidied title and the first author, like “Add missing data”, and the search field on the review card stays short enough to edit.
+- **Wrong hits no longer end the search:** while no hit fits by title or length, shorter searches are tried (without the subtitle, without the author), and a book whose title matches without its subtitle and whose length is exact ranks first. What you type yourself is searched as typed.
+- **Deleting or correcting a book no longer takes other books along:** with loose files beside book folders, only the
+  loose book's own files are deleted, moved or converted. The gentle conversion leaves loose files in the library's
+  own folder alone.
+- **A book taken back ("Korrigieren", "Falsche Fassung") is no longer lost:** cancelling, removing, ignoring,
+  discarding or a failed filing puts it back where it was, with its sidecar files and dates – also after a restart.
+  If its place is taken meanwhile, it goes into a folder "… (2)" beside it. The page offers "Back into the library".
+- **"Replace" that fails leaves the old book in place:** it is set aside only right before the new one takes its
+  place. An old copy that cannot be put away stays in a visible folder instead of a hidden one.
+- **A new book never goes into the folder of a multi-CD or FLAC/OGG/Opus book.**
+- **A failed track rename leaves every track its name;** tracks hidden by an interrupted rename come back.
+- **An original that cannot be cleared away is said at the job** and not imported again and again.
+- **Moving across disks checks and syncs the copy** before the source is removed.
+- **A filed book is no longer shown as failed** because metadata.json could not be written.
+- **Reading the files again keeps what you set** ("keep own cover", the own title, a kept wrong download).
+- **Chapter times of HE-AAC parts taken over without re-encoding are no longer half as long.**
+- **An interrupted filing is put right safely:** recovery can run twice, and waits while the library share is not
+  mounted.
+- **Fetching a book back across disks no longer makes the audiobook pages wait.**
+- **"Abbrechen" while filing says what happened:** a book that is already filed is shown as done.
 - **Discover keeps its lists when Audible is away:** "For you" is no longer replaced by an empty list, a reviewed book whose lookup failed is asked again at the next run instead of being kept as "no audiobook" (and a match found earlier stays), and a genre subcategory that was once empty comes back.
 - **"Not interested" twice in a row:** both books stay hidden.
 - **Discover keeps looking** for a list that is still being put together, even after a failed request.
