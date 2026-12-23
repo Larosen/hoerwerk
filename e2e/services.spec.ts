@@ -219,23 +219,31 @@ test("Anmeldung über einen Anbieter: eine andere Adresse ohne neues Secret wird
 
 test("Der Platzhalter im Schlüsselfeld ist in jeder Breite ganz zu lesen", async ({ page }) => {
   await open(page, "/settings/downloads");
-  await put(page, "/api/sources", { ...empty, on: true, indexers: [{ name: "Erfunden", url: "https://indexer.example/api", apikey: "k" }],
-    sab: { url: "http://127.0.0.1:18345", apikey: "k" } });
-  for (const language of ["de", "en"]) {
-    await put(page, "/api/settings", { language });
-    for (const width of [390, 780, 1024, 1220, 1280, 1440]) {
-      await page.setViewportSize({ width, height: 776 });
-      await page.reload();
-      await loaded(page);
-      const cut = await page.locator("#indexerRows [name=apikey], #sourcesForm [name=sab_apikey]").evaluateAll((all) =>
-        (all as HTMLInputElement[]).map((i) => {
-          const style = getComputedStyle(i);
-          const pen = document.createElement("canvas").getContext("2d")!;
-          pen.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
-          const room = i.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
-          return [i.name, i.placeholder, Math.ceil(pen.measureText(i.placeholder).width - room)] as const;
-        }).filter(([, , over]) => over > 0));
-      expect(cut, `${language} at ${width} px`).toEqual([]);
+  const saved = { ...empty, on: true, indexers: [{ name: "Erfunden", url: "https://indexer.example/api", apikey: "k" }],
+    sab: { url: "http://127.0.0.1:18345", apikey: "k" }, abs: { url: "http://127.0.0.1:18346", token: "k" }, plex: { url: "http://127.0.0.1:18347", token: "k" } };
+  for (const [state, sources] of [["leer", { ...empty, on: true }], ["gespeichert", saved]] as const) {
+    await put(page, "/api/sources", sources);
+    for (const language of ["de", "en"]) {
+      await put(page, "/api/settings", { language });
+      for (const [at, fields] of [["/settings/downloads", 2], ["/settings/services", 2]] as const) {
+        await page.goto(at);
+        await loaded(page);
+        // the widest of the usual system fonts: which one a computer has is not up to us
+        await page.addStyleTag({ content: ':root { --sans: "DejaVu Sans", Verdana, sans-serif !important; }' });
+        for (const width of [390, 780, 1024, 1220, 1280, 1440]) {
+          await page.setViewportSize({ width, height: 776 });
+          const seen = await page.locator("#sourcesForm input[type=password]:not(#prowlarrKey):visible").evaluateAll((all) =>
+            (all as HTMLInputElement[]).map((i) => {
+              const style = getComputedStyle(i);
+              const pen = document.createElement("canvas").getContext("2d")!;
+              pen.font = `${style.fontWeight} ${style.fontSize} ${style.fontFamily}`;
+              const room = i.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+              return { field: i.name, text: i.placeholder, over: Math.ceil(pen.measureText(i.placeholder).width - room) };
+            }));
+          expect(seen.filter((f) => f.over > 0 || !f.text), `${at}, ${state}, ${language} at ${width} px`).toEqual([]);
+          expect(seen.length, `${at}, ${state}`).toBeGreaterThanOrEqual(state === "leer" && at.endsWith("downloads") ? 1 : fields);
+        }
+      }
     }
   }
   await put(page, "/api/settings", { language: "de" });

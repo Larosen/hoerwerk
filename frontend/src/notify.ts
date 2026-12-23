@@ -83,7 +83,7 @@ function renderNotify(c: NotifyConfig): void {
   for (const [name, isSet] of [["ntfy_token", c.token_set], ["ntfy_password", c.password_set], ["telegram_token", c.telegram_token_set]] as const) {
     const input = field(f, name);
     input.value = "";
-    input.placeholder = isSet ? t("Gespeichert – leer lassen") : "";
+    Object.assign(input, keyHint(isSet));
   }
   $("#notifyEvents").replaceChildren(...c.available.map((name) => el("label", { class: "check" },
     el("input", { type: "checkbox", "data-event": name, checked: !!c.events[name] }),

@@ -302,6 +302,11 @@ function secretInput(attrs: Attrs = {}): HTMLInputElement {
   return el("input", { type: "password", spellcheck: "false", ...NO_FILL, autocomplete: "new-password", ...attrs });
 }
 
+/** What an empty key field says: that a key is saved (one word, the columns are narrow; the rest on hover), or `none`. */
+function keyHint(isSet: boolean | undefined, none = ""): { placeholder: string; title: string } {
+  return isSet ? { placeholder: t("Gespeichert"), title: t("Gespeichert – leer lassen") } : { placeholder: none, title: "" };
+}
+
 /** A change of address that would take a saved key along is asked about before anything is saved: `dropped` is the
  *  server's answer to the same save with `preview`. True: go on. */
 async function mayDropKeys(dropped: string[] | undefined): Promise<boolean> {

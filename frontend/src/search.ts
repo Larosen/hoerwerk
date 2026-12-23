@@ -56,8 +56,7 @@ function indexerRow(i: Indexer = {}): HTMLDivElement {
   const row = el("div", { class: "indexer-row" },
     el("input", { name: "name", type: "text", placeholder: t("Name"), value: i.name || "" }),
     el("input", { name: "url", type: "text", placeholder: "https://indexer.example/api", value: i.url || "", spellcheck: "false" }),
-    // the narrow column has room for one word; the rest of it on hover
-    secretInput({ name: "apikey", placeholder: i.apikey_set ? t("Gespeichert") : "API-Key", title: i.apikey_set && t("Gespeichert – leer lassen") }),
+    secretInput({ name: "apikey", ...keyHint(i.apikey_set, "API-Key") }),
     el("input", { name: "categories", type: "text", value: i.categories || "3030", title: t("Newznab-Kategorien, kommagetrennt"), class: "cat" }),
     el("div", { class: "row-tools" },
     el("label", { class: "check", title: t("Aktiv") }, el("input", { name: "enabled", type: "checkbox", checked: i.enabled !== false }), " ", t("Aktiv")),
@@ -152,14 +151,14 @@ function fillSources(): void {
   field(f, "sab_category").value = s.sab.category || "";
   const sabKey = field(f, "sab_apikey");
   sabKey.value = "";
-  sabKey.placeholder = s.sab.apikey_set ? t("Gespeichert – leer lassen") : t("API-Key (SABnzbd → Config → General)");
+  Object.assign(sabKey, keyHint(s.sab.apikey_set, "API-Key"));
   const abs = s.abs;
   field(f, "abs_url").value = abs?.url || "";
   field(f, "abs_library").value = abs?.library || "";
   showChosenName(field(f, "abs_library"), abs?.library_name);
   const token = field(f, "abs_token");
   token.value = "";
-  token.placeholder = abs?.token_set ? t("Gespeichert – leer lassen") : "API-Token";
+  Object.assign(token, keyHint(abs?.token_set, "API-Token"));
   const plex = s.plex;
   field(f, "plex_url").value = plex?.url || "";
   field(f, "plex_section").value = plex?.section || "";
@@ -167,7 +166,7 @@ function fillSources(): void {
   field(f, "plex_empty_trash").checked = !!plex?.empty_trash;
   const plexToken = field(f, "plex_token");
   plexToken.value = "";
-  plexToken.placeholder = plex?.token_set ? t("Gespeichert – leer lassen") : "X-Plex-Token";
+  Object.assign(plexToken, keyHint(plex?.token_set, "X-Plex-Token"));
   sourcesBaseline = { fields: readSourceFields(), rows: readIndexerRows() };
 }
 

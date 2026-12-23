@@ -11,7 +11,6 @@
  "AAC kopieren": "Copy AAC",
  "AAC-Bitrate": "AAC bitrate",
  "API-Key": "API key",
- "API-Key (SABnzbd → Config → General)": "API key (SABnzbd → Config → General)",
  "API-Token": "API token",
  "ASIN {asin} im Audible-Shop ({region}) nicht gefunden": "ASIN {asin} not found in the Audible store ({region})",
  "Abbrechen": "Cancel",
@@ -2348,5 +2347,6 @@
  "Zu viele Anfragen auf einmal: {n} abgewiesen, zuletzt {path}": "Too many requests at once: {n} turned away, most recently {path}",
  "Bitte die ganze Adresse angeben, zum Beispiel {example}": "Please enter the whole address, for example {example}",
  "{names}: Die Adresse ändert sich, deshalb wird der gespeicherte Schlüssel gelöscht – er muss neu eingetragen werden. Trotzdem speichern?": "{names}: The address changes, so the saved key will be deleted – it has to be entered again. Save anyway?",
- "{names}: Die Adressen ändern sich, deshalb werden die gespeicherten Schlüssel gelöscht – sie müssen neu eingetragen werden. Trotzdem speichern?": "{names}: The addresses change, so the saved keys will be deleted – they have to be entered again. Save anyway?"
+ "{names}: Die Adressen ändern sich, deshalb werden die gespeicherten Schlüssel gelöscht – sie müssen neu eingetragen werden. Trotzdem speichern?": "{names}: The addresses change, so the saved keys will be deleted – they have to be entered again. Save anyway?",
+ "SABnzbd → Config → General": "SABnzbd → Config → General"
 }
