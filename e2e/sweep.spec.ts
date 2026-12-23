@@ -505,6 +505,7 @@ test("Rundgang durch die Vorschau „Ordner verschieben“: breit und am Handy, 
   const items = [
     { path: long, target: "Ein sehr langer Autorenname/Ein Titel", title: "Ein Titel", reasons: ["translator"], conflict: null },
     { path: "A/B", target: "C/D", title: "B", reasons: ["translator"], conflict: { code: "exists", other: long } },
+    { path: "E/F", target: "", title: "F", reasons: ["flat"], conflict: { code: "swapped", other: "" } },
   ];
   const found: string[] = [];
   const admin = await signIn(browser, ADMIN, WIDE);
@@ -516,7 +517,7 @@ test("Rundgang durch die Vorschau „Ordner verschieben“: breit und am Handy, 
         await page.route("**/api/library/folders", (r) => r.fulfill({ json: { items } }));
         await page.goto("/books");
         await page.evaluate(() => (window as unknown as { previewFolders: () => Promise<void> }).previewFolders());
-        await expect(page.locator("#foldersDialog .folder-move")).toHaveCount(2);
+        await expect(page.locator("#foldersDialog .folder-move")).toHaveCount(3);
         await quiet();
         found.push(...[...problems, ...(await inspect(page))].map((i) => `${language} ${label}: ${i}`));
         await ctx.close();
