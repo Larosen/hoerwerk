@@ -14,6 +14,7 @@ pub mod requests;
 pub mod search;
 pub mod sso;
 pub mod system;
+pub mod thumbs;
 pub mod transfer;
 pub mod upload;
 
@@ -140,6 +141,8 @@ pub struct Req {
     pub conn: Value,
     /// the Cookie header as sent (the sign-in at a provider keeps its own short-lived cookie)
     pub cookies: String,
+    /// the ETags the browser already holds (`If-None-Match`)
+    pub if_none_match: String,
 }
 
 impl Req {
@@ -1055,6 +1058,7 @@ async fn answer(
             .to_string(),
         conn: conn_info,
         cookies: header_str(h, "cookie").chars().take(8192).collect(),
+        if_none_match: header_str(h, "if-none-match").chars().take(1024).collect(),
     };
     let audit = route.access == "admin" && method != Method::GET && method != Method::HEAD;
     let user_name = request.user_name();

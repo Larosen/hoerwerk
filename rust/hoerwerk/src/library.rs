@@ -179,7 +179,7 @@ fn strs(v: &Value) -> Vec<String> {
 /// The version of the book's picture file – when it was last changed (in milliseconds: two covers chosen within one
 /// second are two) plus its size (for file systems that keep whole seconds only): part of the cover's address, so a
 /// new cover is fetched instead of the one the browser kept.
-fn cover_version(folder: &Path) -> u64 {
+pub(crate) fn cover_version(folder: &Path) -> u64 {
     COVER_FILES
         .iter()
         .find_map(|n| {
@@ -693,6 +693,7 @@ impl LibraryIndex {
             "series": book["series"].clone(), "series_position": book["series_position"].clone(), "format": "m4b",
             "v": ENTRY_VERSION, "names": names_of(&author_refs), "narrators": strs(&book["narrators"]),
             "cover": has_cover_file(folder) || media::read_book(dest_file)["_cover"].as_bool().unwrap_or(false),
+            "cover_v": cover_version(folder),
         });
         {
             let mut st = self.lock();

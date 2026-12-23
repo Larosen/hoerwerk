@@ -9,6 +9,13 @@ license = "PolyForm-Noncommercial-1.0.0 AND LicenseRef-Hoerwerk-No-AI-Training"
 publish = false
 rust-version = "1.90"
 
+# unoptimized, making one cover small takes seconds (web/thumbs.rs) – too slow for the tests against a debug build
+[profile.dev.package]
+image = { opt-level = 3 }
+zune-jpeg = { opt-level = 3 }
+zune-core = { opt-level = 3 }
+png = { opt-level = 3 }
+
 [profile.release]
 lto = true
 codegen-units = 1
