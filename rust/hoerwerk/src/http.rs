@@ -254,7 +254,34 @@ pub fn origin(url: &str) -> String {
             None => (hostport.to_string(), String::new()),
         },
     };
-    format!("{}://{}:{}", scheme.to_lowercase(), host.to_lowercase(), port)
+    let scheme = scheme.to_lowercase();
+    // ":443" spelled out is the same server as without it
+    let port = match (scheme.as_str(), port.as_str()) {
+        ("http", "80") | ("https", "443") => String::new(),
+        _ => port,
+    };
+    format!("{scheme}://{}:{port}", host.to_lowercase())
+}
+
+/// Can what was typed as the address of a service be one? Empty is (the service is taken out). Without "http://" it
+/// needs a dot or a port: a bare word is a name a password manager put into the wrong field. `Err` says it in words,
+/// with `example` showing what belongs there.
+pub fn check_address(typed: &str, example: &str) -> Result<(), String> {
+    let typed = typed.trim();
+    let whole = typed.contains("://");
+    let url = if whole {
+        typed.to_string()
+    } else {
+        format!("http://{typed}")
+    };
+    let server = typed.split(['/', '?', '#']).next().unwrap_or("");
+    if typed.is_empty() || (valid_url(&url) && (whole || server.contains(['.', ':']))) {
+        return Ok(());
+    }
+    Err(crate::text::t(
+        "Bitte die ganze Adresse angeben, zum Beispiel {example}",
+        &[("example", example)],
+    ))
 }
 
 /// What an unexpected HTTP status means, in words – for messages a person reads (connection tests, errors of
@@ -446,6 +473,28 @@ mod tests {
     fn addresses() {
         assert_eq!(origin("https://NTFY.example:8443/x"), "https://ntfy.example:8443");
         assert_eq!(origin("https://ntfy.sh"), "https://ntfy.sh:");
+        assert_eq!(origin("HTTPS://ntfy.sh:443/x"), origin("https://ntfy.sh"));
+        assert_ne!(origin("http://ntfy.sh:443"), origin("http://ntfy.sh"));
+        for good in [
+            "",
+            "http://tower",
+            "tower:13378",
+            "10.0.0.2",
+            "[::1]:80",
+            "ntfy.sh/topic",
+        ] {
+            assert!(check_address(good, "").is_ok(), "{good}");
+        }
+        for bad in [
+            "name",
+            "name/a.b",
+            "me@tower.lan",
+            "two words.example",
+            "ftp://tower.lan",
+            "http://",
+        ] {
+            assert!(check_address(bad, "").is_err(), "{bad}");
+        }
         assert!(valid_url("https://ntfy.sh") && valid_url("http://10.0.0.2:8080/x"));
         for bad in [
             "ftp://x",

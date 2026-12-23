@@ -53,6 +53,21 @@ fn origin(url: &str) -> String {
     http::origin(&u)
 }
 
+/// The saved token, if `url` still is the server it was saved for – a token never follows an address to another one.
+fn kept_token(old: &Map<String, Value>, url: &str) -> String {
+    let field = |k: &str| old.get(k).map(text_of).unwrap_or_default();
+    if origin(&field("url")) == origin(url) {
+        field("token")
+    } else {
+        String::new()
+    }
+}
+
+/// Would saving the address `url` with what is typed delete a saved token?
+fn drops_token(old: &Map<String, Value>, url: &str, new: &Value) -> bool {
+    text_of(&new["token"]).trim().is_empty() && truthy(old.get("token")) && kept_token(old, url).is_empty()
+}
+
 fn text_of(v: &Value) -> String {
     match v {
         Value::Null => String::new(),
@@ -495,14 +510,20 @@ impl Abs {
                "configured": self.configured(), "last": *self.last.lock().unwrap_or_else(|p| p.into_inner())})
     }
 
+    /// Would `update_config` take this? (Nothing is stored – a refused save must change nothing.)
+    pub fn validate(new: &Value) -> Res<()> {
+        http::check_address(&text_of(&new["url"]), "http://tower:13378").or_else(fail)
+    }
+
+    /// Saving this would delete the saved token.
+    pub fn drops_token(&self, new: &Value) -> bool {
+        drops_token(&self.load(), text_of(&new["url"]).trim(), new)
+    }
+
     pub fn update_config(&self, new: &Value) -> Value {
         let old = self.load();
         let url = http::lower_scheme(text_of(&new["url"]).trim());
-        let keep = if origin(&old.get("url").map(text_of).unwrap_or_default()) == origin(&url) {
-            old.get("token").map(text_of).unwrap_or_default()
-        } else {
-            String::new()
-        };
+        let keep = kept_token(&old, &url);
         let token = text_of(&new["token"]).trim().to_string();
         let name = if truthy(new.get("library_name")) {
             text_of(&new["library_name"])
@@ -1031,11 +1052,10 @@ impl Plex {
 
     /// The address as it is stored (scheme in lower case, only the server) – or why it is no address.
     fn clean_url(new: &Value) -> Res<String> {
-        let mut url = base(&text_of(&new["url"]));
+        let typed = text_of(&new["url"]);
+        http::check_address(&typed, "http://tower:32400").or_else(fail)?;
+        let mut url = base(&typed);
         if !url.is_empty() {
-            if !http::valid_url(&url) {
-                return fail(t("Ungültige Plex-Adresse", &[]));
-            }
             // "http://tower:32400/web/index.html" -> the server
             let (scheme, rest) = url.split_once("://").unwrap_or(("http", ""));
             url = format!("{scheme}://{}", rest.split(['/', '?', '#']).next().unwrap_or(""));
@@ -1048,14 +1068,15 @@ impl Plex {
         Self::clean_url(new).map(|_| ())
     }
 
+    /// Saving this would delete the saved token.
+    pub fn drops_token(&self, new: &Value) -> bool {
+        Self::clean_url(new).is_ok_and(|url| drops_token(&self.load(), &url, new))
+    }
+
     pub fn update_config(&self, new: &Value) -> Res<Value> {
         let old = self.load();
         let url = Self::clean_url(new)?;
-        let keep = if origin(&old.get("url").map(text_of).unwrap_or_default()) == origin(&url) {
-            old.get("token").map(text_of).unwrap_or_default()
-        } else {
-            String::new()
-        };
+        let keep = kept_token(&old, &url);
         let section = text_of(&new["section"]).trim().to_string();
         let name = if Some(&json!(section)) == old.get("section") {
             old.get("section_name").map(text_of).unwrap_or_default()

@@ -292,6 +292,27 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Attrs = {}, ..
   return n;
 }
 
+/** A field that is no sign-in: password managers leave it alone ("off" they ignore – one put the login into the
+ *  address of a service and the password into its key field). */
+const NO_FILL: Attrs = { autocomplete: "off", "data-1p-ignore": true, "data-bwignore": true, "data-lpignore": "true", "data-form-type": "other" };
+
+/** A field for a key or secret. Every such field made by script comes from here; the sign-in and account forms, which
+ *  password managers are meant to fill, do not. */
+function secretInput(attrs: Attrs = {}): HTMLInputElement {
+  return el("input", { type: "password", spellcheck: "false", ...NO_FILL, autocomplete: "new-password", ...attrs });
+}
+
+/** A change of address that would take a saved key along is asked about before anything is saved: `dropped` is the
+ *  server's answer to the same save with `preview`. True: go on. */
+async function mayDropKeys(dropped: string[] | undefined): Promise<boolean> {
+  if (!dropped?.length) return true;
+  const names = dropped.join(", ");
+  return confirmBox(plural(dropped.length,
+    t("{names}: Die Adresse ändert sich, deshalb wird der gespeicherte Schlüssel gelöscht – er muss neu eingetragen werden. Trotzdem speichern?", { names }),
+    t("{names}: Die Adressen ändern sich, deshalb werden die gespeicherten Schlüssel gelöscht – sie müssen neu eingetragen werden. Trotzdem speichern?", { names })),
+  t("Speichern"));
+}
+
 /** Bring an entry into view and let it light up for a moment – where a link to it (e.g. from the Werkbank) led. */
 function spotlight(node: Element | null): void {
   if (!node) return;
