@@ -1045,6 +1045,9 @@ pub(crate) fn move_path(from: &Path, to: &Path) -> std::io::Result<()> {
         let _ = remove_any(&tmp);
         return Err(e);
     }
+    if let Some(p) = to.parent() {
+        sync_folder(p); // the new name is on the disk, too, before the old one goes
+    }
     remove_any(from)
 }
 
@@ -1057,7 +1060,13 @@ fn remove_any(path: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Copy a tree; links stay links (never followed – a link to "/" or a loop is no endless copy).
+/// A folder's entries written to disk (best effort: not every share takes it).
+fn sync_folder(dir: &Path) {
+    let _ = std::fs::File::open(dir).and_then(|d| d.sync_all());
+}
+
+/// Copy a tree; links stay links (never followed – a link to "/" or a loop is no endless copy). Every file is on the
+/// disk and as long as its source when this returns Ok: only then may the source be removed.
 fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
     let meta = from.symlink_metadata()?;
     if meta.file_type().is_symlink() {
@@ -1068,9 +1077,18 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
             let e = e?;
             copy_tree(&e.path(), &to.join(e.file_name()))?;
         }
+        sync_folder(to);
         Ok(())
     } else {
         std::fs::copy(from, to)?;
+        std::fs::File::open(to)?.sync_all()?;
+        let (have, want) = (std::fs::metadata(to)?.len(), std::fs::metadata(from)?.len());
+        if have != want {
+            return Err(std::io::Error::other(t(
+                "Kopie unvollständig: {path}",
+                &[("path", &to.display().to_string())],
+            )));
+        }
         Ok(())
     }
 }
@@ -5721,6 +5739,14 @@ mod tests {
         r["request_id"] = json!(3);
         assert!(!junk_candidate(&r));
         assert!(!junk_candidate(&json!({"title": "X"})));
+    }
+
+    #[test]
+    fn a_copy_of_another_size_is_no_copy() {
+        // /proc says 0 bytes and hands out more: the copy and the source differ, so the source may not be removed
+        let to = std::env::temp_dir().join(format!("hw-size-{}", std::process::id()));
+        assert!(copy_tree(Path::new("/proc/version"), &to).is_err());
+        let _ = std::fs::remove_file(to);
     }
 
     #[test]
