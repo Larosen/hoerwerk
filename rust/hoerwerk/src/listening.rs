@@ -258,12 +258,7 @@ impl Listening {
             }
             let id = text_of(&link["id"]);
             let key = (kind.to_string(), uid, id.clone());
-            let hit = self
-                .cache
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .get(&key)
-                .cloned();
+            let hit = self.cache.lock().unwrap_or_else(|p| p.into_inner()).get(&key).cloned();
             let part = match hit {
                 Some((at, v)) if at > now() - cache_seconds() => v,
                 stale => {
@@ -278,7 +273,10 @@ impl Listening {
                             self.note_failure(kind, &id, &e);
                             crate::text::warn(
                                 "Hörverlauf",
-                                &t("Hörverlauf ({source}): {error}", &[("source", kind), ("error", &e.message)]),
+                                &t(
+                                    "Hörverlauf ({source}): {error}",
+                                    &[("source", kind), ("error", &e.message)],
+                                ),
                             );
                             e.message
                         }),

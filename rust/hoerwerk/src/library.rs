@@ -101,10 +101,10 @@ struct Walk {
 impl Walk {
     fn keeps(&self, rel: &str) -> bool {
         self.doubtful.contains(rel)
-            || self
-                .blind
-                .iter()
-                .any(|b| rel.strip_prefix(b.as_str()).is_some_and(|r| r.is_empty() || r.starts_with('/')))
+            || self.blind.iter().any(|b| {
+                rel.strip_prefix(b.as_str())
+                    .is_some_and(|r| r.is_empty() || r.starts_with('/'))
+            })
     }
 }
 
@@ -672,7 +672,9 @@ impl LibraryIndex {
                 return Ok(st.entries.len());
             }
             // not there and nothing known: a library that is yet to be made
-            if st.entries.is_empty() && std::fs::metadata(&self.root).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+            if st.entries.is_empty()
+                && std::fs::metadata(&self.root).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            {
                 return Ok(0);
             }
             st.scanning = true;
@@ -788,7 +790,10 @@ impl LibraryIndex {
             );
         }
         if folder_id(&self.root).ok() != Some(root_id) || std::fs::read_dir(&self.root).is_err() {
-            return Err(Trouble::Unreachable(crate::text::t("während des Einlesens verschwunden", &[])));
+            return Err(Trouble::Unreachable(crate::text::t(
+                "während des Einlesens verschwunden",
+                &[],
+            )));
         }
         Ok(found)
     }
@@ -865,18 +870,22 @@ impl LibraryIndex {
             + walk
                 .doubtful
                 .iter()
-                .filter(|b| !walk.blind.iter().any(|d| d.strip_prefix(b.as_str()).is_some_and(|r| r.starts_with('/'))))
+                .filter(|b| {
+                    !walk
+                        .blind
+                        .iter()
+                        .any(|d| d.strip_prefix(b.as_str()).is_some_and(|r| r.starts_with('/')))
+                })
                 .count();
         let mut st = self.lock();
         let during = st.during.clone().unwrap_or_default();
         let known = st.entries.keys().filter(|p| !during.contains_key(*p)).count();
-        if found.is_empty() && known >= MANY_BOOKS {
-            if !by_hand || st.empty_seen.is_none_or(|at| at.elapsed() > EMPTY_CONFIRM) {
-                if by_hand {
-                    st.empty_seen = Some(std::time::Instant::now());
-                }
-                return Err(Trouble::Empty(known));
+        let confirmed = by_hand && st.empty_seen.is_some_and(|at| at.elapsed() <= EMPTY_CONFIRM);
+        if found.is_empty() && known >= MANY_BOOKS && !confirmed {
+            if by_hand {
+                st.empty_seen = Some(std::time::Instant::now());
             }
+            return Err(Trouble::Empty(known));
         }
         for (rel, e) in &during {
             match e {
@@ -1851,7 +1860,10 @@ mod tests {
         std::fs::write(book.join(".rn-1-7.mp3"), b"b").unwrap();
         let db = crate::db::Db::open(&dir.join("db.sqlite")).unwrap();
         let index = super::LibraryIndex::new(&dir.join("lib"), db);
-        assert_eq!(index.walk(&|_| Ok(())).ok().unwrap().books["Buch"], ["01.mp3", "rn-1-7.mp3"]);
+        assert_eq!(
+            index.walk(&|_| Ok(())).ok().unwrap().books["Buch"],
+            ["01.mp3", "rn-1-7.mp3"]
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

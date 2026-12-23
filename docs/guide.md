@@ -142,6 +142,11 @@ by ASIN, tags or the folder structure. If a new book is already there (same ASIN
 series + volume), you decide: **Discard**, **Replace old** (the old version moves to `_ersetzt` in the inbox) or
 **File additionally**. `DUPLICATES=skip` or `keep` decides automatically.
 
+A scan never forgets books because the storage is away for a moment: a library folder that is missing or cannot be read
+changes nothing, what lies in a folder that cannot be read stays as it was, and a library of ten or more books that is
+suddenly empty is taken for "not mounted". The settings say so; if it really is meant to be empty, press "Scan now"
+twice.
+
 The check is tolerant on purpose: the narrator in the artist tag, "Author - Title" album tags, "Author - Title" folder
 names and release names without the author (for titles of two words or more) all still match. In **Search**, a
 search term that matches a book you own shows “Already in your library” above the results.
