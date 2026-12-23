@@ -487,15 +487,15 @@ fn chapter_list(
     (chapters, repetitive)
 }
 
-/// Exact length of a raw AAC segment: packets x 1024 samples.
-fn adts_seconds(path: &Path, rate: i64) -> f64 {
+/// What a file really holds: its audio packets x the samples each stands for (None: it cannot be counted).
+pub fn packet_seconds(path: &Path, samples: f64, rate: i64) -> Option<f64> {
     let args = s(&[
         "-v",
         "error",
         "-protocol_whitelist",
         "file",
         "-format_whitelist",
-        "aac",
+        "aac,mp3",
         "-count_packets",
         "-select_streams",
         "a:0",
@@ -510,16 +510,29 @@ fn adts_seconds(path: &Path, rate: i64) -> f64 {
     let out = command(&ffprobe_bin(), &args, &[path], &[], "")
         .ok()
         .and_then(|a| media::run_output(&a, Duration::from_secs(600)));
-    match out.and_then(|(_, o, _)| {
+    out.and_then(|(_, o, _)| {
         String::from_utf8_lossy(&o)
             .trim()
             .split(',')
             .next()
             .and_then(|x| x.parse::<f64>().ok())
-    }) {
-        Some(packets) => packets * 1024.0 / rate as f64,
-        None => probe_cached(path)["duration"].as_f64().unwrap_or(0.0),
-    }
+    })
+    .filter(|_| rate > 0)
+    .map(|packets| packets * samples / rate as f64)
+}
+
+/// Exact length of a raw AAC segment: packets x 1024 samples – x 2048 for HE-AAC, where ffprobe names the doubled
+/// rate but a packet stands for twice the sound: told apart by the length of its source (`stated`, 0: unknown).
+fn adts_seconds(path: &Path, rate: i64, stated: f64) -> f64 {
+    packet_seconds(path, 1024.0, rate).map_or_else(
+        || probe_cached(path)["duration"].as_f64().unwrap_or(0.0),
+        |plain| aac_seconds(plain, stated),
+    )
+}
+
+fn aac_seconds(plain: f64, stated: f64) -> f64 {
+    let twice = (stated - 2.0 * plain).abs() < (stated - plain).abs();
+    if twice { 2.0 * plain } else { plain }
 }
 
 struct TempDir(PathBuf);
@@ -571,17 +584,18 @@ pub fn merge_to_m4b(
         return fail(t("Keine Audiodateien gefunden", &[]));
     }
     let all_infos: Vec<Value> = files.iter().map(|f| probe_cached(&folder.join(f))).collect();
-    // files without an audio track ("00 - Opening Credits.m4b" that holds only a cover) are left out, not fatal
-    let keep: Vec<usize> = (0..files.len())
-        .filter(|i| all_infos[*i]["sample_rate"].as_i64().unwrap_or(0) != 0)
+    // empty stubs are left out before (`without_stubs`): a file without sound here is one that is missing
+    let silent: Vec<&str> = files
+        .iter()
+        .zip(&all_infos)
+        .filter(|(_, i)| i["sample_rate"].as_i64().unwrap_or(0) == 0)
+        .map(|(f, _)| f.as_str())
+        .take(3)
         .collect();
-    if keep.is_empty() {
-        let bad: Vec<&str> = files.iter().map(String::as_str).take(3).collect();
-        return fail(t("Keine Tonspur in: {files}", &[("files", &bad.join(", "))]));
+    if !silent.is_empty() {
+        return fail(t("Keine Tonspur in: {files}", &[("files", &silent.join(", "))]));
     }
-    let files: Vec<String> = keep.iter().map(|i| files[*i].clone()).collect();
-    let files = files.as_slice();
-    let infos: Vec<Value> = keep.iter().map(|i| all_infos[*i].clone()).collect();
+    let infos = all_infos;
     let paths: Vec<PathBuf> = files.iter().map(|f| folder.join(f)).collect();
     let codecs: HashSet<&str> = infos.iter().map(|i| i["audio_codec"].as_str().unwrap_or("")).collect();
     let shapes: HashSet<(i64, i64)> = infos
@@ -725,7 +739,11 @@ pub fn merge_to_m4b(
             e
         });
     }
-    let lengths: Vec<f64> = segs.iter().map(|x| adts_seconds(x, rate)).collect();
+    let lengths: Vec<f64> = segs
+        .iter()
+        .zip(&infos)
+        .map(|(x, i)| adts_seconds(x, rate, i["duration"].as_f64().unwrap_or(0.0)))
+        .collect();
     let (chapters, repetitive) = chapter_list(files, &paths, &infos, &lengths, m);
     let total: f64 = lengths.iter().sum();
     let meta = work.0.join("meta.txt");
@@ -974,6 +992,16 @@ mod tests {
 
     /// ffmpeg ends a value at a carriage return or a NUL: the title "One\rTwo" became "One", and after a NUL the
     /// rest of the title was read as a line of its own. Needs ffmpeg for the round trip.
+    #[test]
+    fn he_aac_parts_are_twice_as_long_as_their_packets_say() {
+        // 646 packets x 1024 samples at 44.1 kHz: 15 s – the source of 30 s is HE-AAC
+        let plain = 646.0 * 1024.0 / 44_100.0;
+        assert!((super::aac_seconds(plain, 30.0) - 2.0 * plain).abs() < 1e-9);
+        assert_eq!(super::aac_seconds(plain, 15.0), plain);
+        assert_eq!(super::aac_seconds(plain, 0.0), plain);
+        assert_eq!(super::aac_seconds(plain, 19.0), plain); // a sloppy header is no reason to double
+    }
+
     #[test]
     fn chapter_titles_survive_carriage_returns_and_nul() {
         let chapters = [

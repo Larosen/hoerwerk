@@ -65,7 +65,8 @@ A **job** is an audiobook on its way from the inbox (or from the library) into t
 | `review` | `queued` (finish) | match picked (`choose`) or own details (`manual`) | – |
 | `review` | `queued` | duplicate decided (`replace`/`keep`) | – |
 | `failed`, `review` | `queued` | `retry` | stage `finish` if the M4B still exists, otherwise `prepare` |
-| `done` | `review` (finish) | `reopen` (fetch back from the library) | – |
+| `done` | `review` (finish) | `reopen` (fetch back from the library) | the job holds the only copy (`taken`) |
+| a job with `taken` | `done` (book back where it was) | cancel, remove, discard, ignore, delete the download, or a failed filing | never deleted; place taken meanwhile: a folder beside it; an error stays in `error` |
 | any working step | `failed` | exception | `error` set, work folder kept until the retry |
 | any working step | `cancelled` | user cancels | ffmpeg is stopped at once, work folder gone |
 | `queued`, `review` | `cancelled` | user cancels | waiting step removed from the queue |
@@ -95,6 +96,9 @@ If it cannot be read, Hörwerk waits and tries again every minute.
 - A cancel reaches ffmpeg at any moment, also during start-up, child processes included.
   Test: `encoder.rs` `runner_kills_a_cancelled_process`.
 
+A book taken back (`taken`) exists only once, as `book.m4b` in the work folder (marked by the file `only-copy`, which
+keeps the folder from being cleared away). Filing tags a second copy, so what is put back is byte for byte what was taken.
+
 ## Persistence
 
 A job is one row in the table `jobs` (see `contract/schema.sql`):
@@ -112,6 +116,6 @@ Known fields in `data` (`struct Job` in `rust/hoerwerk/src/pipeline.rs`):
 | matching | `hints`, `candidates`, `match`, `region` |
 | duplicate | `duplicate`, `dup_decision` |
 | chapters | `chapter_names`, `rename_files` |
-| other | `pack`, `filing` |
+| other | `pack`, `filing`, `taken` |
 
 Unknown fields are ignored when reading, so older and newer databases stay readable.
