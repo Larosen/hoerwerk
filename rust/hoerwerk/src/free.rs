@@ -5,7 +5,7 @@
 //!
 //! Only this one collection is ever searched or loaded, and only from archive.org hosts.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -249,6 +249,17 @@ pub fn plan(id: &str, meta: &Value) -> Result<Plan, String> {
 struct State {
     /// id -> {id, title, status: loading | done | failed, done, total, error}
     jobs: HashMap<String, Value>,
+    /// asked for, but the archive has not answered yet: already taken, as if loading
+    reserved: HashSet<String>,
+}
+
+/// Holds an id while its item is looked up; let go again when that fails.
+struct Reserved<'a>(&'a Free, &'a str);
+
+impl Drop for Reserved<'_> {
+    fn drop(&mut self) {
+        self.0.state().reserved.remove(self.1);
+    }
 }
 
 pub struct Free {
@@ -307,15 +318,19 @@ impl Free {
         if !valid_id(id) {
             return Err(t("Ungültige Daten", &[]));
         }
-        {
-            let st = self.state();
-            if st.jobs.get(id).is_some_and(|j| j["status"] == "loading") {
+        // checked and taken under one lock: two people would share one staging folder
+        let reserved = {
+            let mut st = self.state();
+            let loading = |j: &Value| j["status"] == "loading";
+            if st.reserved.contains(id) || st.jobs.get(id).is_some_and(loading) {
                 return Err(t("Wird schon geladen", &[]));
             }
-            if st.jobs.values().filter(|j| j["status"] == "loading").count() >= MAX_LOADING {
+            if st.reserved.len() + st.jobs.values().filter(|j| loading(j)).count() >= MAX_LOADING {
                 return Err(t("Es werden schon zwei Hörbücher geladen – bitte kurz warten", &[]));
             }
-        }
+            st.reserved.insert(id.to_string());
+            Reserved(self, id)
+        };
         let meta_raw = (self.get)(&format!("https://archive.org/metadata/{id}"), 8 << 20)
             .map_err(|e| t("LibriVox nicht erreichbar: {error}", &[("error", &e)]))?;
         let meta: Value = serde_json::from_slice(&meta_raw).map_err(|e| e.to_string())?;
@@ -325,6 +340,7 @@ impl Free {
             id,
             json!({"title": title, "status": "loading", "done": 0, "total": files.len(), "error": null}),
         );
+        drop(reserved); // from here on the job says it
         let answer = json!({"id": id, "title": title, "files": files.len()});
         let (app2, id2) = (app.clone(), id.to_string());
         let spawned = std::thread::Builder::new().name("librivox".into()).spawn(move || {
@@ -504,5 +520,45 @@ mod tests {
         let other = json!({"metadata": {"collection": ["opensource_audio"], "title": "Irgendwas"}, "files": files});
         assert!(plan("irgendwas", &other).is_err());
         assert!(valid_id("schimmelreiter_1202_librivox") && !valid_id("../x") && !valid_id("a/b") && !valid_id(""));
+    }
+
+    #[test]
+    fn a_book_somebody_is_fetching_is_not_fetched_a_second_time() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::mpsc::channel;
+        crate::text::set_language("de");
+        let dir = std::env::temp_dir().join(format!("hw-free-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let env = [("CONFIG_DIR", "config"), ("LIBRARY_DIR", "lib"), ("INBOX_DIR", "in")]
+            .map(|(k, v)| (k.to_string(), dir.join(v).display().to_string()));
+        let cfg = crate::config::Config::from_map(env.into_iter().collect()).unwrap();
+        let db = crate::db::Db::open(&cfg.config_dir.join("hoerwerk.db")).unwrap();
+        let mut app = App::new(cfg, db);
+        // the first request for the item's data waits until the test lets it go; the archive then "fails"
+        let (asked, was_asked) = channel::<()>();
+        let (release, released) = channel::<()>();
+        let (released, calls) = (Mutex::new(released), AtomicUsize::new(0));
+        app.free = Free::with_getter(Box::new(move |_, _| {
+            if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                asked.send(()).unwrap();
+                released.lock().unwrap().recv().unwrap();
+            }
+            Err("down".into())
+        }));
+        let app = Arc::new(app);
+        let first = {
+            let app = app.clone();
+            std::thread::spawn(move || app.free.fetch(&app, "schimmelreiter_librivox"))
+        };
+        was_asked.recv().unwrap();
+        // the second person: refused, or two threads would share one staging folder
+        let second = app.free.fetch(&app, "schimmelreiter_librivox").unwrap_err();
+        release.send(()).unwrap();
+        assert!(first.join().unwrap().is_err());
+        assert_eq!(second, "Wird schon geladen");
+        // the failed attempt holds nothing back
+        let third = app.free.fetch(&app, "schimmelreiter_librivox").unwrap_err();
+        assert!(third.contains("down"), "{third}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
