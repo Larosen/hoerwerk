@@ -258,14 +258,14 @@ impl Notifier {
             field: field.to_string(),
             message,
         };
+        if sent("url") {
+            http::check_address(&s("url"), "https://ntfy.sh").map_err(|m| refuse("ntfy_url", m))?;
+        }
         let mut url = if sent("url") {
             base(&s("url"))
         } else {
             str_of(&old, "url")
         };
-        if !url.is_empty() && !http::valid_url(&url) {
-            return Err(refuse("ntfy_url", t("Ungültige ntfy-Adresse", &[])));
-        }
         let mut topic = if sent("topic") {
             s("topic").trim().to_string()
         } else {
@@ -374,6 +374,16 @@ impl Notifier {
             });
         }
         Ok(data)
+    }
+
+    /// Would storing `data` (from `prepare(new)`) delete a saved token or password without a new one typed in?
+    pub fn drops_secret(&self, new: &Value, data: &Value) -> bool {
+        let old = self.load();
+        let typed = |k: &str| new[k].as_str().is_some_and(|v| !v.trim().is_empty());
+        !SECRETS.iter().any(|k| typed(k))
+            && SECRETS
+                .iter()
+                .any(|k| !str_of(&old, k).is_empty() && data[*k].as_str().unwrap_or("").is_empty())
     }
 
     /// Store what `prepare` worked out. An error of another bot or chat says nothing about the new one.

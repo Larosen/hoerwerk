@@ -536,9 +536,12 @@ const WORK: usize = 96;
 /// Covers of the library read at the same time: a page asks for a hundred at once, and on a busy share they would take
 /// every place – the rest of the page would wait for pictures.
 const COVERS: usize = 8;
-/// Requests whose body is still on its way hold no place for work. Strangers have fewer of them, and of their own.
+/// Requests whose body is still on its way hold no place for work.
 const BODIES: usize = 96;
-const BODIES_STRANGER: usize = 32;
+/// Whoever is not signed in – the login, an invitation – has places of their own, and one address only some of them:
+/// neither who is signed in nor anybody else at the door waits for somebody who dawdles there.
+const DOOR: usize = 64;
+const DOOR_ADDRESS: usize = 6;
 /// Requests in the house at all, waiting or not.
 const MAX_IN_FLIGHT: usize = 1024;
 const WAIT: Duration = Duration::from_secs(10);
@@ -550,7 +553,8 @@ pub struct Slots {
     work: Arc<Semaphore>,
     covers: Arc<Semaphore>,
     bodies: Arc<Semaphore>,
-    bodies_stranger: Arc<Semaphore>,
+    door: Arc<Semaphore>,
+    door_by_address: std::sync::Mutex<HashMap<String, Arc<Semaphore>>>,
     /// refused since the last line in the log, and when that was
     refused: std::sync::Mutex<(usize, Option<Instant>)>,
 }
@@ -563,9 +567,23 @@ impl Slots {
             work: places(WORK),
             covers: places(COVERS),
             bodies: places(BODIES),
-            bodies_stranger: places(BODIES_STRANGER),
+            door: places(DOOR),
+            door_by_address: std::sync::Mutex::new(HashMap::new()),
             refused: std::sync::Mutex::new((0, None)),
         }
+    }
+
+    /// A place for somebody who is not signed in: one of their address, then one of the door.
+    async fn at_the_door(&self, ip: &str) -> Option<[OwnedSemaphorePermit; 2]> {
+        let own = {
+            let mut known = self.door_by_address.lock().unwrap_or_else(|p| p.into_inner());
+            known.retain(|_, places| Arc::strong_count(places) > 1); // nobody of that address is here any more
+            known
+                .entry(crate::accounts::ip_bucket(ip))
+                .or_insert_with(|| Arc::new(Semaphore::new(DOOR_ADDRESS)))
+                .clone()
+        };
+        Some([place(&own, WAIT).await?, place(&self.door, WAIT).await?])
     }
 
     /// No place for this one: said in the log at most once a minute, with how many it were.
@@ -935,15 +953,7 @@ fn check(app: &App, peer: SocketAddr, parts: &Parts) -> Checked {
 
 /// The JSON a request brings along. A small body has no reason to trickle in: an absolute limit keeps slow senders
 /// from holding their place.
-async fn json_body(app: &App, body: Body, going: &Going, path: &str) -> Result<Value, Box<Response<Body>>> {
-    let places = if going.user.is_some() {
-        &app.slots.bodies
-    } else {
-        &app.slots.bodies_stranger
-    };
-    let Some(_place) = place(places, WAIT).await else {
-        return Err(Box::new(app.slots.refuse(path)));
-    };
+async fn json_body(body: Body) -> Result<Value, Box<Response<Body>>> {
     let not_json = || Box::new(simple(400, &t("Ungültiges JSON", &[])));
     match tokio::time::timeout(BODY_READ_TIMEOUT, Limited::new(body, MAX_BODY).collect()).await {
         Ok(Ok(c)) => serde_json::from_slice(&c.to_bytes()).map_err(|_| not_json()),
@@ -968,12 +978,25 @@ async fn handle(app: Arc<App>, peer: SocketAddr, req: Request) -> Response<Body>
         Checked::Answer(r) => return r,
         Checked::Go(g) => g,
     };
-    let (mut raw, mut json, mut at_work) = (None, Value::Null, Some(at_work));
+    let (mut raw, mut json, mut at_work, mut at_door) = (None, Value::Null, Some(at_work), None);
+    if going.user.is_none() {
+        drop(at_work.take());
+        at_door = app.slots.at_the_door(&going.conn.ip).await;
+        if at_door.is_none() {
+            return app.slots.refuse(&path);
+        }
+    }
     if going.route.raw_body {
         raw = Some(body);
     } else if going.length > 0 {
-        drop(at_work.take()); // whoever still sends holds no place for work
-        json = match json_body(&app, body, &going, &path).await {
+        let sending = match at_work.take() {
+            Some(_) => place(&app.slots.bodies, WAIT).await,
+            None => None,
+        };
+        if sending.is_none() && at_door.is_none() {
+            return app.slots.refuse(&path);
+        }
+        json = match json_body(body).await {
             Ok(v) => v,
             Err(r) => return *r,
         };
@@ -981,16 +1004,16 @@ async fn handle(app: Arc<App>, peer: SocketAddr, req: Request) -> Response<Body>
     if path == "/api/library/cover" {
         drop(at_work.take());
         at_work = place(&app.slots.covers, WAIT_COVER).await;
-    } else if at_work.is_none() {
+    } else if at_work.is_none() && at_door.is_none() {
         at_work = place(&app.slots.work, WAIT).await;
     }
-    let Some(at_work) = at_work else {
+    if at_work.is_none() && at_door.is_none() {
         return app.slots.refuse(&path);
-    };
+    }
     // every handler runs on the blocking pool: whatever it reads from the disks, it never holds up the others
     let rt = tokio::runtime::Handle::current();
     blocking(move || {
-        let _at_work = at_work;
+        let _places = (at_work, at_door);
         rt.block_on(answer(app, method, path, &parts, going, raw, json))
     })
     .await

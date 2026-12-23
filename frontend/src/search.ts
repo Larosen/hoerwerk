@@ -56,7 +56,7 @@ function indexerRow(i: Indexer = {}): HTMLDivElement {
   const row = el("div", { class: "indexer-row" },
     el("input", { name: "name", type: "text", placeholder: t("Name"), value: i.name || "" }),
     el("input", { name: "url", type: "text", placeholder: "https://indexer.example/api", value: i.url || "", spellcheck: "false" }),
-    el("input", { name: "apikey", type: "password", autocomplete: "off", placeholder: i.apikey_set ? t("Gespeichert – leer lassen") : "API-Key" }),
+    secretInput({ name: "apikey", ...keyHint(i.apikey_set, "API-Key") }),
     el("input", { name: "categories", type: "text", value: i.categories || "3030", title: t("Newznab-Kategorien, kommagetrennt"), class: "cat" }),
     el("div", { class: "row-tools" },
     el("label", { class: "check", title: t("Aktiv") }, el("input", { name: "enabled", type: "checkbox", checked: i.enabled !== false }), " ", t("Aktiv")),
@@ -151,14 +151,14 @@ function fillSources(): void {
   field(f, "sab_category").value = s.sab.category || "";
   const sabKey = field(f, "sab_apikey");
   sabKey.value = "";
-  sabKey.placeholder = s.sab.apikey_set ? t("Gespeichert – leer lassen") : t("API-Key (SABnzbd → Config → General)");
+  Object.assign(sabKey, keyHint(s.sab.apikey_set, "API-Key"));
   const abs = s.abs;
   field(f, "abs_url").value = abs?.url || "";
   field(f, "abs_library").value = abs?.library || "";
   showChosenName(field(f, "abs_library"), abs?.library_name);
   const token = field(f, "abs_token");
   token.value = "";
-  token.placeholder = abs?.token_set ? t("Gespeichert – leer lassen") : "API-Token";
+  Object.assign(token, keyHint(abs?.token_set, "API-Token"));
   const plex = s.plex;
   field(f, "plex_url").value = plex?.url || "";
   field(f, "plex_section").value = plex?.section || "";
@@ -166,7 +166,7 @@ function fillSources(): void {
   field(f, "plex_empty_trash").checked = !!plex?.empty_trash;
   const plexToken = field(f, "plex_token");
   plexToken.value = "";
-  plexToken.placeholder = plex?.token_set ? t("Gespeichert – leer lassen") : "X-Plex-Token";
+  Object.assign(plexToken, keyHint(plex?.token_set, "X-Plex-Token"));
   sourcesBaseline = { fields: readSourceFields(), rows: readIndexerRows() };
 }
 
@@ -231,10 +231,14 @@ async function saveSources(): Promise<void> {
   const plex = { url: field(f, "plex_url").value, token: field(f, "plex_token").value, section: field(f, "plex_section").value,
     empty_trash: field(f, "plex_empty_trash").checked };
   const before = search.sources;
+  const body = { on: field(f, "downloads_on").checked, indexers, sab, abs, plex };
+  // only a new address can take a saved key along: then the server says whose, before anything is written
+  const moved = !!before && (sab.url !== (before.sab.url || "") || abs.url !== (before.abs?.url || "") || plex.url !== (before.plex?.url || "")
+    || indexers.some((i) => i.id && i.url !== before.indexers.find((x) => x.id === i.id)?.url));
   let saved: Sources;
   try {
-    saved = search.sources = await api<Sources>("PUT", "/api/sources",
-      { on: field(f, "downloads_on").checked, indexers, sab, abs, plex });
+    if (moved && !(await mayDropKeys((await api<{ dropped: string[] }>("PUT", "/api/sources", { ...body, preview: true })).dropped))) return;
+    saved = search.sources = await api<Sources>("PUT", "/api/sources", body);
   } catch (e) { toast(errMsg(e), true); problemInSources(e); return; }
   fillSources();                         // what the server stored (it cleans addresses), not what was typed
   const dropped = droppedKeys(before, saved, { sab: !!sab.apikey, abs: !!abs.token, plex: !!plex.token,
@@ -577,7 +581,10 @@ function initSearch(): void {
       addIndexerRows(res.sources.indexers);   // the new ones join the list – what was typed and not saved stays
       $<HTMLInputElement>("#prowlarrKey").value = "";
       toast(t("Aus Prowlarr: {added} neu, {known} schon vorhanden, {skipped} übersprungen (Torrent oder aus)", res.result));
-    } catch (err) { toast(errMsg(err), true); } finally { go.disabled = false; }
+    } catch (err) {
+      toast(errMsg(err), true);
+      if (err instanceof ApiError && err.field === "prowlarr_url") markField($<HTMLInputElement>("#prowlarrUrl"), errMsg(err));
+    } finally { go.disabled = false; }
   });
   $("#sourcesForm").addEventListener("submit", (e) => { e.preventDefault(); saveSources(); });
   field($<HTMLFormElement>("#sourcesForm"), "downloads_on").addEventListener("change", (e) => {

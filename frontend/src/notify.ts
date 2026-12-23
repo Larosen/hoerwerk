@@ -83,7 +83,7 @@ function renderNotify(c: NotifyConfig): void {
   for (const [name, isSet] of [["ntfy_token", c.token_set], ["ntfy_password", c.password_set], ["telegram_token", c.telegram_token_set]] as const) {
     const input = field(f, name);
     input.value = "";
-    input.placeholder = isSet ? t("Gespeichert – leer lassen") : "";
+    Object.assign(input, keyHint(isSet));
   }
   $("#notifyEvents").replaceChildren(...c.available.map((name) => el("label", { class: "check" },
     el("input", { type: "checkbox", "data-event": name, checked: !!c.events[name] }),
@@ -116,14 +116,22 @@ function loadNotify(): Promise<boolean> {
   return notifyLatest;
 }
 
-async function saveNotify(): Promise<void> {
+/** A new ntfy address deletes the saved token or password: asked first. False: do not save. */
+async function notifyKeepsKeys(changes: Record<string, unknown> | null): Promise<boolean> {
+  if (!changes || !("url" in changes)) return true;
+  return mayDropKeys((await api<{ dropped: string[] }>("PUT", "/api/notify", { ...changes, preview: true })).dropped);
+}
+
+async function saveNotify(): Promise<boolean> {
   const changes = notifyChanges();
+  if (!(await notifyKeepsKeys(changes))) return false;
   if (changes) await api<NotifyConfig>("PUT", "/api/notify", changes);
+  return true;
 }
 
 async function testNotify(channel: "ntfy" | "telegram"): Promise<void> {
   try {
-    await saveNotify();                   // test what is in the form right now
+    if (!(await saveNotify())) return;    // test what is in the form right now
     const r = await api<{ ok: boolean; message: string }>("POST", "/api/notify/test", { channel });
     toast((r.ok ? "✓ " : "✗ ") + r.message, !r.ok);
     await loadNotify();

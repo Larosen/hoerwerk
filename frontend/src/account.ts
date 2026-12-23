@@ -278,12 +278,16 @@ async function saveSsoAdmin(): Promise<void> {
   // the two things without which nothing works – said at the field, before anything is sent
   if (!v("#ssoIssuer")) { fieldProblem(ssoField("#ssoIssuer"), t("Bitte den Aussteller angeben – die Adresse des Anbieters, z. B. https://auth.example.de")); return; }
   if (!v("#ssoClientId")) { fieldProblem(ssoField("#ssoClientId"), t("Bitte die Client-ID angeben")); return; }
+  const body = {
+    name: v("#ssoName"), issuer: v("#ssoIssuer"), client_id: v("#ssoClientId"), client_secret: v("#ssoSecret"),
+    allowed_group: v("#ssoAllowed"), admin_group: v("#ssoAdminGroup"),
+    create: c("#ssoCreate"), match_name: c("#ssoMatchName"), only: c("#ssoOnly"),
+  };
   try {
-    const saved = await api<SsoConfig>("PUT", "/api/sso", {
-      name: v("#ssoName"), issuer: v("#ssoIssuer"), client_id: v("#ssoClientId"), client_secret: v("#ssoSecret"),
-      allowed_group: v("#ssoAllowed"), admin_group: v("#ssoAdminGroup"),
-      create: c("#ssoCreate"), match_name: c("#ssoMatchName"), only: c("#ssoOnly"),
-    });
+    // another provider must not get the saved client secret: it is deleted then, asked first
+    if (ssoStored?.secret_set && body.issuer !== ssoStored.issuer
+      && !(await mayDropKeys((await api<{ dropped: string[] }>("PUT", "/api/sso", { ...body, preview: true })).dropped))) return;
+    const saved = await api<SsoConfig>("PUT", "/api/sso", body);
     fillSsoAdmin(saved);
     toast(t("Gespeichert – die Anmeldung über {name} ist eingerichtet", { name: saved.name || "SSO" }));
   } catch (e) {

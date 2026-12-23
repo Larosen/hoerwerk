@@ -102,7 +102,7 @@ test("Benachrichtigungen: geändert wird nur, was getippt wurde; ein leeres Gehe
   await save(page);
   await expect(toasts(page).last()).toHaveText("Einstellungen gespeichert");
   expect(JSON.parse(bodies[0])).toEqual({ ntfy: { url: "http://127.0.0.1:9", topic: "e2e-diff", token: "geheim-token" } });
-  await expect(page.locator(`${FORM} [name=ntfy_token]`)).toHaveAttribute("placeholder", "Gespeichert – leer lassen");
+  await expect(page.locator(`${FORM} [name=ntfy_token]`)).toHaveAttribute("title", "Gespeichert – leer lassen");
   await page.locator(`${FORM} [name=ntfy_user]`).fill("anna");               // token stays empty: kept
   await save(page);
   await expect(toasts(page).last()).toHaveText("Einstellungen gespeichert");
@@ -161,7 +161,7 @@ test("Telegram: der Chat wird gesucht statt abgetippt, und ohne Chat-ID ist es w
   expect(bodies).toEqual([{ ntfy: { telegram_token: SECRET, telegram_chat: "-100200" } }]);
   await expect(stateText).toHaveText("Eingerichtet");
   await expect(token).toHaveValue("");
-  await expect(token).toHaveAttribute("placeholder", "Gespeichert – leer lassen");
+  await expect(token).toHaveAttribute("title", "Gespeichert – leer lassen");
   await chat.fill("Anna");                                           // refused at the field, nothing lost
   await save(page);
   await expect(chat).toHaveAttribute("aria-invalid", "true");
@@ -360,7 +360,7 @@ test("Geänderte Adresse: der gelöschte Schlüssel wird gesagt, das Feld sagt n
   await open(page, "/settings/services");
   await fakeSources(page, state);
   await page.reload();
-  await expect(page.locator(`${SOURCES} [name=abs_token]`)).toHaveAttribute("placeholder", "Gespeichert – leer lassen");
+  await expect(page.locator(`${SOURCES} [name=abs_token]`)).toHaveAttribute("title", "Gespeichert – leer lassen");
   await page.locator(`${SOURCES} [name=abs_url]`).fill("http://other:2");
   state.after = () => { state.sources = base({ abs: { url: "http://other:2", library: "", token_set: false } }); };
   await save(page, SOURCES);

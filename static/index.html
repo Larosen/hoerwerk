@@ -426,9 +426,9 @@
       <div class="grid2">
         <label>Server <input name="ntfy_url" type="text" placeholder="https://ntfy.sh" spellcheck="false"></label>
         <label>Topic <input name="ntfy_topic" type="text" placeholder="hoerbuecher-1234" spellcheck="false"></label>
-        <label>Access-Token <small>Oder Benutzer + Passwort</small><input name="ntfy_token" type="password" autocomplete="off" spellcheck="false"></label>
-        <label>Benutzer <input name="ntfy_user" type="text" autocomplete="off" spellcheck="false"></label>
-        <label>Passwort <input name="ntfy_password" type="password" autocomplete="off" spellcheck="false"></label>
+        <label>Access-Token <small>Oder Benutzer + Passwort</small><input name="ntfy_token" type="password" autocomplete="new-password" data-1p-ignore data-bwignore data-lpignore="true" data-form-type="other" spellcheck="false"></label>
+        <label>Benutzer <input name="ntfy_user" type="text" autocomplete="off" data-1p-ignore data-bwignore data-lpignore="true" data-form-type="other" spellcheck="false"></label>
+        <label>Passwort <input name="ntfy_password" type="password" autocomplete="new-password" data-1p-ignore data-bwignore data-lpignore="true" data-form-type="other" spellcheck="false"></label>
       </div>
       <div class="row gap"><button type="button" class="btn small" id="notifyTestBtn">Testnachricht senden</button><span class="muted small" id="notifyState"></span></div>
     </fieldset>
@@ -440,7 +440,7 @@
         <li><b>Chat suchen</b> antippen und den eigenen Chat auswählen.</li>
       </ol>
       <div class="grid2">
-        <label>Bot-Token <input name="telegram_token" type="password" autocomplete="off" spellcheck="false"></label>
+        <label>Bot-Token <input name="telegram_token" type="password" autocomplete="new-password" data-1p-ignore data-bwignore data-lpignore="true" data-form-type="other" spellcheck="false"></label>
         <label>Chat-ID <small>Leeren schaltet Telegram ab und löscht den Token</small><input name="telegram_chat" type="text" autocomplete="off" spellcheck="false" placeholder="123456789"></label>
       </div>
       <div id="telegramChats" class="chat-hits" aria-live="polite" hidden></div>
@@ -479,8 +479,8 @@
         <summary>Indexer aus Prowlarr übernehmen</summary>
         <p class="muted small">Adresse und API-Schlüssel von Prowlarr (Einstellungen → Allgemein). Die Usenet-Indexer werden hinzugefügt, schon vorhandene bleiben, nichts wird gelöscht. Hörwerk fragt sie über Prowlarr ab.</p>
         <div class="row gap wrap">
-          <input id="prowlarrUrl" type="url" placeholder="http://prowlarr:9696" spellcheck="false" autocomplete="off" aria-label="Adresse von Prowlarr">
-          <input id="prowlarrKey" type="password" placeholder="API-Schlüssel von Prowlarr" spellcheck="false" autocomplete="off" aria-label="API-Schlüssel von Prowlarr">
+          <input id="prowlarrUrl" type="text" inputmode="url" placeholder="http://prowlarr:9696" spellcheck="false" autocomplete="off" aria-label="Adresse von Prowlarr">
+          <input id="prowlarrKey" type="password" placeholder="API-Schlüssel von Prowlarr" spellcheck="false" autocomplete="new-password" data-1p-ignore data-bwignore data-lpignore="true" data-form-type="other" aria-label="API-Schlüssel von Prowlarr">
           <button type="button" id="prowlarrGo" class="btn small">Übernehmen</button>
         </div>
       </details>
@@ -489,7 +489,7 @@
       <legend>SABnzbd</legend>
       <div class="grid2">
         <label>Adresse <input name="sab_url" type="text" placeholder="http://192.168.1.10:8080" spellcheck="false"></label>
-        <label>API-Key <input name="sab_apikey" type="password" autocomplete="off" spellcheck="false"></label>
+        <label>API-Key <small>SABnzbd → Config → General</small><input name="sab_apikey" type="password" autocomplete="new-password" data-1p-ignore data-bwignore data-lpignore="true" data-form-type="other" spellcheck="false"></label>
         <label>Kategorie <small>Ordner = Hörbuch-Eingang</small><input name="sab_category" type="text" placeholder="audiobooks"></label>
       </div>
     </fieldset>
@@ -499,7 +499,7 @@
         API-Token: Audiobookshelf → Einstellungen → Benutzer → Admin → API-Token.</p>
       <div class="grid2">
         <label>Adresse <input name="abs_url" type="text" placeholder="http://192.168.1.10:13378" spellcheck="false"></label>
-        <label>API-Token <input name="abs_token" type="password" autocomplete="off" spellcheck="false"></label>
+        <label>API-Token <input name="abs_token" type="password" autocomplete="new-password" data-1p-ignore data-bwignore data-lpignore="true" data-form-type="other" spellcheck="false"></label>
         <label>Bibliothek <small>Leer = wird beim Testen gewählt</small><input name="abs_library" type="text" list="absLibraries" spellcheck="false"></label>
       </div>
       <datalist id="absLibraries"></datalist>
@@ -512,7 +512,7 @@
         „XML anzeigen“, der Wert hinter <code>X-Plex-Token=</code> in der Adresse.</p>
       <div class="grid2">
         <label>Adresse <input name="plex_url" type="text" placeholder="http://192.168.1.10:32400" spellcheck="false"></label>
-        <label>Token <input name="plex_token" type="password" autocomplete="off" spellcheck="false"></label>
+        <label>Token <input name="plex_token" type="password" autocomplete="new-password" data-1p-ignore data-bwignore data-lpignore="true" data-form-type="other" spellcheck="false"></label>
         <label>Mediathek <small>Leer = wird beim Testen gewählt</small><input name="plex_section" type="text" spellcheck="false"></label>
         <label class="check"><input type="checkbox" name="plex_empty_trash"> Danach Papierkorb der Mediathek leeren</label>
       </div>
@@ -610,7 +610,7 @@
       <p id="ssoCheck" class="sso-check small" hidden></p>
       <div class="grid2">
         <label>Client-ID <input id="ssoClientId" type="text" spellcheck="false" autocomplete="off"></label>
-        <label>Client-Secret <small>Leer lassen behält das gespeicherte. Ohne Secret: ein öffentlicher Client (nur PKCE).</small><input id="ssoSecret" type="password" autocomplete="off" spellcheck="false"></label>
+        <label>Client-Secret <small>Leer lassen behält das gespeicherte. Ohne Secret: ein öffentlicher Client (nur PKCE).</small><input id="ssoSecret" type="password" autocomplete="new-password" data-1p-ignore data-bwignore data-lpignore="true" data-form-type="other" spellcheck="false"></label>
         <label>Name auf dem Knopf <small>Leer = „SSO“</small><input id="ssoName" type="text" maxlength="40" autocomplete="off" placeholder="z. B. Authelia"></label>
         <span></span>
         <label>Nur diese Gruppe <small>Leer = jeder mit Konto beim Anbieter</small><input id="ssoAllowed" type="text" spellcheck="false" autocomplete="off"></label>

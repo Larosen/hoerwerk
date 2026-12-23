@@ -11,12 +11,17 @@ What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`)
 - **One ASIN on two different books is reported** under *Match*: "True Crime Neuseeland" and "True Crime Neuseeland 2" cannot both be the same title at Audible.
 
 ### Changed
+- **Asked before a saved key is lost:** when a new address of Audiobookshelf, Plex, SABnzbd, an indexer, ntfy or the sign-in provider would delete the stored key, token or secret, the page asks before saving. Writing the same server differently keeps it.
 - **The list of audiobook jobs is small:** it was sent whole with every change and every percent of a conversion – about 2 MB with 200 finished jobs, on a phone too. It now holds what is open and the 25 finished last (*Show more* brings the others), without the hits and files only an opened job shows; a running conversion sends just its numbers. In a test with 200 finished books that is 27 KB instead of 1.7 MB. All longer answers of the server are sent compressed as well. What is open now stands above what is finished.
 
 ### Fixed
+- **Password managers leave the key fields alone:** they no longer fill the login into keys and tokens of the settings, so no false "unsaved changes" question comes up.
+- **What is no address is refused:** a bare word as the address of a service is reported at its field and nothing is saved – before, it was stored and the token deleted.
+- **Indexer key field:** its placeholder is no longer cut off.
 - **One slow page no longer holds up all the others:** putting together a list of a big library on a network share could stop the whole server for seconds – pages, covers and the answer to the proxy's health check. Whatever may wait for a disk now runs aside; everything else is answered meanwhile.
 - **The health check is always answered,** also under load.
 - **Many covers at once** wait for each other instead of taking the places of the rest of the page, and a request that finds no place waits a moment before it is turned away. When requests are turned away, the log says so.
+- **Signing in** has places of its own on the server, so neither side waits for the other when a lot is going on.
 - **The daily copy of the database** no longer makes pages wait.
 - **"Hörwerk was updated" also appears for a new build with the same version number** (images of the main branch).
 - **The language no longer jumps back** when it is changed while the server works on something in the background.

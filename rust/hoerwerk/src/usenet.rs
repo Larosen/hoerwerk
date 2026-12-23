@@ -1159,9 +1159,17 @@ impl Usenet {
 
     /// Would `update_config` take this as it is? A row with a name or a key but no address is no indexer: it is
     /// refused (with the row it is about), never dropped without a word. A row that is empty altogether is nothing.
+    /// And what is typed as an address – of an indexer or SABnzbd – must be one.
     pub fn validate(new: &Value) -> std::result::Result<(), Refused> {
         for (n, i) in new["indexers"].as_array().into_iter().flatten().enumerate() {
-            if !i.is_object() || !text_of(&i["url"]).trim().is_empty() {
+            if !i.is_object() {
+                continue;
+            }
+            if !text_of(&i["url"]).trim().is_empty() {
+                http::check_address(&text_of(&i["url"]), "https://indexer.example/api").map_err(|message| Refused {
+                    field: format!("indexers.{n}.url"),
+                    message,
+                })?;
                 continue;
             }
             let name = text_of(&i["name"]).trim().to_string();
@@ -1178,7 +1186,38 @@ impl Usenet {
                 message,
             });
         }
-        Ok(())
+        http::check_address(&text_of(&new["sab"]["url"]), "http://tower:8080").map_err(|message| Refused {
+            field: "sab_url".into(),
+            message,
+        })
+    }
+
+    /// Whose saved API keys `update_config` would delete: their address is another server now and no new key is typed.
+    pub fn drops_keys(&self, new: &Value) -> Vec<String> {
+        let old = self.load();
+        let lost = |stored: &Value, now: &Value| {
+            truthy(stored.get(SECRET), false)
+                && text_of(&now[SECRET]).trim().is_empty()
+                && host(&text_of(&stored["url"])) != host(&text_of(&now["url"]))
+        };
+        let mut out = Vec::new();
+        for i in new["indexers"].as_array().into_iter().flatten() {
+            let stored = old["indexers"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|s| s["id"] == i["id"]);
+            // a row without an address is refused before, so none is asked about
+            if let Some(stored) = stored
+                && lost(stored, i)
+            {
+                out.push(text_of(&stored["name"]));
+            }
+        }
+        if lost(&old["sab"], &new["sab"]) {
+            out.push("SABnzbd".into());
+        }
+        out
     }
 
     /// Empty or missing API keys keep the stored ones – but never for another server.
