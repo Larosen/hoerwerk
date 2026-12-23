@@ -4535,15 +4535,6 @@ impl Pipeline {
             std::fs::copy(only, &m4b_path)?;
             slot.lock().m4b = Some(m4b_path.display().to_string());
         }
-        let mut parked: Vec<Parked> = Vec::new();
-        let dup = slot.lock().duplicate.clone();
-        if dup_decision.as_deref() == Some("replace")
-            && let Some(d) = &dup
-        {
-            parked.push(self.plan_park(app, &id, s(d, "path"), "archive"));
-            self.journal(app, slot, &parked, None);
-            self.do_park(app, &parked[0])?;
-        }
         {
             let mut j = slot.lock();
             j.status = "tagging".into();
@@ -4623,17 +4614,35 @@ impl Pipeline {
             Some(t) => Some(media::Times::from_json(&t.times)),
             None => replaces.then(|| app.library.times_before(&rel_to(&source, &root))),
         };
+        // only now – tags and chapters are written – do the old files step aside: an error until here touches nothing
+        let mut parked: Vec<Parked> = Vec::new();
+        let dup = slot.lock().duplicate.clone();
+        if dup_decision.as_deref() == Some("replace")
+            && let Some(d) = &dup
+        {
+            parked.push(self.plan_park(app, &id, s(d, "path"), "archive"));
+        }
         if replaces {
-            // the new M4B replaces the old files of this very book: they step aside first …
+            // the new M4B replaces the old files of this very book
             let mode = sval(&s_, "ab_library_originals", "archive");
-            parked.push(self.plan_park(app, &id, &rel_to(&source, &root), &mode));
+            let own = self.plan_park(app, &id, &rel_to(&source, &root), &mode);
+            let twice = own
+                .as_ref()
+                .is_some_and(|o| parked.iter().flatten().any(|p| p.1 == o.1));
+            if !twice {
+                parked.push(own);
+            }
+        }
+        if parked.iter().any(Option::is_some) {
             self.journal(app, slot, &parked, None);
-            if let Err(e) = self.do_park(app, &parked[parked.len() - 1]) {
-                for p in parked.iter().rev() {
-                    self.unpark(p);
+            for p in &parked {
+                if let Err(e) = self.do_park(app, p) {
+                    for p in parked.iter().rev() {
+                        self.unpark(p);
+                    }
+                    slot.lock().filing = None;
+                    return Err(e);
                 }
-                slot.lock().filing = None;
-                return Err(e);
             }
         }
         // existing author/series folders win, even when spelled a little differently

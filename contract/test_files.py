@@ -301,5 +301,46 @@ class Broken(FilesTest):
         self.assertKept(self.download("Frida Autorin - Kurz", cut))
 
 
+class Replace(FilesTest):
+    """"Replace" that fails: the book that was there stays where it was."""
+
+    def filed(self, name: str, seconds: float) -> dict:
+        tmp = os.path.join(self.s.dir, ".incoming", name)
+        tone(os.path.join(tmp, "01.mp3"), seconds,
+             {"artist": "Gerd Autor", "album_artist": "Gerd Autor", "album": "Ersatz"})
+        os.rename(tmp, os.path.join(self.s.inbox, name))
+        self.s.scan_now()
+        return self.job(name)
+
+    def test_an_error_before_placing_leaves_the_old_book(self):
+        old = self.filed("Gerd Autor - Ersatz", 1.0)
+        self.assertEqual(old["status"], "done", old)
+        kept = digest(old["dest"])
+        new = self.filed("Gerd Autor - Ersatz neu", 2.0)
+        self.assertEqual(new["status"], "review", new)
+        with open(os.path.join(self.s.inbox, ".work", new["id"], "book.m4b"), "wb") as fh:
+            fh.write(b"no audiobook any more")  # writing the tags fails
+        self.admin.call("POST", f'/api/audiobooks/{new["id"]}/duplicate', {"action": "replace"})
+        job = self.job("Gerd Autor - Ersatz neu", until=("done", "failed"))
+        self.assertEqual(job["status"], "failed", job)
+        self.assertTrue(os.path.isfile(old["dest"]), "the old book is gone from its place: " + repr(
+            [os.path.join(b, f) for b, _, fs in os.walk(self.s.library) for f in fs]))
+        self.assertEqual(digest(old["dest"]), kept)
+
+    def test_an_old_copy_that_cannot_be_put_away_stays_in_sight(self):
+        old = self.filed("Gerd Autor - Ersatz", 1.0)
+        kept = digest(old["dest"])
+        new = self.filed("Gerd Autor - Ersatz neu", 2.0)
+        with open(os.path.join(self.s.inbox, "_ersetzt"), "w") as fh:
+            fh.write("a file where the bin would go")
+        self.admin.call("POST", f'/api/audiobooks/{new["id"]}/duplicate', {"action": "replace"})
+        done = self.job("Gerd Autor - Ersatz neu", until=("done", "failed"))
+        self.assertEqual(done["status"], "done", done)
+        seen = [os.path.relpath(os.path.join(b, f), self.s.library) for b, _, fs in os.walk(self.s.library) for f in fs
+                if f.endswith(".m4b") and digest(os.path.join(b, f)) == kept]
+        self.assertTrue(seen, "the old copy is gone")
+        self.assertFalse([p for p in seen[0].split(os.sep) if p.startswith(".")], "it is hidden: " + seen[0])
+
+
 if __name__ == "__main__":
     unittest.main()
