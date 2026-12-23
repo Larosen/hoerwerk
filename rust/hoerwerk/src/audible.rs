@@ -1652,6 +1652,9 @@ fn with_query(hints: &Value, q: &str) -> Value {
 
 /// Searches one lookup may make (the shop is asked politely, see polite.rs).
 const MAX_SEARCHES: usize = 8;
+/// In the background (seconds between two requests and a daily share, see polite.rs), once there are hits and only
+/// wrong ones: the title without its subtitle, with and without the author.
+const MAX_SEARCHES_BACKGROUND: usize = 4;
 
 /// A hit that can be the files' book: its title fits (with or without the subtitle) or its length does – and nothing
 /// rules it out (another volume, language or a far other length).
@@ -1683,6 +1686,7 @@ pub fn lookup(client: &Client, hints: &Value, region: &str, limit: usize) -> Res
     let mut results: HashMap<String, Value> = HashMap::new();
     let mut searches = 0;
     let mut plausible_found = false;
+    let background = crate::polite::current() == crate::polite::Class::Background;
     let mut ask = |keywords: &str,
                    title: &str,
                    author: &str,
@@ -1698,7 +1702,12 @@ pub fn lookup(client: &Client, hints: &Value, region: &str, limit: usize) -> Res
                 e.insert(b);
             }
         }
-        Ok(plausible_found || searches >= MAX_SEARCHES)
+        let max = if background && !results.is_empty() {
+            MAX_SEARCHES_BACKGROUND
+        } else {
+            MAX_SEARCHES
+        };
+        Ok(plausible_found || searches >= max)
     };
     let (title, author) = (s(hints, "title"), first_author(s(hints, "author")));
     let mut done = false;
@@ -3732,6 +3741,23 @@ mod tests {
         assert!(client.product_or_gone("B0THROTTL1", "de").is_err());
     }
 
+    #[test]
+    fn in_the_background_other_books_are_followed_up_less() {
+        // the background asks every few seconds and has a daily share: short title with and without author, no more
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let log = calls.clone();
+        let client = Client::new(Box::new(move |url: &str| {
+            log.lock().unwrap().push(url.to_string());
+            Ok(
+                json!({"products": [{"asin": "B0OTHER001", "title": "Etwas ganz anderes", "authors": [{"name": "X Y"}]}]}),
+            )
+        }));
+        let hints = island(json!({"query": "Der Bote 3 Die sehr lange Reise nach Maerchen Anna Autorin"}));
+        crate::polite::as_class(crate::polite::Class::Background, || lookup(&client, &hints, "de", 10)).unwrap();
+        let asked = calls.lock().unwrap().clone();
+        assert_eq!(asked.len(), 4, "{asked:?}");
+    }
+
     /// A shop of stand-ins: two other books for a search with the subtitle, the right one for the short one.
     fn two_wrong_hits_for_the_long_search(calls: Arc<Mutex<Vec<String>>>) -> Client {
         Client::new(Box::new(move |url: &str| {
@@ -3805,6 +3831,7 @@ mod tests {
 
     #[test]
     fn a_hopeless_book_costs_a_bounded_number_of_searches() {
+        let waiting = crate::polite::Class::Interactive;
         let calls = Arc::new(Mutex::new(Vec::new()));
         let log = calls.clone();
         let client = Client::new(Box::new(move |url: &str| {
@@ -3814,9 +3841,9 @@ mod tests {
             )
         }));
         let hints = island(json!({"query": "Der Bote 3 Die sehr lange Reise nach Maerchen Anna Autorin"}));
-        lookup(&client, &hints, "de", 10).unwrap();
-        let n = calls.lock().unwrap().len();
-        assert!((4..=8).contains(&n), "{n}: {:?}", calls.lock().unwrap());
+        crate::polite::as_class(waiting, || lookup(&client, &hints, "de", 10)).unwrap();
+        let asked = calls.lock().unwrap().clone();
+        assert!((5..=8).contains(&asked.len()), "{asked:?}");
     }
 
     #[test]
