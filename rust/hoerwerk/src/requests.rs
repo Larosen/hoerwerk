@@ -1456,6 +1456,15 @@ impl Requests {
             return running();
         }
         let before = text_of(&req["status"]);
+        // who asks does not decide: a family account loads nothing for a request that waits or was declined
+        if by.is_some_and(|u| !is_admin(u)) {
+            if before == "pending" {
+                return err(t("Die Anfrage wartet noch auf die Freigabe", &[]), 403);
+            }
+            if before == "declined" {
+                return err(t("Die Anfrage wurde abgelehnt", &[]), 403);
+            }
+        }
         // only the automatic search takes a release without a person: it must still be searching
         if by.is_none() && before != "searching" {
             return running();
@@ -2423,5 +2432,55 @@ mod tests {
             2,
             "the download is cancelled (queue and history)"
         );
+    }
+
+    fn eva() -> Value {
+        json!({"id": 2, "name": "Eva", "role": "user", "perms": {"interactive_search": true}})
+    }
+
+    #[test]
+    fn a_family_account_loads_nothing_for_a_request_nobody_approved() {
+        let e = env("family", false);
+        e.fake.lock().unwrap().releases = vec![NAME.into()];
+        for status in ["pending", "declined"] {
+            let rid = e.request(status, searching());
+            let found = e.app.requests.releases(&e.app, rid, "").unwrap();
+            let release = found["results"][0]["id"].as_str().unwrap().to_string();
+            let out = e.app.requests.grab(&e.app, rid, &release, Some(&eva()), None);
+            assert_eq!(out.err().map(|e| e.status), Some(403), "{status}");
+            let nzb = e.app.requests.grab_nzb(&e.app, rid, "x.nzb", b"<nzb><segment/></nzb>", Some(&eva()));
+            assert_eq!(nzb.err().map(|e| e.status), Some(403), "{status}");
+        }
+        assert_eq!(e.calls("mode=add"), 0);
+    }
+
+    #[test]
+    fn a_failing_import_does_not_approve_a_request() {
+        let e = env("unapproved", false);
+        let rid = e.request("pending", searching());
+        e.app.requests.on_job(&e.app, &json!({"status": "failed", "error": "kaputt", "created": now(), "name": NAME,
+            "hints": {"request_id": rid}}));
+        assert_eq!(e.get(rid)["status"], "pending", "{}", e.get(rid)["history"]);
+        // the same when the download waiting for a check is thrown out of the inbox
+        e.app.requests.reject_download(&e.app, rid, NAME, "gelöscht");
+        assert_eq!(e.get(rid)["status"], "pending", "{}", e.get(rid)["history"]);
+        assert_eq!(e.get(rid)["blocked"], json!([NAME]));
+        // approved, it searches like any other
+        e.app.requests.approve(&e.app, rid, &admin()).unwrap();
+        assert_eq!(e.get(rid)["status"], "searching");
+    }
+
+    #[test]
+    fn a_blocked_release_is_recognised_under_its_download_name() {
+        // SABnzbd gets the name without the characters a file name cannot have
+        let e = env("cleaned", false);
+        e.fake.lock().unwrap().releases = vec!["Anna Autorin: Der Vertrag? (German)".into()];
+        let rid = e.request("searching", searching());
+        e.app.requests.search(&e.app, rid);
+        let sent = e.get(rid)["release"].as_str().unwrap().to_string();
+        assert_eq!(sent, "Anna Autorin_ Der Vertrag_ (German)");
+        e.app.requests.reject_download(&e.app, rid, &sent, "kaputt");
+        e.app.requests.search(&e.app, rid);
+        assert_eq!(e.calls("mode=addurl"), 1, "{}", e.get(rid)["history"]);
     }
 }
