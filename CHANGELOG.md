@@ -23,7 +23,6 @@ What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`)
 - **Monthly limit:** books that arrived keep counting when their request is deleted from the list.
 - **Family accounts** no longer receive server folder paths with their requests.
 - **Clearer words and narrow screens:** “Select all 2” instead of “All (2)”; the dialog of “Match all …” is named like its button; the sort bar of the library is complete on a phone, the header no longer breaks into three lines beside the side bar, and the tick on a cover in the shelf view is smaller.
-- **A book Audible has dropped:** the details say so and show what the library knows (narrator and more), instead of “could not be loaded right now”.
 - **Chapter preview:** when reading the files takes a while, it says so.
 - **Small covers in lists, shelf and detail view:** the server sends them at 300 or 600 px instead of in their original size (often several hundred KB each), keeps the small copies in `/config/thumbs`, and the browser keeps them until the cover changes. Until a picture is there, a coloured tile shows in its place.
 - **The task "Folder" is much quicker** in big libraries on network shares: the tile, the list and the preview look at each folder once.
