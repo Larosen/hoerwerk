@@ -521,7 +521,8 @@ async fn setup(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
 async fn login(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
     let name = req.str("name");
     let delay = app.accounts.delay_for(&name);
-    if delay > 0.0 {
+    // (a blocked address is turned away at once)
+    if delay > 0.0 && !app.accounts.blocked(&req.ip) {
         tokio::time::sleep(Duration::from_secs_f64(delay)).await;
     }
     let password = req.str("password");

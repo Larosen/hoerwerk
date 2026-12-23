@@ -21,14 +21,15 @@ def m4b(path: str, title: str, author: str) -> None:
                     "-metadata", f"album={title}", "-metadata", f"artist={author}", "-f", "mp4", path], check=True)
 
 
-def slow_senders(server: Server, how_many: int) -> list:
+def slow_senders(server: Server, how_many: int, address: str = "") -> list:
     """Connections from nobody in particular that announce a body and never send it."""
+    via = f"X-Forwarded-For: {address}\r\n" if address else ""
     held = []
     for _ in range(how_many):
         place = socket.create_connection(("127.0.0.1", server.port), timeout=5)
         held.append(place)
         place.sendall(f"POST /api/auth/login HTTP/1.1\r\nHost: 127.0.0.1:{server.port}\r\nContent-Type: application/json\r\n"
-                      "X-Requested-With: Hoerwerk\r\nContent-Length: 60\r\n\r\n{".encode())
+                      f"{via}X-Requested-With: Hoerwerk\r\nContent-Length: 60\r\n\r\n{{".encode())
     time.sleep(1)
     return held
 
@@ -97,6 +98,65 @@ class EveryPlaceTaken(unittest.TestCase):
     def test_who_is_signed_in_can_go_on(self):
         self.assertIn("books", self.admin.get("/api/library/books"))
         self.admin.call("PUT", "/api/auth/prefs", {"theme": "dark"})
+
+
+class AtTheDoor(unittest.TestCase):
+    """The login has places of its own, and one address only some of them."""
+
+    def setUp(self):
+        self.server = Server(env={"TRUSTED_PROXIES": "127.0.0.1"}).start()
+        self.held = []
+
+    def tearDown(self):
+        for place in self.held:
+            place.close()
+        self.server.cleanup()
+
+    def login(self, address: str, name: str = ADMIN["name"], password: str = ADMIN["password"]):
+        return self.server.request("POST", "/api/auth/login", {"name": name, "password": password},
+                                   headers={"X-Requested-With": "Hoerwerk", "X-Forwarded-For": address})
+
+    def test_one_address_does_not_keep_the_others_from_signing_in(self):
+        self.held = slow_senders(self.server, 80, "203.0.113.7")
+        t = time.monotonic()
+        self.assertEqual(self.login("198.51.100.4")[0], 200)
+        self.assertLess(time.monotonic() - t, 3)
+
+    def five_wrong_ones(self):
+        for _ in range(5):
+            self.login("203.0.113.7", "x", "falsch")
+
+    def test_a_blocked_address_is_turned_away_at_once(self):
+        self.five_wrong_ones()
+        t = time.monotonic()
+        self.assertEqual(self.login("203.0.113.7", "x", "falsch")[0], 429)
+        self.assertLess(time.monotonic() - t, 1)
+
+    def test_failed_logins_keep_nobody_waiting_who_is_signed_in(self):
+        cookie = {"cookie": self.login("198.51.100.4")[1]["set-cookie"].split(";")[0]}
+        self.five_wrong_ones()                                   # from now on every try with this name is slowed down
+        stop = threading.Event()
+
+        def knock(n: int):
+            while not stop.is_set():
+                try:
+                    self.login(f"203.0.113.{100 + n % 100}", "x", "falsch")
+                except OSError:                                  # waited longer than the client does
+                    pass
+
+        knocking = [threading.Thread(target=knock, args=(n,)) for n in range(150)]
+        for k in knocking:
+            k.start()
+        time.sleep(2)
+        waited = []
+        for _ in range(5):
+            t = time.monotonic()
+            self.assertEqual(self.server.request("GET", "/api/auth/me", **cookie)[0], 200)
+            waited.append(time.monotonic() - t)
+        stop.set()
+        for k in knocking:
+            k.join()
+        self.assertLess(max(waited), 2, waited)
 
 
 class ManyCovers(unittest.TestCase):
