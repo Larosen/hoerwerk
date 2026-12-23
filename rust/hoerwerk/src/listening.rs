@@ -44,12 +44,7 @@ pub fn prefs(app: &App, uid: i64) -> Map<String, Value> {
 }
 
 fn set_prefs(app: &App, uid: i64, changes: Map<String, Value>) {
-    let mut p = prefs(app, uid);
-    p.extend(changes);
-    let _ = app.db.lock().execute(
-        "UPDATE users SET prefs=? WHERE id=?",
-        rusqlite::params![crate::db::compact(&Value::Object(p)), uid],
-    );
+    crate::web::api::update_prefs(app, uid, |p| p.extend(changes));
 }
 
 fn date(ts: f64) -> String {
