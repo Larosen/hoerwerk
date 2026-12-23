@@ -54,6 +54,9 @@ pub struct App {
     pub renamer: Arc<crate::batch::Batch>,
     /// missing details of many library books added in the background
     pub enricher: Arc<crate::batch::Batch>,
+    /// book folders moved to where the preview of the task "folders" said
+    pub mover: Arc<crate::batch::Batch>,
+    pub plans: crate::folders::Plans,
     pub free: crate::free::Free,
     pub discover: crate::discover::Discover,
     /// the daily database snapshot: when it last worked, why it last failed ("" = fine), when it last ran
@@ -121,6 +124,8 @@ impl App {
             autofix: Arc::new(crate::autofix::Autofix::new(&db)),
             renamer: Arc::new(crate::batch::Batch::new(crate::batch::Kind::Chapters)),
             enricher: Arc::new(crate::batch::Batch::new(crate::batch::Kind::Enrich)),
+            mover: Arc::new(crate::batch::Batch::new(crate::batch::Kind::Folders)),
+            plans: crate::folders::Plans::default(),
             free: crate::free::Free::default(),
             discover: crate::discover::Discover::new(true),
             db_backup: Mutex::new((None, String::new(), 0.0)),

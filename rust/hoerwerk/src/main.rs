@@ -163,6 +163,7 @@ async fn library_rescanner(app: Arc<App>) {
     // renaming and adding details that a restart cut off
     app.renamer.resume(&app);
     app.enricher.resume(&app);
+    app.mover.resume(&app);
     app.health.start_if_new(&app); // a library seen for the first time is looked at in the background
     app.ratings.start(&app); // Audible's data of the books that have none yet (slowly, in the background)
     // only now: books are checked against the library for duplicates

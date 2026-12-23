@@ -124,10 +124,14 @@ pub async fn books(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply
     let runtimes = app.ratings.runtimes();
     let shared = app.library.asin_clashes();
     let moves = if issue == "folders" && req.is_admin() {
-        crate::folders::plan(&app)
+        let a = app.clone();
+        tokio::task::spawn_blocking(move || a.plans.get(&a))
+            .await
+            .unwrap_or_default()
     } else {
-        Vec::new()
+        Default::default()
     };
+    let by_path: HashMap<&str, &crate::folders::Move> = moves.iter().map(|m| (m.path.as_str(), m)).collect();
     let folders: std::collections::HashSet<String> = moves.iter().map(|m| m.path.clone()).collect();
     let mut v = app.library.books(
         &q,
@@ -155,7 +159,7 @@ pub async fn books(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply
             let why = app.health.why(b["path"].as_str().unwrap_or(""), &runtimes, &shared);
             b["findings"] = why["findings"].clone();
             b["runtime"] = why["runtime"].clone();
-            if let Some(m) = moves.iter().find(|m| Some(m.path.as_str()) == b["path"].as_str()) {
+            if let Some(m) = b["path"].as_str().and_then(|p| by_path.get(p)) {
                 b["findings"] = json!(m.reasons.iter().map(|r| format!("folder_{r}")).collect::<Vec<_>>());
             }
             if issue == "duplicates" {
@@ -168,47 +172,68 @@ pub async fn books(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply
 }
 
 /// `GET /api/library/folders` – the preview of the tidy-up task "folders": where each book is, where it would go and
-/// what stands in the way. Nothing is moved. Admins.
+/// what stands in the way. Nothing is moved. While books are moving, only how far that is. Admins.
 pub async fn folders(app: Arc<App>, _: Req, _: HashMap<String, String>) -> Reply {
+    if app.mover.running() {
+        return json_reply(json!({"items": [], "run": app.mover.status()}));
+    }
     let a = app.clone();
-    let lang = crate::text::language();
-    let items = tokio::task::spawn_blocking(move || {
-        crate::text::set_language(&lang);
-        crate::folders::plan(&a).iter().map(|m| m.to_json()).collect::<Vec<_>>()
-    })
-    .await
-    .unwrap_or_default();
+    let items = tokio::task::spawn_blocking(move || a.plans.fresh(&a).iter().map(|m| m.to_json()).collect::<Vec<_>>())
+        .await
+        .unwrap_or_default();
     json_reply(json!({"items": items}))
 }
 
+/// How long `POST /api/library/folders` waits for the moves: a few books are done by then and answered for good.
+const MOVE_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// While folders move, the other jobs that change many books are refused (and it refuses while they run).
+fn busy_moving() -> Reply {
+    error(
+        409,
+        t("Gerade werden Ordner verschoben – bitte danach noch einmal", &[]),
+    )
+}
+
+pub(super) fn moving(app: &App) -> Option<Reply> {
+    app.mover.running().then(busy_moving)
+}
+
 /// `POST /api/library/folders {moves: [{path, target}]}` – move the confirmed books, each only where the preview said
-/// (and nothing is there). Admins.
+/// (and nothing is there). It goes on in the background when it takes longer (`running`, `done`, `total`). Admins.
 pub async fn folders_move(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
-    let wanted: Option<Vec<(String, String)>> = req.get("moves").as_array().filter(|l| l.len() <= 2000).and_then(|l| {
-        l.iter()
-            .map(|m| Some((m["path"].as_str()?.to_string(), m["target"].as_str()?.to_string())))
-            .collect()
-    });
+    let wanted: Option<Vec<crate::batch::Item>> =
+        req.get("moves").as_array().filter(|l| l.len() <= 2000).and_then(|l| {
+            l.iter()
+                .map(|m| {
+                    Some(crate::batch::Item {
+                        path: m["path"].as_str()?.to_string(),
+                        pick: m["target"].as_str()?.to_string(),
+                        tries: 0,
+                    })
+                })
+                .collect()
+        });
     let Some(wanted) = wanted.filter(|w| !w.is_empty()) else {
         return error(400, t("Kein Hörbuch angegeben", &[]));
     };
-    let a = app.clone();
-    let lang = crate::text::language();
-    let (moved, failed) = tokio::task::spawn_blocking(move || {
-        crate::text::set_language(&lang);
-        crate::folders::apply(&a, &wanted)
-    })
-    .await
-    .unwrap_or_default();
-    for m in &moved {
-        let what = format!(
-            "{} -> {}",
-            m["path"].as_str().unwrap_or(""),
-            m["target"].as_str().unwrap_or("")
-        );
-        app.audit(&req.user_name(), &req.ip, "library_moved", &what);
+    let by = crate::batch::By {
+        user: req.user_name(),
+        ip: req.ip.clone(),
+    };
+    if !app.mover.start(&app, wanted, by) {
+        return busy_moving();
     }
-    json_reply(json!({"moved": moved, "failed": failed}))
+    let started = std::time::Instant::now();
+    while app.mover.running() && started.elapsed() < MOVE_WAIT {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let status = app.mover.status();
+    let (moved, failed) = app.mover.report();
+    json_reply(
+        json!({"moved": moved, "failed": failed, "running": status["running"], "done": status["done"],
+                      "total": status["total"]}),
+    )
 }
 
 pub(super) fn image(data: Vec<u8>) -> Option<Reply> {
@@ -474,6 +499,7 @@ pub async fn check_run(app: Arc<App>, req: Req, _: HashMap<String, String>) -> R
         app.autofix.stop();
         app.renamer.stop(&app);
         app.enricher.stop(&app);
+        app.mover.stop(&app);
     }
     app.audit(
         &req.user_name(),
@@ -683,6 +709,9 @@ pub async fn enrich(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Repl
 /// one after the other (admins): from the sure edition, or from the one the admin took over (`pick`). It goes on when
 /// the page is closed, and the tidy-up tiles show how far it is.
 pub async fn enrich_batch(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
+    if let Some(busy) = moving(&app) {
+        return busy;
+    }
     let Some(list) = req.get("items").as_array().filter(|l| !l.is_empty()) else {
         return error(400, t("Kein Hörbuch angegeben", &[]));
     };
