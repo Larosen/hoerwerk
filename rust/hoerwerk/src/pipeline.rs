@@ -677,7 +677,10 @@ fn merge_back(from: &Path, to: &Path) {
 }
 
 fn several_books() -> String {
-    t("In diesem Ordner liegen mehrere Hörbücher – bitte jedes für sich wählen", &[])
+    t(
+        "In diesem Ordner liegen mehrere Hörbücher – bitte jedes für sich wählen",
+        &[],
+    )
 }
 
 /// Two titles without a word in common: another book, not a spelling of the same one.
@@ -984,7 +987,9 @@ fn rename_in_two_steps(
 
 /// A file name of at most 255 bytes, its extension kept.
 fn shortened(name: &str) -> String {
-    let (stem, ext) = name.rsplit_once('.').map_or((name, String::new()), |(a, b)| (a, format!(".{b}")));
+    let (stem, ext) = name
+        .rsplit_once('.')
+        .map_or((name, String::new()), |(a, b)| (a, format!(".{b}")));
     let mut stem = stem.to_string();
     while stem.len() + ext.len() > 255 && stem.pop().is_some() {}
     format!("{stem}{ext}")
@@ -2021,10 +2026,7 @@ impl Pipeline {
     /// Under "Zu prüfen" because nobody has chosen a match yet (not a duplicate or a request that does not fit).
     fn waits_for_match(slot: &JobRef) -> bool {
         let j = slot.lock();
-        j.status == "review"
-            && j.matched.is_none()
-            && j.hints["request_conflict"].is_null()
-            && j.duplicate.is_none()
+        j.status == "review" && j.matched.is_none() && j.hints["request_conflict"].is_null() && j.duplicate.is_none()
     }
 
     pub fn choose(&self, app: &Arc<App>, id: &str, cand_id: &str, asin: &str, region: &str) -> Res<JobRef> {
@@ -2375,8 +2377,7 @@ impl Pipeline {
             }
         }
         let rel = crate::library::rel_of(&self.library, &folder);
-        app.library
-            .put_back_times(&rel, media::Times::from_json(&taken.times));
+        app.library.put_back_times(&rel, media::Times::from_json(&taken.times));
         app.library.refresh(&rel);
         if let Some(added) = taken.added {
             app.library.keep_added(&rel, added);
@@ -2386,7 +2387,10 @@ impl Pipeline {
             let mut j = slot.lock();
             let shown = rel_to(&target.display().to_string(), &self.library);
             let msg = if elsewhere {
-                t("Der alte Platz ist belegt – zurückgelegt unter {path}", &[("path", &shown)])
+                t(
+                    "Der alte Platz ist belegt – zurückgelegt unter {path}",
+                    &[("path", &shown)],
+                )
             } else {
                 t("Zurück in der Bibliothek: {path}", &[("path", &shown)])
             };
@@ -2627,8 +2631,8 @@ impl Pipeline {
                 r.kill();
             }
             // (failed: a book that could not be put back is tried again)
-            let waiting = matches!(j.status.as_str(), "queued" | "review")
-                || (j.status == "failed" && j.taken.is_some());
+            let waiting =
+                matches!(j.status.as_str(), "queued" | "review") || (j.status == "failed" && j.taken.is_some());
             if waiting {
                 j.status = "cancelled".into();
                 j.info(&t("Abgebrochen", &[]));
@@ -4891,7 +4895,9 @@ impl Pipeline {
         }
         if let (Some(times), Some(folder)) = (before_times, dest.parent()) {
             let was = match &taken {
-                Some(t) => Path::new(&t.dest).parent().map_or(String::new(), |p| crate::library::rel_of(&root, p)),
+                Some(t) => Path::new(&t.dest)
+                    .parent()
+                    .map_or(String::new(), |p| crate::library::rel_of(&root, p)),
                 None => rel_to(&source, &root),
             };
             let now = rel_to(&folder.display().to_string(), &root);
@@ -4944,13 +4950,7 @@ impl Pipeline {
     }
 
     /// Write down what filing is about to change – saved before it happens.
-    fn journal(
-        &self,
-        app: &App,
-        slot: &JobRef,
-        parked: &[Parked],
-        target: Option<(&Path, &str)>,
-    ) {
+    fn journal(&self, app: &App, slot: &JobRef, parked: &[Parked], target: Option<(&Path, &str)>) {
         {
             let mut j = slot.lock();
             let list: Vec<Value> = parked.iter().flatten().map(|(h, o, m)| json!([h, o, m])).collect();
@@ -5144,7 +5144,9 @@ impl Pipeline {
 
     /// Set the files aside (renames, no copies). Half way and failing: everything goes back.
     fn do_park(&self, app: &App, parked: &Parked) -> Res<()> {
-        let Some((hidden, old, mode)) = parked else { return Ok(()) };
+        let Some((hidden, old, mode)) = parked else {
+            return Ok(());
+        };
         let own = mode.starts_with("own:");
         let names: Vec<std::ffi::OsString> = if own {
             self.own_files(old).into_iter().map(Into::into).collect()
@@ -5202,7 +5204,10 @@ impl Pipeline {
         };
         text::warn(
             &name,
-            &t("Alte Fassung liegt unter {path}", &[("path", &at.display().to_string())]),
+            &t(
+                "Alte Fassung liegt unter {path}",
+                &[("path", &at.display().to_string())],
+            ),
         );
         at
     }
@@ -5715,7 +5720,11 @@ fn book_event(app: &Arc<App>, slot: &JobRef) {
         .map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "))
         .unwrap_or_default();
     // (done with an error: a book taken back that went back into the library because filing it failed)
-    let status = if job["error"].is_string() { "failed" } else { s(&job, "status") };
+    let status = if job["error"].is_string() {
+        "failed"
+    } else {
+        s(&job, "status")
+    };
     match status {
         "done" => {
             let where_ = job["dest"]

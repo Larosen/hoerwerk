@@ -319,7 +319,9 @@ pub async fn tracks(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Repl
     let out = tokio::task::spawn_blocking(move || {
         text::set_language(&lang);
         // the tracks "Convert" would take
-        let mut out: Vec<Value> = a.library.book_audio(&folder)
+        let mut out: Vec<Value> = a
+            .library
+            .book_audio(&folder)
             .iter()
             .map(|f| {
                 let info = media::probe_cached(&folder.join(f));
