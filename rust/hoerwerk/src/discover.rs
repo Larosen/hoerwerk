@@ -733,7 +733,7 @@ fn refresh_with(env: &Arc<dyn Env>, section: &str, genre: &str, wait: bool, seed
     let run = move || {
         env2.discover().state().pt_budget = PT_LOOKUPS;
         let res = match section.as_str() {
-            "foryou" => Ok(for_you(&*env2, seeds.unwrap_or_default())),
+            "foryou" => for_you(&*env2, seeds.unwrap_or_default()),
             "critics" => critics(&*env2),
             _ => genre_list(&*env2, &genre).map_err(|e| e.0),
         };
@@ -909,18 +909,25 @@ fn perlentaucher_author(env: &dyn Env, name: &str) -> bool {
 // -- sources ------------------------------------------------------------------------------------------
 
 /// Audible's similar titles, counted across the seeds: the books this account heard, or the library's newest.
-fn for_you(env: &dyn Env, seeds: Vec<Value>) -> Vec<Value> {
+/// Err when not one seed could be asked: an empty answer of a shop that is away must not replace the good list.
+fn for_you(env: &dyn Env, seeds: Vec<Value>) -> Result<Vec<Value>, String> {
     let seeds = if seeds.is_empty() { env.library_seeds() } else { seeds };
     if seeds.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let region = region(env);
     let mut found: Vec<Value> = Vec::new();
     let mut because: HashMap<String, Vec<String>> = HashMap::new();
+    let (mut answered, mut error) = (false, String::new());
     for seed in &seeds {
-        let Ok(sims) = env.similar(s(seed, "asin"), &region, 15) else {
-            continue;
+        let sims = match env.similar(s(seed, "asin"), &region, 15) {
+            Ok(sims) => sims,
+            Err(e) => {
+                error = e.0;
+                continue;
+            }
         };
+        answered = true;
         for b in sims {
             let asin = s(&b, "asin").to_string();
             if !because.contains_key(&asin) {
@@ -933,6 +940,9 @@ fn for_you(env: &dyn Env, seeds: Vec<Value>) -> Vec<Value> {
                 list.push(title);
             }
         }
+    }
+    if !answered {
+        return Err(error);
     }
     let mut good_ones: Vec<Value> = found.into_iter().filter(|b| good(env, b, true, false, false)).collect();
     let n = |b: &Value| because[s(b, "asin")].len();
@@ -949,14 +959,14 @@ fn for_you(env: &dyn Env, seeds: Vec<Value>) -> Vec<Value> {
                     .unwrap_or(std::cmp::Ordering::Equal),
             )
     });
-    good_ones
+    Ok(good_ones
         .iter()
         .take(48)
         .map(|b| {
             let why: Vec<&String> = because[s(b, "asin")].iter().take(3).collect();
             item(b, json!({"because": why, "source": "audible"}))
         })
-        .collect()
+        .collect())
 }
 
 /// The names a book of this genre may carry: the genre's own and those of its subgenres. Empty = unknown.
@@ -1132,6 +1142,7 @@ fn critics(env: &dyn Env) -> Result<Vec<Value>, String> {
         .and_then(|v| v.as_object().cloned())
         .unwrap_or_default();
     let (now, mut errors, mut fetched) = (now(), Vec::<String>::new(), 0);
+    let mut lookups = Lookups::default();
     for (source, url, kind) in FEEDS {
         let reviews = match env.fetch(url).and_then(|raw| reviews_from(env, source, &raw, kind)) {
             Ok(r) => {
@@ -1150,8 +1161,13 @@ fn critics(env: &dyn Env) -> Result<Vec<Value>, String> {
                 None => {
                     let mut v = r.as_object().cloned().unwrap_or_default();
                     v.insert("seen".into(), json!(now));
-                    v.insert("checked".into(), json!(now));
-                    v.insert("book".into(), audiobook_for(env, &r, &region));
+                    let book = lookups.ask(env, &r, &region);
+                    // not looked up is not "there is none": the next run asks again
+                    match &book {
+                        Some(_) => v.insert("checked".into(), json!(now)),
+                        None => v.insert("pending".into(), json!(true)),
+                    };
+                    v.insert("book".into(), book.unwrap_or(Value::Null));
                     memory.insert(key, Value::Object(v));
                 }
                 Some(old) => {
@@ -1161,8 +1177,8 @@ fn critics(env: &dyn Env) -> Result<Vec<Value>, String> {
                         && truthy(&old["book"])
                         && release_year(&old["book"]) != Some(y)
                         && old.get("edition_checked").and_then(Value::as_i64) != Some(y)
+                        && let Some(book) = lookups.ask(env, &r, &region)
                     {
-                        let book = audiobook_for(env, &r, &region);
                         old.insert("book".into(), book);
                         old.insert("edition_checked".into(), json!(y));
                         old.insert("link".into(), r["link"].clone());
@@ -1182,7 +1198,7 @@ fn critics(env: &dyn Env) -> Result<Vec<Value>, String> {
         // one short line for the page; which source said what is in the log
         return Err(t("Die Kritikseiten sind gerade nicht erreichbar", &[]));
     }
-    recheck_waiting(env, &mut memory, &region, now);
+    recheck_waiting(env, &mut memory, &region, now, &mut lookups);
     let keep = |v: &Value| {
         let days = if truthy(&v["book"]) { REVIEW_DAYS } else { WAIT_DAYS };
         now - v.get("seen").map_or(0.0, num) < days * 86400.0 || now - num(&v["found"]) < REVIEW_DAYS * 86400.0
@@ -1224,8 +1240,9 @@ fn critics(env: &dyn Env) -> Result<Vec<Value>, String> {
 }
 
 /// Reviewed books without an audiobook: look again once a month whether one came out or is announced.
-fn recheck_waiting(env: &dyn Env, memory: &mut Map<String, Value>, region: &str, now: f64) {
+fn recheck_waiting(env: &dyn Env, memory: &mut Map<String, Value>, region: &str, now: f64, lookups: &mut Lookups) {
     let last = |v: &Value| match v.get("checked").filter(|c| truthy(c)) {
+        _ if truthy(&v["pending"]) => 0.0, // never looked up: due now, before all others
         Some(c) => num(c),
         None => v.get("seen").map_or(0.0, num),
     };
@@ -1243,13 +1260,21 @@ fn recheck_waiting(env: &dyn Env, memory: &mut Map<String, Value>, region: &str,
     let mut found = 0;
     for (k, _) in due.into_iter().take(RECHECK_MAX) {
         let review = memory[&k].clone();
-        let book = audiobook_for(env, &review, region);
-        let v = memory.get_mut(&k).expect("listed");
-        v["checked"] = json!(now);
+        let Some(book) = lookups.ask(env, &review, region) else {
+            continue;
+        };
+        let Some(v) = memory.get_mut(&k).and_then(Value::as_object_mut) else {
+            continue;
+        };
+        v.insert("checked".into(), json!(now));
+        // one that was there all along, only not looked up yet, is not a late audiobook
+        let first = v.remove("pending").is_some();
         if truthy(&book) {
-            v["book"] = book;
-            v["found"] = json!(now);
-            found += 1;
+            v.insert("book".into(), book);
+            if !first {
+                v.insert("found".into(), json!(now));
+                found += 1;
+            }
         }
     }
     if found > 0 {
@@ -1273,7 +1298,7 @@ pub fn waiting(db: &Db) -> usize {
         .and_then(|v| v.as_object().cloned())
         .unwrap_or_default()
         .values()
-        .filter(|v| v.is_object() && !truthy(&v["book"]))
+        .filter(|v| v.is_object() && !truthy(&v["book"]) && !truthy(&v["pending"]))
         .count()
 }
 
@@ -1341,10 +1366,38 @@ fn position(book: &Value) -> f64 {
         .unwrap_or(f64::MAX)
 }
 
+/// The lookups of one run for reviewed books.
+#[derive(Default)]
+struct Lookups {
+    failed: bool,
+    /// Audible asked to slow down: nothing more is asked in this run
+    limited: bool,
+}
+
+impl Lookups {
+    /// The audiobook of a review (null: there is none) – None when that could not be found out.
+    fn ask(&mut self, env: &dyn Env, review: &Value, region: &str) -> Option<Value> {
+        if self.limited {
+            return None;
+        }
+        match audiobook_for(env, review, region) {
+            Ok(book) => Some(book),
+            Err(e) => {
+                self.limited = e.0.contains("429");
+                // one line a run is enough
+                if !std::mem::replace(&mut self.failed, true) || self.limited {
+                    text::warn("Entdecken", &unreachable(s(review, "source"), &e.0));
+                }
+                None
+            }
+        }
+    }
+}
+
 /// The Audible audiobook of a reviewed book – same title (roughly) and same author. When the address of the review
 /// names the edition's year (a new recording or a complete edition), a recording from that year is meant, not an
 /// older one with the same title; a series published volume by volume yields its first volume of that year.
-fn audiobook_for(env: &dyn Env, review: &Value, region: &str) -> Value {
+fn audiobook_for(env: &dyn Env, review: &Value, region: &str) -> Result<Value, AudibleError> {
     let author = s(review, "author");
     let names = surnames(author);
     let first = author.split_whitespace().next().unwrap_or("");
@@ -1355,15 +1408,12 @@ fn audiobook_for(env: &dyn Env, review: &Value, region: &str) -> Value {
         format!("{first} {}", names[names.len() - 1]),
         String::new(),
     ] {
-        match env.search(
+        hits = env.search(
             region,
             s(review, "title"),
             a.trim(),
             if year.is_some() { 20 } else { 5 },
-        ) {
-            Ok(h) => hits = h,
-            Err(_) => return Value::Null,
-        }
+        )?;
         if !hits.is_empty() {
             break;
         }
@@ -1412,19 +1462,23 @@ fn audiobook_for(env: &dyn Env, review: &Value, region: &str) -> Value {
             )),
         ),
     );
-    let Some(b) = chosen else { return Value::Null };
+    let Some(b) = chosen else { return Ok(Value::Null) };
     let mut keys: Vec<&str> = ITEM_KEYS.to_vec();
     keys.extend(["is_adult", "format_type", "language", "genres"]);
     let out: Map<String, Value> = keys
         .iter()
         .map(|k| (k.to_string(), b.get(*k).cloned().unwrap_or(Value::Null)))
         .collect();
-    Value::Object(out)
+    Ok(Value::Object(out))
 }
 
+/// Looked at lately and found empty. Older than a day it says nothing: the shop may have books there by now.
 fn genre_entry_empty(env: &dyn Env, gid: &str) -> bool {
     let e = entry(env, &key_of("genre", gid));
-    !e.is_empty() && !e.get("items").is_some_and(truthy) && !e.get("error").is_some_and(truthy)
+    !e.is_empty()
+        && now() - e.get("time").map_or(0.0, num) < MAX_AGE
+        && !e.get("items").is_some_and(truthy)
+        && !e.get("error").is_some_and(truthy)
 }
 
 /// All store genres with their subcategories, like in the Audible shop (no adult ones). Non-fiction genres are
@@ -1433,7 +1487,8 @@ pub fn genres(env: &Arc<dyn Env>) -> Vec<Value> {
     let Ok(gs) = env.genres(&region(&**env)) else {
         return Vec::new();
     };
-    let mut out = Vec::new();
+    // `all` also holds the subcategories left out as empty: they are still renewed, so they can come back
+    let (mut out, mut all) = (Vec::new(), Vec::new());
     for g in gs {
         let name = s(&g, "name");
         if HIDDEN_GENRES.contains(&name) || UNLISTED_GENRES.contains(&name) {
@@ -1443,12 +1498,17 @@ pub fn genres(env: &Arc<dyn Env>) -> Vec<Value> {
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|c| !HIDDEN_GENRES.contains(&s(c, "name")) && !genre_entry_empty(&**env, s(c, "id")))
+            .filter(|c| !HIDDEN_GENRES.contains(&s(c, "name")))
             .map(|c| json!({"id": c["id"], "name": c["name"]}))
+            .collect();
+        all.push(json!({"id": g["id"], "children": kids}));
+        let kids: Vec<Value> = kids
+            .into_iter()
+            .filter(|c| !genre_entry_empty(&**env, s(c, "id")))
             .collect();
         out.push(json!({"id": g["id"], "name": g["name"], "nonfiction": NONFICTION.contains(&name), "children": kids}));
     }
-    let known: HashSet<String> = out
+    let known: HashSet<String> = all
         .iter()
         .flat_map(|g| {
             std::iter::once(s(g, "id").to_string()).chain(
@@ -1461,7 +1521,7 @@ pub fn genres(env: &Arc<dyn Env>) -> Vec<Value> {
         })
         .collect();
     env.discover().state().known = known;
-    warm(env, out.clone());
+    warm(env, all);
     out
 }
 
@@ -1617,6 +1677,10 @@ mod tests {
         owned_titles: Mutex<HashSet<String>>,
         users: Mutex<Vec<i64>>,
         heard: Mutex<HashMap<i64, Vec<Value>>>,
+        /// Audible refuses with this message: "similar" for these seeds ("*" all) and every search
+        refuses: Mutex<Option<String>>,
+        sims_refused: Mutex<HashSet<String>>,
+        searched: Mutex<Vec<String>>,
     }
 
     fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -1634,6 +1698,10 @@ mod tests {
             lock(&self.settings).clone()
         }
         fn similar(&self, asin: &str, _: &str, _: usize) -> Result<Vec<Value>, AudibleError> {
+            let refused = lock(&self.sims_refused);
+            if refused.contains("*") || refused.contains(asin) {
+                return Err(AudibleError("api.audible.de: HTTP Error 503".into()));
+            }
             Ok(lock(&self.sims).get(asin).cloned().unwrap_or_default())
         }
         fn genre_products(
@@ -1662,6 +1730,10 @@ mod tests {
             .unwrap())
         }
         fn search(&self, _: &str, title: &str, _: &str, _: usize) -> Result<Vec<Value>, AudibleError> {
+            lock(&self.searched).push(title.into());
+            if let Some(m) = lock(&self.refuses).clone() {
+                return Err(AudibleError(m));
+            }
             let want: String = title.to_lowercase().chars().take(5).collect();
             Ok(lock(&self.hits)
                 .iter()
@@ -2040,10 +2112,11 @@ mod tests {
             &*f,
             &review(&format!("https://www.perlentaucher.de/buch/x/narnia-{year}.html")),
             "de",
-        );
+        )
+        .unwrap();
         assert_eq!(s(&got, "asin"), "N1");
         // no address year: as before
-        let got = audiobook_for(&*f, &review("https://www.perlentaucher.de/buch/x/narnia.html"), "de");
+        let got = audiobook_for(&*f, &review("https://www.perlentaucher.de/buch/x/narnia.html"), "de").unwrap();
         assert_eq!(s(&got, "asin"), "OLD");
         // a recent edition with only old recordings: wait
         *lock(&f.hits) = vec![book(
@@ -2055,7 +2128,8 @@ mod tests {
             &*f,
             &review(&format!("https://www.perlentaucher.de/buch/x/narnia-{year}.html")),
             "de",
-        );
+        )
+        .unwrap();
         assert!(got.is_null());
     }
 
@@ -2242,5 +2316,127 @@ mod tests {
         items(&f, "critics", "");
         // each list PDF only once (the second, broken one is tried again the next run)
         assert_eq!(lock(&f.pdf_asked).iter().filter(|u| u.as_str() == url).count(), 1);
+    }
+
+    #[test]
+    fn for_you_keeps_the_list_when_audible_fails() {
+        let f = setup();
+        *lock(&f.entries) = vec![
+            json!({"asin": "S1", "title": "Eins", "mtime": 2}),
+            json!({"asin": "S2", "title": "Zwei", "mtime": 1}),
+        ];
+        lock(&f.sims).insert("S1".into(), vec![book("B1", "Gut", json!({}))]);
+        lock(&f.sims).insert("S2".into(), vec![book("B2", "Auch gut", json!({}))]);
+        assert_eq!(items(&f, "foryou", "").len(), 2);
+        lock(&f.sims_refused).insert("*".into());
+        assert_eq!(items(&f, "foryou", "").len(), 2, "the good list stays");
+        let e: Arc<dyn Env> = f.clone();
+        assert!(truthy(&get(&e, "foryou", "", None)["error"]));
+        // one seed answers: that is a list, not a failure
+        *lock(&f.sims_refused) = HashSet::from(["S1".to_string()]);
+        assert_eq!(asins(&items(&f, "foryou", "")), ["B2"]);
+        assert!(!truthy(&get(&e, "foryou", "", None)["error"]));
+    }
+
+    fn reviews(f: &Fake) -> Map<String, Value> {
+        f.db.as_ref()
+            .unwrap()
+            .get("discover_reviews")
+            .unwrap()
+            .as_object()
+            .unwrap()
+            .clone()
+    }
+
+    #[test]
+    fn a_failed_lookup_is_not_taken_for_no_audiobook() {
+        let f = setup();
+        *lock(&f.hits) = vec![book("B1", "Das stille Haus", json!({}))];
+        *lock(&f.refuses) = Some("api.audible.de: HTTP Error 503".into());
+        assert!(items(&f, "critics", "").is_empty());
+        let seen = reviews(&f);
+        assert!(
+            seen.len() > 1 && seen.values().all(|v| v.get("checked").is_none()),
+            "{seen:?}"
+        );
+        assert_eq!(waiting(f.db()), 0, "nothing is known yet");
+        // Audible answers again: looked up at the next run, not in a month – and it was not "late"
+        lock(&f.refuses).take();
+        let found = items(&f, "critics", "");
+        assert_eq!(asins(&found), ["B1"]);
+        assert_eq!(found[0]["later"], json!(false));
+        assert!(waiting(f.db()) > 0, "the others have no audiobook");
+    }
+
+    #[test]
+    fn a_failed_second_look_changes_nothing() {
+        let f = setup();
+        set_feed(&f, "feed", Some(EMPTY));
+        set_feed(&f, "pt", Some(EMPTY));
+        let month_ago = now() - 40.0 * 86400.0;
+        f.db()
+            .put(
+                "discover_reviews",
+                &json!({"de|a|b": {"author": "Anna Autorin", "title": "Das stille Haus", "seen": now(),
+                                   "checked": month_ago, "book": null}}),
+            )
+            .unwrap();
+        *lock(&f.refuses) = Some("api.audible.de: HTTP Error 503".into());
+        items(&f, "critics", "");
+        assert_eq!(reviews(&f)["de|a|b"]["checked"], json!(month_ago));
+        // a review of a newer edition: the recording found before stays until the new one could be looked up
+        let link = "https://www.perlentaucher.de/buch/das-stille-haus-2019.html";
+        set_feed(
+            &f,
+            "pt",
+            Some(&format!(
+                r#"<rss><channel><item><category>BÜCHERBRIEF</category><title>Oktober</title><link>{link}</link>
+<description><![CDATA[<b>Anna Autorin</b> mit "Das stille Haus"]]></description></item></channel></rss>"#
+            )),
+        );
+        let raw = lock(&f.feeds)["pt"].clone().unwrap();
+        let r = &reviews_from_feed("Perlentaucher", &raw, "pt").unwrap()[0];
+        let key = format!("de|{}|{}", fold(s(r, "author")), fold(s(r, "title")));
+        let old = book("B0OLD", "Das stille Haus", json!({"release_date": "2012-01-01"}));
+        f.db()
+            .put(
+                "discover_reviews",
+                &Value::Object(Map::from_iter([(
+                    key.clone(),
+                    json!({"author": r["author"], "title": r["title"], "seen": now(), "checked": now(), "book": old}),
+                )])),
+            )
+            .unwrap();
+        items(&f, "critics", "");
+        let after = &reviews(&f)[&key];
+        assert_eq!(after["book"]["asin"], json!("B0OLD"));
+        assert!(after.get("edition_checked").is_none(), "{after}");
+    }
+
+    #[test]
+    fn lookups_stop_at_the_first_rate_limit() {
+        let f = setup();
+        *lock(&f.refuses) = Some("api.audible.de: HTTP Error 429".into());
+        items(&f, "critics", "");
+        let asked = lock(&f.searched).clone();
+        assert_eq!(asked.len(), 1, "{asked:?}");
+        assert!(reviews(&f).len() > 1, "every review is remembered all the same");
+    }
+
+    #[test]
+    fn an_empty_subcategory_is_hidden_only_while_that_is_news() {
+        let f = setup();
+        let e: Arc<dyn Env> = f.clone();
+        let subs = |e: &Arc<dyn Env>| genres(e)[0]["children"].as_array().unwrap().len();
+        let put = |time: f64| {
+            f.db()
+                .put("discover:genre:12", &json!({"time": time, "made": time, "items": []}))
+                .unwrap();
+        };
+        put(now());
+        assert_eq!(subs(&e), 1);
+        assert!(known_genre(&e, "12"), "hidden, but still looked at again");
+        put(now() - 2.0 * MAX_AGE);
+        assert_eq!(subs(&e), 2);
     }
 }
