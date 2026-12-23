@@ -102,6 +102,8 @@ const EDITABLE: [&str; 11] = [
 ];
 /// A book set aside: (where it lies now, the folder it came from, what becomes of it – see `park`).
 type Parked = Option<(PathBuf, PathBuf, String)>;
+/// Beside `book.m4b` in the work folder: this is the only copy of a book taken out of the library (`cleanup_work`).
+const ONLY_COPY: &str = "only-copy";
 const SIDECARS: [&str; 5] = [
     "desc.txt",
     "reader.txt",
@@ -143,6 +145,20 @@ fn default_stage() -> String {
 
 fn default_status() -> String {
     "queued".into()
+}
+
+/// A book taken back out of the library ("Korrigieren", "Falsche Fassung"): where it was and what belonged to it, so it
+/// can go back there.
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+pub struct Taken {
+    pub dest: String,
+    /// the dates of the folder's files (`media::Times`)
+    #[serde(default)]
+    pub times: Value,
+    #[serde(default)]
+    pub added: Option<f64>,
+    #[serde(default)]
+    pub matched: Option<Value>,
 }
 
 /// What is saved of a job (the same JSON as the Python version writes into the table "jobs").
@@ -215,6 +231,9 @@ pub struct Job {
     pub auto_sure: bool,
     #[serde(default)]
     pub filing: Option<Value>,
+    /// while set, the job's M4B is the only copy of the book there is: whatever happens to the job, it goes back
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taken: Option<Taken>,
     /// the files are far off the length of the book they clearly are (twice as long, a broken file, files
     /// missing): shown above the choices, and nothing is taken without a look
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -295,6 +314,7 @@ impl Job {
             review_first: false,
             auto_sure: false,
             filing: None,
+            taken: None,
             alert: None,
         }
     }
@@ -346,6 +366,9 @@ impl Job {
             "converted_info": self.converted_info, "duplicate": self.duplicate, "pack": self.pack,
             "file_count": self.files.len(), "candidate_count": self.candidates.len(),
         });
+        if self.taken.is_some() {
+            d["taken"] = json!(true); // the page offers to put it back, not to delete or ignore a download
+        }
         if let Some(alert) = &self.alert {
             d["alert"] = json!(alert);
         }
@@ -1127,6 +1150,9 @@ impl Pipeline {
                 };
             }
             let slot = Slot::new(job);
+            if slot.lock().taken.is_some() && slot.lock().filing.is_none() {
+                self.recover_fetch(app, &slot);
+            }
             if slot.lock().filing.is_some() {
                 self.recover_filing(app, &slot);
             }
@@ -1153,6 +1179,30 @@ impl Pipeline {
             self.list().push(slot);
         }
         self.save(app);
+    }
+
+    /// Stopped while a book was on its way out of the library: still there, or in the work folder – never neither.
+    fn recover_fetch(&self, app: &Arc<App>, slot: &JobRef) {
+        let (id, dest, status) = {
+            let j = slot.lock();
+            let dest = j.taken.as_ref().map(|t| PathBuf::from(&t.dest)).unwrap_or_default();
+            (j.id.clone(), dest, j.status.clone())
+        };
+        if status != "tagging" {
+            return;
+        }
+        if dest.is_file() {
+            // not moved yet (a copy is only removed once it is complete): the library keeps it
+            let mut j = slot.lock();
+            j.taken = None;
+            j.status = "done".into();
+            j.dest = Some(dest.display().to_string());
+            drop(j);
+            self.drop_only_copy(&id);
+            self.cleanup_work(&id);
+        } else if self.job_work(&id).join("book.m4b").is_file() {
+            self.fetched(app, slot);
+        }
     }
 
     /// Write the jobs that changed since the last save (one transaction).
@@ -1585,8 +1635,20 @@ impl Pipeline {
         self.work_dir.join(id)
     }
 
+    /// The job's work folder goes – never one that holds the only copy of a book (the last line of defence).
     fn cleanup_work(&self, id: &str) {
-        let _ = std::fs::remove_dir_all(self.job_work(id));
+        let work = self.job_work(id);
+        if work.join(ONLY_COPY).exists() && work.join("book.m4b").exists() {
+            text::error(
+                "Hörbücher",
+                &t(
+                    "Einzige Kopie nicht gelöscht: {path}",
+                    &[("path", &work.display().to_string())],
+                ),
+            );
+            return;
+        }
+        let _ = std::fs::remove_dir_all(work);
     }
 
     pub fn search(&self, app: &Arc<App>, id: &str, query: &str, region: &str) -> Res<JobRef> {
@@ -1856,7 +1918,11 @@ impl Pipeline {
     /// Under "Zu prüfen" because nobody has chosen a match yet (not a duplicate or a request that does not fit).
     fn waits_for_match(slot: &JobRef) -> bool {
         let j = slot.lock();
-        j.status == "review" && j.matched.is_none() && j.hints["request_conflict"].is_null() && j.duplicate.is_none()
+        j.status == "review"
+            && j.matched.is_none()
+            && j.hints["request_conflict"].is_null()
+            && j.duplicate.is_none()
+            && j.taken.is_none() // taken back to be corrected: a person picks
     }
 
     pub fn choose(&self, app: &Arc<App>, id: &str, cand_id: &str, asin: &str, region: &str) -> Res<JobRef> {
@@ -2074,30 +2140,170 @@ impl Pipeline {
                     ))),
                 };
             };
-            let work = self.job_work(&j.id);
-            std::fs::create_dir_all(&work)?;
+            // noted before anything moves: from here on the job is in charge of the only copy
             let folder = Path::new(&dest).parent().unwrap_or(Path::new("")).to_path_buf();
-            let m4b = work.join("book.m4b");
-            move_path(Path::new(&dest), &m4b)?;
-            for name in SIDECARS {
-                let p = folder.join(name);
-                if p.is_file() {
-                    let _ = std::fs::remove_file(p);
-                }
-            }
-            remove_empty_parents(&folder, &self.library);
-            app.library.remove(Path::new(&dest));
-            j.m4b = Some(m4b.display().to_string());
-            j.dest = None;
-            j.matched = None;
-            j.duplicate = None;
-            j.dup_decision = None;
-            j.status = "review".into();
+            let rel = crate::library::rel_of(&self.library, &folder);
+            j.taken = Some(Taken {
+                added: app.library.added_of(&rel),
+                times: app.library.times_before(&rel).to_json(),
+                matched: j.matched.clone(),
+                dest,
+            });
+            j.status = "tagging".into();
             j.stage = "finish".into();
-            j.info(&t("Zur Korrektur aus der Bibliothek geholt", &[]));
+            j.m4b = None;
+            slot.cancel.store(false, Ordering::SeqCst);
+            j.info(&t("Wird aus der Bibliothek geholt …", &[]));
+        }
+        self.save(app);
+        // moved without the job's lock: across disks this copies for minutes, and every page asks for the job
+        if let Err(e) = self.fetch(app, &slot) {
+            let mut j = slot.lock();
+            j.taken = None;
+            j.status = "done".into();
+            drop(j);
+            self.save(app);
+            return Err(e);
+        }
+        if slot.cancel.load(Ordering::SeqCst) {
+            self.put_back(app, &slot)?;
         }
         self.save(app);
         Ok(slot)
+    }
+
+    /// Move the noted book of `slot` (`taken`) into its work folder.
+    fn fetch(&self, app: &Arc<App>, slot: &JobRef) -> Res<()> {
+        let _g = self.file_guard();
+        let (id, taken) = {
+            let j = slot.lock();
+            (j.id.clone(), j.taken.clone().unwrap_or_default())
+        };
+        let dest = PathBuf::from(&taken.dest);
+        let work = self.job_work(&id);
+        std::fs::create_dir_all(&work)?;
+        std::fs::write(work.join(ONLY_COPY), taken.dest.as_bytes())?;
+        move_path(&dest, &work.join("book.m4b"))?;
+        self.fetched(app, slot);
+        Ok(())
+    }
+
+    /// The M4B is in the work folder: its sidecars follow, the job waits for the right match.
+    fn fetched(&self, app: &Arc<App>, slot: &JobRef) {
+        let (id, taken) = {
+            let j = slot.lock();
+            (j.id.clone(), j.taken.clone().unwrap_or_default())
+        };
+        let dest = PathBuf::from(&taken.dest);
+        let folder = dest.parent().unwrap_or(Path::new("")).to_path_buf();
+        let work = self.job_work(&id);
+        for name in SIDECARS {
+            let p = folder.join(name);
+            if p.is_file() {
+                let _ = move_path(&p, &work.join("taken").join(name));
+            }
+        }
+        remove_empty_parents(&folder, &self.library);
+        app.library.remove(&dest);
+        let mut j = slot.lock();
+        j.m4b = Some(work.join("book.m4b").display().to_string());
+        j.dest = None;
+        j.matched = None;
+        j.duplicate = None;
+        j.dup_decision = None;
+        j.error = None;
+        j.status = "review".into();
+        j.info(&t("Zur Korrektur aus der Bibliothek geholt", &[]));
+    }
+
+    /// A book that was taken back goes into the library again as it was: its place, sidecars, dates. Never over
+    /// anything: is the place taken meanwhile, it goes into a folder of its own beside it. Ok(false): the job has no
+    /// such book. On an error the job keeps it.
+    fn put_back(&self, app: &Arc<App>, slot: &JobRef) -> Res<bool> {
+        let (id, taken) = {
+            let j = slot.lock();
+            let Some(taken) = j.taken.clone() else {
+                return Ok(false);
+            };
+            (j.id.clone(), taken)
+        };
+        let work = self.job_work(&id);
+        let m4b = work.join("book.m4b");
+        let mut target = PathBuf::from(&taken.dest);
+        let old = target.parent().unwrap_or(Path::new("")).to_path_buf();
+        let mut elsewhere = false;
+        if m4b.is_file() {
+            if !self.library.is_dir() {
+                return Err(PipeError::Refused(t("Die Bibliothek ist gerade nicht erreichbar", &[])));
+            }
+            if target.exists() || !crate::library::own_only(&self.library, &old).is_empty() {
+                let name = base_name(&taken.dest);
+                target = filing::unique_folder(&old).join(name);
+                elsewhere = true;
+            }
+            move_path(&m4b, &target)?;
+        } else if !target.is_file() {
+            return Err(PipeError::Failed(t(
+                "Die Datei des Hörbuchs ist nicht mehr da: {path}",
+                &[("path", &m4b.display().to_string())],
+            )));
+        }
+        let folder = target.parent().unwrap_or(Path::new("")).to_path_buf();
+        for name in SIDECARS {
+            let (from, to) = (work.join("taken").join(name), folder.join(name));
+            if from.is_file() && !to.exists() {
+                let _ = move_path(&from, &to);
+            }
+        }
+        let rel = crate::library::rel_of(&self.library, &folder);
+        app.library
+            .put_back_times(&rel, media::Times::from_json(&taken.times));
+        app.library.refresh(&rel);
+        if let Some(added) = taken.added {
+            app.library.keep_added(&rel, added);
+        }
+        app.health.recheck(app, &rel);
+        {
+            let mut j = slot.lock();
+            let shown = rel_to(&target.display().to_string(), &self.library);
+            let msg = if elsewhere {
+                t("Der alte Platz ist belegt – zurückgelegt unter {path}", &[("path", &shown)])
+            } else {
+                t("Zurück in der Bibliothek: {path}", &[("path", &shown)])
+            };
+            j.taken = None;
+            j.m4b = None;
+            j.matched = taken.matched;
+            j.duplicate = None;
+            j.dup_decision = None;
+            j.error = None;
+            j.dest = Some(target.display().to_string());
+            j.status = "done".into();
+            j.stage = "finish".into();
+            if elsewhere {
+                text::warn(&j.name, &msg);
+            }
+            j.say(&msg, Some(1.0), "info");
+        }
+        self.drop_only_copy(&id);
+        self.cleanup_work(&id);
+        Ok(true)
+    }
+
+    /// The book left the work folder for the library: the folder may go like any other.
+    fn drop_only_copy(&self, id: &str) {
+        let _ = std::fs::remove_file(self.job_work(id).join(ONLY_COPY));
+    }
+
+    /// Put the book back, or keep it in the job and say why.
+    fn put_back_or_keep(&self, app: &Arc<App>, slot: &JobRef) {
+        if let Err(e) = self.put_back(app, slot) {
+            let mut j = slot.lock();
+            let msg = t("Zurücklegen fehlgeschlagen: {error}", &[("error", &e.to_string())]);
+            j.say(&msg, None, "error");
+            j.error = Some(msg);
+            j.status = "failed".into();
+        }
     }
 
     /// {kbps, duration, size, files} of a book file or folder – what one hears, averaged over all its audio.
@@ -2133,6 +2339,10 @@ impl Pipeline {
             slot.lock().duplicate.clone().ok_or_else(|| {
                 PipeError::Refused(t("Für dieses Hörbuch gibt es keinen Treffer in der Bibliothek", &[]))
             })?;
+        if action == "discard" && self.put_back(app, &slot)? {
+            self.save(app);
+            return Ok(slot);
+        }
         if action == "discard" {
             self.dispose_source(&slot, &app.settings());
             let (origin, source) = {
@@ -2228,6 +2438,19 @@ impl Pipeline {
                 return Ok(j.to_dict(false));
             }
             j.alert = None;
+            if j.taken.is_some() {
+                // the M4B is all there is: filed again, never read anew
+                j.status = "queued".into();
+                j.stage = "finish".into();
+                j.m4b = Some(self.job_work(&j.id).join("book.m4b").display().to_string());
+                j.error = None;
+                j.info(&t("Erneut eingereiht", &[]));
+                let queued = j.to_dict(false);
+                drop(j);
+                self.save(app);
+                self.schedule(app, &slot);
+                return Ok(queued);
+            }
             let failed = j.dest.clone().filter(|d| j.origin == "inbox" && Path::new(d).exists());
             if let Some(failed) = failed {
                 let back = self.inbox.join(&j.rel);
@@ -2272,17 +2495,25 @@ impl Pipeline {
         if let Some(r) = slot.runner.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
             r.kill();
         }
-        let discard = {
+        let (discard, taken) = {
             let mut j = slot.lock();
-            if matches!(j.status.as_str(), "queued" | "review") {
+            // (failed: a book that could not be put back is tried again)
+            let waiting = matches!(j.status.as_str(), "queued" | "review")
+                || (j.status == "failed" && j.taken.is_some());
+            if waiting {
                 j.status = "cancelled".into();
                 j.info(&t("Abgebrochen", &[]));
-                self.cleanup_work(&j.id);
-                j.hints["discard"] == true
+                if j.taken.is_none() {
+                    self.cleanup_work(&j.id);
+                }
+                (j.hints["discard"] == true, j.taken.is_some())
             } else {
-                false
+                (false, false)
             }
         };
+        if taken {
+            self.put_back_or_keep(app, &slot);
+        }
         if discard {
             self.discard_source(app, &slot);
         }
@@ -2296,6 +2527,7 @@ impl Pipeline {
         if ACTIVE.contains(&slot.lock().status.as_str()) {
             return Err(PipeError::Refused(t("Läuft noch – erst abbrechen", &[])));
         }
+        self.put_back(app, &slot)?;
         self.cleanup_work(id);
         self.list().retain(|x| !Arc::ptr_eq(x, &slot));
         app.engine.discard(id);
@@ -2324,6 +2556,12 @@ impl Pipeline {
     /// Delete the download itself (folder or file) from the inbox – and its entry. Returns the name.
     pub fn delete_from_inbox(&self, app: &Arc<App>, id: &str) -> Res<String> {
         let slot = self.need(id)?;
+        if slot.lock().taken.is_some() {
+            // the job holds a book of the library, nothing of the inbox is its own: the book goes back
+            let name = slot.lock().name.clone();
+            self.remove(app, id)?;
+            return Ok(name);
+        }
         let (path, failed_copy) = {
             let j = slot.lock();
             if ACTIVE.contains(&j.status.as_str()) {
@@ -2359,6 +2597,7 @@ impl Pipeline {
             std::fs::remove_file(&path)?;
         }
         for g in &gone {
+            self.put_back_or_keep(app, g);
             let gid = g.id();
             self.cleanup_work(&gid);
             self.list().retain(|x| !Arc::ptr_eq(x, g));
@@ -2440,6 +2679,7 @@ impl Pipeline {
             let moved = j.status == "cancelled" && j.hints["source_moved"] == true;
             j.status != "done"
                 && !moved
+                && j.taken.is_none()
                 && j.origin == "inbox"
                 && (j.source == p || j.source.starts_with(&format!("{p}/")))
         })
@@ -2744,18 +2984,22 @@ impl Pipeline {
                 ));
             }
             Err(e) if matches!(e, PipeError::Cancelled) || slot.cancel.load(Ordering::SeqCst) => {
-                let discard = {
+                let (discard, taken) = {
                     let mut j = slot.lock();
                     j.status = "cancelled".into();
                     j.info(&t("Abgebrochen", &[]));
-                    self.cleanup_work(&j.id);
-                    j.hints["discard"] == true
+                    if j.taken.is_none() {
+                        self.cleanup_work(&j.id);
+                    }
+                    (j.hints["discard"] == true, j.taken.is_some())
                 };
-                if discard {
+                if taken {
+                    self.put_back_or_keep(app, slot);
+                } else if discard {
                     self.discard_source(app, slot);
                 }
             }
-            Err(e) => self.fail(slot, &e.to_string()),
+            Err(e) => self.fail(app, slot, &e.to_string()),
         }
         *slot.runner.lock().unwrap_or_else(|p| p.into_inner()) = None;
         self.save(app);
@@ -3523,6 +3767,9 @@ impl Pipeline {
     fn discard_source(&self, app: &Arc<App>, slot: &JobRef) {
         let entry = {
             let j = slot.lock();
+            if j.taken.is_some() {
+                return;
+            }
             self.inbox_entry(&j)
         };
         let Ok(path) = entry else { return };
@@ -3588,6 +3835,12 @@ impl Pipeline {
             if let Some(rest) = j.dest.as_deref().and_then(|d| Path::new(d).strip_prefix(old).ok()) {
                 let to = new.join(rest).display().to_string().trim_end_matches('/').to_string();
                 j.dest = Some(to);
+                changed = true;
+            }
+            if let Some(taken) = j.taken.as_mut()
+                && let Ok(rest) = Path::new(&taken.dest).strip_prefix(old)
+            {
+                taken.dest = new.join(rest).display().to_string();
                 changed = true;
             }
         }
@@ -4051,7 +4304,9 @@ impl Pipeline {
                 j.id.clone(),
             )
         };
-        let m4b_path = PathBuf::from(&m4b);
+        // taken back: the only copy is never written to – tags and chapters go into a second one, which is filed
+        let only = slot.lock().taken.is_some().then(|| self.job_work(&id).join("book.m4b"));
+        let mut m4b_path = only.clone().unwrap_or_else(|| PathBuf::from(&m4b));
         let mut dup_decision = dup_decision;
         // a better release for a book that is there: it replaces exactly that book (the old copy is archived)
         let upgrade = slot.lock().hints["request_id"]
@@ -4185,7 +4440,7 @@ impl Pipeline {
                     _ => t("gleiche Serie und Folge", &[]),
                 };
                 let where_ = format!("{} ({why})", s(d, "path"));
-                if dup_mode == "skip" {
+                if dup_mode == "skip" && slot.lock().taken.is_none() {
                     self.dispose_source(slot, &s_);
                     self.cleanup_work(&id);
                     let mut j = slot.lock();
@@ -4207,6 +4462,11 @@ impl Pipeline {
                 ));
                 return Ok(());
             }
+        }
+        if let Some(only) = &only {
+            m4b_path = only.with_file_name("tagged.m4b");
+            std::fs::copy(only, &m4b_path)?;
+            slot.lock().m4b = Some(m4b_path.display().to_string());
         }
         let mut parked: Vec<Parked> = Vec::new();
         let dup = slot.lock().duplicate.clone();
@@ -4282,12 +4542,21 @@ impl Pipeline {
             Some(&title),
         );
         // a book of the library filed anew stays the book it was: it keeps the time it was first seen
-        let first_seen = (origin == "library")
-            .then(|| app.library.added_of(&rel_to(&source, &root)))
-            .flatten();
+        // (a book taken back before: what was noted then – its folder is gone meanwhile, or somebody else's)
+        let taken = slot.lock().taken.clone();
+        let replaces = origin == "library" && taken.is_none();
+        let first_seen = match &taken {
+            Some(t) => t.added,
+            None => replaces
+                .then(|| app.library.added_of(&rel_to(&source, &root)))
+                .flatten(),
+        };
         // … and the dates of its files: tags, chapters or a new place are no reason for it to look newly added
-        let before_times = (origin == "library").then(|| app.library.times_before(&rel_to(&source, &root)));
-        if origin == "library" {
+        let before_times = match &taken {
+            Some(t) => Some(media::Times::from_json(&t.times)),
+            None => replaces.then(|| app.library.times_before(&rel_to(&source, &root))),
+        };
+        if replaces {
             // the new M4B replaces the old files of this very book: they step aside first …
             let mode = sval(&s_, "ab_library_originals", "archive");
             parked.push(self.plan_park(app, &id, &rel_to(&source, &root), &mode));
@@ -4380,7 +4649,11 @@ impl Pipeline {
             )?;
         }
         if let (Some(times), Some(folder)) = (before_times, dest.parent()) {
-            let (was, now) = (rel_to(&source, &root), rel_to(&folder.display().to_string(), &root));
+            let was = match &taken {
+                Some(t) => Path::new(&t.dest).parent().map_or(String::new(), |p| crate::library::rel_of(&root, p)),
+                None => rel_to(&source, &root),
+            };
+            let now = rel_to(&folder.display().to_string(), &root);
             if was != now {
                 app.library.forget_held(&was);
             }
@@ -4406,9 +4679,12 @@ impl Pipeline {
             j.filing = None;
         }
         self.dispose_source(slot, &s_);
+        slot.lock().taken = None;
+        self.drop_only_copy(&id);
         self.cleanup_work(&id);
         let mut j = slot.lock();
         j.status = "done".into();
+        j.error = None;
         j.say(
             &t(
                 "Abgelegt: {path}",
@@ -4501,6 +4777,11 @@ impl Pipeline {
                 j.status = "done".into();
             }
             self.dispose_source(slot, &settings);
+            {
+                let mut j = slot.lock();
+                j.taken = None;
+                self.drop_only_copy(&j.id);
+            }
             let (id, matched, duration) = {
                 let j = slot.lock();
                 (j.id.clone(), j.matched.clone().unwrap_or(json!({})), j.duration)
@@ -4965,11 +5246,12 @@ impl Pipeline {
     }
 
     fn dispose_source(&self, slot: &JobRef, s_: &Map<String, Value>) {
-        let (origin, source) = {
+        let (origin, source, taken) = {
             let j = slot.lock();
-            (j.origin.clone(), j.source.clone())
+            (j.origin.clone(), j.source.clone(), j.taken.is_some())
         };
-        if origin == "inbox" {
+        // a book taken back has left its source long ago: what lies there now is somebody else's
+        if origin == "inbox" && !taken {
             self.dispose_path(Path::new(&source), s_);
         }
     }
@@ -5052,6 +5334,9 @@ impl Pipeline {
         }
         let found = app.library.find(&m);
         let Some(first) = found.first() else { return false };
+        if slot.lock().taken.is_some() {
+            return false;
+        }
         self.dispose_source(slot, &app.settings());
         self.cleanup_work(&id);
         let mut j = slot.lock();
@@ -5065,7 +5350,17 @@ impl Pipeline {
 
     /// The job failed: its files go to `_failed`, and only then it says so – with the place they are in now. Told
     /// before, "try again" was offered for a folder that was just being moved.
-    fn fail(&self, slot: &JobRef, msg: &str) {
+    fn fail(&self, app: &Arc<App>, slot: &JobRef, msg: &str) {
+        if slot.lock().taken.is_some() {
+            // a book taken back goes back into the library instead – the error is told, the book is not lost
+            slot.lock().say(&t("Fehler: {error}", &[("error", msg)]), None, "error");
+            self.put_back_or_keep(app, slot);
+            let mut j = slot.lock();
+            if j.status == "done" {
+                j.error = Some(msg.to_string());
+            }
+            return;
+        }
         let (id, origin, source, rel) = {
             let mut j = slot.lock();
             j.m4b = None;
@@ -5115,7 +5410,9 @@ fn book_event(app: &Arc<App>, slot: &JobRef) {
         .as_array()
         .map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "))
         .unwrap_or_default();
-    match s(&job, "status") {
+    // (done with an error: a book taken back that went back into the library because filing it failed)
+    let status = if job["error"].is_string() { "failed" } else { s(&job, "status") };
+    match status {
         "done" => {
             let where_ = job["dest"]
                 .as_str()
@@ -5243,6 +5540,22 @@ mod tests {
         r["request_id"] = json!(3);
         assert!(!junk_candidate(&r));
         assert!(!junk_candidate(&json!({"title": "X"})));
+    }
+
+    #[test]
+    fn the_only_copy_of_a_book_is_never_cleared_away() {
+        let dir = std::env::temp_dir().join(format!("hw-only-{}", std::process::id()));
+        let p = Pipeline::new(&dir.join("inbox"), &dir.join("lib"), &dir.join("work"));
+        let work = dir.join("work").join("j1");
+        std::fs::create_dir_all(&work).unwrap();
+        std::fs::write(work.join(ONLY_COPY), b"x").unwrap();
+        std::fs::write(work.join("book.m4b"), b"audio").unwrap();
+        p.cleanup_work("j1");
+        assert!(work.join("book.m4b").is_file());
+        p.drop_only_copy("j1");
+        p.cleanup_work("j1");
+        assert!(!work.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

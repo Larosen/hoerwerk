@@ -187,5 +187,83 @@ class Extras(FilesTest):
         self.assertNothingLost(before)
 
 
+class TakenBack(FilesTest):
+    """A filed book taken back ("Korrigieren"): the library's M4B is the only copy – whatever happens to the job,
+    it ends up back in the library."""
+
+    def setUp(self):
+        super().setUp()
+        deliver(self.s.inbox, "Dora Autorin - Zurueck", {
+            "01.mp3": {"artist": "Dora Autorin", "album_artist": "Dora Autorin", "album": "Zurueck"}})
+        self.filed = self.job("Dora Autorin - Zurueck")
+        self.assertEqual(self.filed["status"], "done", self.filed)
+        shutil.rmtree(os.path.join(self.s.inbox, "_fertig"))  # the originals are long gone
+        self.m4b = self.filed["dest"]
+        os.utime(self.m4b, (1_600_000_000, 1_600_000_000))
+        self.digest = digest(self.m4b)
+        self.before = inventory(self.s.dir)
+        self.url = f'/api/audiobooks/{self.filed["id"]}'
+
+    def reopen(self):
+        out = self.admin.call("POST", self.url + "/reopen")
+        self.assertEqual(out["status"], "review", out)
+        self.assertFalse(os.path.exists(self.m4b))
+
+    def assertBack(self):
+        self.assertTrue(os.path.isfile(self.m4b), "the book is not back in the library: " + repr(inventory(self.s.dir)))
+        self.assertEqual(digest(self.m4b), self.digest)
+        self.assertEqual(int(os.path.getmtime(self.m4b)), 1_600_000_000, "it looks newly added")
+        self.assertTrue(os.path.isfile(os.path.join(os.path.dirname(self.m4b), "metadata.json")))
+        self.scanned(1)
+        self.assertNothingLost(self.before)
+
+    def test_cancel_puts_it_back(self):
+        self.reopen()
+        self.admin.call("POST", self.url + "/cancel")
+        self.assertBack()
+        self.assertEqual(self.admin.get(self.url)["status"], "done")
+
+    def test_remove_puts_it_back(self):
+        self.reopen()
+        self.admin.call("DELETE", self.url)
+        self.assertBack()
+
+    def test_delete_download_puts_it_back(self):
+        self.reopen()
+        self.admin.call("POST", self.url + "/delete-source", expect=None)
+        self.assertBack()
+
+    def test_a_failed_filing_puts_it_back(self):
+        with open(self.path("Sperre"), "w") as fh:
+            fh.write("a file where the author's folder would go")
+        self.reopen()
+        self.admin.call("POST", self.url + "/manual", {"title": "Neu", "authors": "Sperre"})
+        job = self.admin.wait(lambda: (j := self.admin.get(self.url))["error"] and j, 60, what="filing fails")
+        self.assertTrue(job["error"], job)
+        self.assertBack()
+
+    def test_discard_as_a_duplicate_puts_it_back(self):
+        self.reopen()
+        tone(self.path("Emil Autor", "Anderes", "Anderes.m4b"), 2.0,
+             {"album": "Anderes", "album_artist": "Emil Autor", "artist": "Emil Autor"})
+        self.admin.call("POST", "/api/library/scan")
+        self.scanned(1)
+        self.before = inventory(self.s.dir)
+        self.admin.call("POST", self.url + "/manual", {"title": "Anderes", "authors": "Emil Autor"})
+        self.job_by_id(self.filed["id"], until=("review",))
+        self.admin.wait(lambda: self.admin.get(self.url)["duplicate"], 60, what="duplicate")
+        self.admin.call("POST", self.url + "/duplicate", {"action": "discard"})
+        self.assertTrue(os.path.isfile(self.m4b), "the only copy was discarded")
+        self.assertNothingLost(self.before)
+
+    def test_cancel_after_a_restart_puts_it_back(self):
+        self.reopen()
+        self.s.stop()
+        self.s.start()
+        self.admin = Client(self.s, ADMIN["name"], ADMIN["password"])
+        self.admin.call("POST", self.url + "/cancel")
+        self.assertBack()
+
+
 if __name__ == "__main__":
     unittest.main()

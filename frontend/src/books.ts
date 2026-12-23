@@ -935,7 +935,10 @@ function bookCard(j: AudiobookJob): HTMLLIElement {
   // a download for a request: cancelling it would block the release and search on without saying so –
   // "Falsches Release" says it, and it is the only thing offered up front
   const forRequest = !!j.hints?.request_id && j.origin === "inbox" && j.status !== "done";
-  if ((isActive(j.status) || j.status === "review") && !forRequest) {
+  // taken back from the library: the job holds the only copy, so whatever stops it puts the book back
+  if (j.taken && !isActive(j.status)) {
+    tools.append(el("button", { class: "btn small ghost", onclick: () => bookAction(j, "cancel") }, t("Zurück in die Bibliothek")));
+  } else if ((isActive(j.status) || j.status === "review") && !forRequest) {
     tools.append(el("button", { class: "btn small ghost", onclick: () => bookAction(j, "cancel") }, t("Abbrechen")));
   }
   if (isTrouble(j)) {
@@ -977,7 +980,7 @@ function bookCard(j: AudiobookJob): HTMLLIElement {
       onclick: () => wrongEdition(j),
     }, t("Falsche Fassung")));
   }
-  if (!isActive(j.status)) {
+  if (!isActive(j.status) && !j.taken) {
     if (forRequest && j.status === "review") {
       tools.append(actionMenu([[t("Aus Eingang löschen"), "x", () => { void deleteFromInbox(j); }],
         [t("Ignorieren"), "inbox", () => { void ignoreInInbox(j); }]]));
@@ -1317,7 +1320,7 @@ async function saveManual(): Promise<void> {
 }
 
 async function reopenBook(j: AudiobookJob): Promise<void> {
-  if (!(await confirmBox(t("Hörbuch aus der Bibliothek zurückholen und neu zuordnen? Die M4B kommt zurück unter „Zu prüfen“, desc.txt, reader.txt und cover.jpg werden entfernt."), t("Korrigieren")))) return;
+  if (!(await confirmBox(t("Hörbuch aus der Bibliothek zurückholen und neu zuordnen? Es wartet dann unter „Zu prüfen“. Brichst du ab, liegt es wieder an seinem Platz."), t("Korrigieren")))) return;
   try {
     await api("POST", `/api/audiobooks/${j.id}/reopen`);
     books.filter = "review"; store.set("bookFilter", "review");

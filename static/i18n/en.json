@@ -1274,7 +1274,6 @@
  "Verschieben zurück in den Eingang fehlgeschlagen: {error}": "Moving back to the inbox failed: {error}",
  "Beim Anmelden zusätzlich ein Code aus einer Authenticator-App (z. B. Aegis, 2FAS oder Google Authenticator).": "An extra code from an authenticator app when signing in (e.g. Aegis, 2FAS or Google Authenticator).",
  "Tipp: Ein Passwort-Manager erzeugt sichere Passwörter. Oder ein Satz aus vier Wörtern, z. B. „Kaffee Garten Hund Fahrrad“.": "Tip: A password manager creates strong passwords. Or use a sentence of four words, e.g. “coffee garden dog bicycle”.",
- "Hörbuch aus der Bibliothek zurückholen und neu zuordnen? Die M4B kommt zurück unter „Zu prüfen“, desc.txt, reader.txt und cover.jpg werden entfernt.": "Take the audiobook back from the library and reassign it? The M4B returns to “To review”; desc.txt, reader.txt and cover.jpg are removed.",
  "Vorhandene Fassung „{path}“ durch die neue ersetzen? Sie wird nach _ersetzt im Eingang verschoben.": "Replace the existing version “{path}” with the new one? It is moved to _ersetzt in the inbox.",
  "Nichts aufzuräumen.": "Nothing to tidy up.",
  "Keine Treffer. Anders suchen, einen Link einfügen oder selbst eintragen.": "No matches. Search differently, paste a link or enter the details yourself.",
@@ -2349,5 +2348,14 @@
  "öffnen,": "and send",
  "Alte Fassung liegt unter {path}": "The old version is at {path}",
  "Alte Fassung nicht weggeräumt ({error}) – sie liegt unter {path}": "The old version could not be put away ({error}) – it is at {path}",
- "In diesem Ordner liegen mehrere Hörbücher – bitte jedes für sich wählen": "This folder holds several audiobooks – please pick each one on its own"
+ "In diesem Ordner liegen mehrere Hörbücher – bitte jedes für sich wählen": "This folder holds several audiobooks – please pick each one on its own",
+ "Wird aus der Bibliothek geholt …": "Fetching from the library …",
+ "Die Bibliothek ist gerade nicht erreichbar": "The library cannot be reached right now",
+ "Die Datei des Hörbuchs ist nicht mehr da: {path}": "The audiobook's file is gone: {path}",
+ "Der alte Platz ist belegt – zurückgelegt unter {path}": "The old place is taken – put back as {path}",
+ "Zurück in der Bibliothek: {path}": "Back in the library: {path}",
+ "Zurücklegen fehlgeschlagen: {error}": "Putting it back failed: {error}",
+ "Einzige Kopie nicht gelöscht: {path}": "Only copy not deleted: {path}",
+ "Hörbuch aus der Bibliothek zurückholen und neu zuordnen? Es wartet dann unter „Zu prüfen“. Brichst du ab, liegt es wieder an seinem Platz.": "Take the audiobook back from the library and reassign it? It then waits under “To review”. If you cancel, it goes back to its place.",
+ "Zurück in die Bibliothek": "Back into the library"
 }
