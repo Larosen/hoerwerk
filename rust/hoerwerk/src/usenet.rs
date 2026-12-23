@@ -699,6 +699,13 @@ impl<'a> Newznab<'a> {
     }
 }
 
+/// The reason when SABnzbd's answer says no.
+fn refusal(data: &Value) -> Option<&str> {
+    data["error"]
+        .as_str()
+        .filter(|e| !e.is_empty() && data["status"] == false)
+}
+
 /// SABnzbd's own answers to a wrong key, in words of the page.
 fn sab_error(text: &str) -> String {
     match text.trim().to_lowercase().as_str() {
@@ -735,18 +742,23 @@ impl<'a> Sabnzbd<'a> {
         }
     }
 
-    fn call(&self, params: &[(&str, String)]) -> Result<Value> {
+    /// What SABnzbd answers; an error: no answer that can be read (down, not SABnzbd).
+    fn answer(&self, params: &[(&str, String)]) -> Result<Value> {
         let mut p: Vec<(&str, String)> = params.to_vec();
         p.push(("apikey", self.apikey.clone()));
         p.push(("output", "json".into()));
         let raw = (self.get)(&format!("{}?{}", self.url, encode(&p)))
             .map_err(|e| UsenetError::Failed(format!("SABnzbd: {}", redact(&e.to_string()))))?;
-        let data: Value = serde_json::from_slice(&raw)
-            .map_err(|_| UsenetError::Failed(t("SABnzbd: die Adresse antwortet nicht wie SABnzbd", &[])))?;
-        if data["status"] == false && data["error"].as_str().is_some_and(|e| !e.is_empty()) {
-            return fail(format!("SABnzbd: {}", sab_error(data["error"].as_str().unwrap_or(""))));
+        serde_json::from_slice(&raw)
+            .map_err(|_| UsenetError::Failed(t("SABnzbd: die Adresse antwortet nicht wie SABnzbd", &[])))
+    }
+
+    fn call(&self, params: &[(&str, String)]) -> Result<Value> {
+        let data = self.answer(params)?;
+        match refusal(&data) {
+            Some(e) => fail(format!("SABnzbd: {}", sab_error(e))),
+            None => Ok(data),
         }
-        Ok(data)
     }
 
     pub fn test(&self) -> Result<String> {
@@ -850,20 +862,26 @@ impl<'a> Sabnzbd<'a> {
     }
 
     /// Stop a download and delete what it loaded: out of the queue, and out of the history if it finished already.
-    pub fn cancel(&self, nzo_id: &str) -> Result<()> {
-        self.call(&[
-            ("mode", "queue".into()),
-            ("name", "delete".into()),
-            ("value", nzo_id.into()),
-            ("del_files", "1".into()),
-        ])?;
-        self.call(&[
-            ("mode", "history".into()),
-            ("name", "delete".into()),
-            ("value", nzo_id.into()),
-            ("del_files", "1".into()),
-        ])?;
-        Ok(())
+    /// `Ok(Some(why))`: SABnzbd answered and will not – asking again changes nothing. An error: not done, but it may
+    /// be later (no answer, a wrong key).
+    pub fn cancel(&self, nzo_id: &str) -> Result<Option<String>> {
+        let mut refused = None;
+        for mode in ["queue", "history"] {
+            let data = self.answer(&[
+                ("mode", mode.into()),
+                ("name", "delete".into()),
+                ("value", nzo_id.into()),
+                ("del_files", "1".into()),
+            ])?;
+            match refusal(&data) {
+                Some(e) if e.to_lowercase().starts_with("api key") => {
+                    return fail(format!("SABnzbd: {}", sab_error(e)));
+                }
+                Some(e) => refused = Some(format!("SABnzbd: {}", sab_error(e))),
+                None => {}
+            }
+        }
+        Ok(refused)
     }
 
     /// Take finished downloads of our category out of SABnzbd's history – the files stay (del_files=0).
@@ -1408,9 +1426,9 @@ impl Usenet {
     }
 
     /// Stop a running download (a request that was deleted) – SABnzbd deletes its files.
-    pub fn cancel_download(&self, nzo_id: &str) -> Result<()> {
+    pub fn cancel_download(&self, nzo_id: &str) -> Result<Option<String>> {
         if nzo_id.is_empty() {
-            return Ok(());
+            return Ok(None);
         }
         self.sab()?.cancel(nzo_id)
     }

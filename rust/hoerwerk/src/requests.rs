@@ -817,8 +817,15 @@ impl Requests {
 
     pub fn decline(&self, app: &App, rid: i64, admin: &Value, reason: &str) -> Res<Value> {
         let req = self.need(app, rid)?;
+        self.decline_seen(app, &req, admin, reason)
+    }
+
+    /// `seen`: the request as it was read; it may have moved on since.
+    fn decline_seen(&self, app: &App, seen: &Value, admin: &Value, reason: &str) -> Res<Value> {
+        let running = || err(t("Die Anfrage läuft schon – erst zurückziehen", &[]), 409);
+        let (rid, req) = (seen["id"].as_i64().unwrap_or(0), seen);
         if !matches!(req["status"].as_str(), Some("pending" | "searching" | "failed")) {
-            return err(t("Die Anfrage läuft schon – erst zurückziehen", &[]), 409);
+            return running();
         }
         let reason = cut(reason.trim(), 300);
         let name = text_of(&admin["name"]);
@@ -826,7 +833,7 @@ impl Requests {
         if !reason.is_empty() {
             note = format!("{note}: {reason}");
         }
-        let group = self.group(app, &req);
+        let group = self.group(app, req);
         for item in &group {
             let id = item["id"].as_i64().unwrap_or(0);
             let whole = req["status"] == "pending";
@@ -840,6 +847,10 @@ impl Requests {
             });
         }
         let req = self.need(app, rid)?;
+        // a download was sent meanwhile: nothing was declined, so nobody hears that it was
+        if req["status"] != "declined" {
+            return running();
+        }
         let lbl = if group.len() == 1 {
             label(&req)
         } else {
@@ -858,10 +869,10 @@ impl Requests {
         Ok(req)
     }
 
-    /// Delete the request (with `whole_group`: every volume of its series that may be withdrawn).
-    /// Delete a request – one's own, or any as admin. A running download is stopped (SABnzbd deletes its files), a
-    /// running import is cancelled and its download deleted; with `files`, a book that arrived is deleted from the
-    /// library as well (only by whoever asked for it, or an admin).
+    /// Delete a request – one's own, or any as admin; with `whole_group` every volume of its series that may be
+    /// withdrawn. A running download is stopped (SABnzbd deletes its files), a running import is cancelled and its
+    /// download deleted; with `files`, a book that arrived is deleted from the library as well (only by whoever asked
+    /// for it, or an admin).
     /// Returns how many were deleted and, when SABnzbd could not be told to stop a download, what to say about it.
     pub fn withdraw(
         &self,
@@ -929,12 +940,14 @@ impl Requests {
     /// True when a download could not be cancelled now (it is tried again with every round).
     fn stop_running(&self, app: &Arc<App>, i: &Value, problems: &mut Vec<String>) -> bool {
         match i["status"].as_str().unwrap_or("") {
-            "downloading" => {
-                if let Err(e) = self.cancel_or_later(app, &text_of(&i["nzo_id"])) {
+            "downloading" => match self.cancel_or_later(app, &text_of(&i["nzo_id"])) {
+                Ok(None) => {}
+                Ok(Some(refused)) => problems.push(refused),
+                Err(e) => {
                     problems.push(e);
                     return true;
                 }
-            }
+            },
             "processing" => {
                 let jid = text_of(&i["job_id"]);
                 if !jid.is_empty()
@@ -949,8 +962,9 @@ impl Requests {
         false
     }
 
-    /// Cancel a download at SABnzbd; without an answer the id is kept and tried again with every round.
-    fn cancel_or_later(&self, app: &App, nzo_id: &str) -> Result<(), String> {
+    /// Cancel a download at SABnzbd; without an answer the id is kept and tried again with every round (the error).
+    /// `Ok(Some(why))`: SABnzbd refused – nothing to wait for.
+    fn cancel_or_later(&self, app: &App, nzo_id: &str) -> Result<Option<String>, String> {
         app.usenet.cancel_download(nzo_id).map_err(|e| {
             let _g = self.lock.lock().unwrap_or_else(|p| p.into_inner());
             let mut waiting = Self::to_cancel(app);
@@ -970,9 +984,12 @@ impl Requests {
     /// The downloads of deleted requests that SABnzbd has not been told about yet.
     fn cancel_waiting(&self, app: &App) {
         for nzo in Self::to_cancel(app) {
-            // (no answer: the next round; the rest would not get one either)
-            if app.usenet.cancel_download(&nzo).is_err() {
-                return;
+            match app.usenet.cancel_download(&nzo) {
+                // no answer: the next round (the others would not get one either)
+                Err(_) => return,
+                // answered and refused: asking again changes nothing, and the others must not wait behind it
+                Ok(Some(why)) => text::warn("Anfragen", &why),
+                Ok(None) => {}
             }
             let _g = self.lock.lock().unwrap_or_else(|p| p.into_inner());
             let mut waiting = Self::to_cancel(app);
@@ -1645,7 +1662,7 @@ impl Requests {
         });
         let Some(req) = written else {
             // declined or deleted while the download was sent: nobody wants it any more
-            if let Err(e) = self.cancel_or_later(app, &text_of(&sent["nzo_id"])) {
+            if let Err(e) | Ok(Some(e)) = self.cancel_or_later(app, &text_of(&sent["nzo_id"])) {
                 text::warn("Anfragen", &e);
             }
             return err(
@@ -2375,6 +2392,7 @@ pub(crate) mod tests {
                 .collect()
         };
         let out = match (mode.as_str(), param(url, "name").as_str()) {
+            (_, "delete") if param(url, "value") == "bad" => json!({"status": false, "error": "no such job"}),
             (_, "delete") => json!({"status": true}),
             ("addurl", _) => json!({"status": true, "nzo_ids": [format!("nzo_{}", f.calls.len())]}),
             ("queue", _) => json!({"queue": {"slots": slots(&f.queue)}}),
@@ -2760,5 +2778,29 @@ pub(crate) mod tests {
             summary(&req, &admin(), true)["upgrade"]["path"],
             "Anna Autorin/Der Vertrag"
         );
+    }
+
+    #[test]
+    fn a_decline_that_comes_too_late_says_so() {
+        let e = env("late", false);
+        let rid = e.request("searching", searching());
+        let seen = e.get(rid);
+        e.app
+            .db
+            .lock()
+            .execute("UPDATE requests SET status='downloading' WHERE id=?", [rid])
+            .unwrap();
+        let out = e.app.requests.decline_seen(&e.app, &seen, &admin(), "");
+        assert_eq!(out.err().map(|e| e.status), Some(409));
+        assert_eq!(e.get(rid)["status"], "downloading");
+    }
+
+    #[test]
+    fn a_refused_cancel_does_not_keep_the_others_waiting() {
+        let e = env("refused", false);
+        e.app.db.put("sab_cancel", &json!(["bad", "nzo_1"])).unwrap();
+        e.app.requests.tick(&e.app);
+        assert_eq!(e.calls("name=delete&value=nzo_1"), 2);
+        assert_eq!(e.app.db.get("sab_cancel"), Some(json!([])));
     }
 }
