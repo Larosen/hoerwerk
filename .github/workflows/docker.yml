@@ -14,6 +14,8 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+# Every job has a time limit, well above its slowest good run (GitHub's own is six hours).
+
 # least privilege: only the release job may push, sign and attest
 permissions:
   contents: read
@@ -27,6 +29,7 @@ jobs:
   # the checks of the "rust" job are still running.
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     defaults:
       run:
         working-directory: rust
@@ -58,6 +61,7 @@ jobs:
   # advisories. Runs beside the black-box jobs.
   rust:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: rust
@@ -65,7 +69,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
           persist-credentials: false   # no token left in .git/config for build scripts and packages to read
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - run: '"$GITHUB_WORKSPACE/.github/scripts/apt-install.sh" ffmpeg'
       - run: rustup show active-toolchain || rustup toolchain install
       # compiled crates and cargo-deny (cargo install skips a tool that is there in the same version)
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
@@ -91,6 +95,7 @@ jobs:
   contract:
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
@@ -104,7 +109,7 @@ jobs:
         with:
           python-version: "3.15"
       # system ffmpeg: creates the test audio files
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - run: '"$GITHUB_WORKSPACE/.github/scripts/apt-install.sh" ffmpeg'
       - run: pip install -r requirements-dev.txt
       - name: Lint of the test code (ruff)
         run: ruff check contract tests
@@ -123,6 +128,7 @@ jobs:
   jail:
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
@@ -136,7 +142,7 @@ jobs:
         with:
           python-version: "3.15"
       # system ffmpeg: creates the test audio files (our build has no MP3 encoder); nasm: for our build
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg nasm
+      - run: '"$GITHUB_WORKSPACE/.github/scripts/apt-install.sh" ffmpeg nasm'
       - name: FFmpeg version and commit of the image
         id: ff
         run: |
@@ -174,6 +180,7 @@ jobs:
     needs: build
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
@@ -186,7 +193,7 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
         with:
           python-version: "3.15"
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - run: '"$GITHUB_WORKSPACE/.github/scripts/apt-install.sh" ffmpeg'
       - name: Against the real shops
         working-directory: contract
         env:
@@ -196,6 +203,7 @@ jobs:
   frontend:
     needs: build
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
@@ -209,7 +217,7 @@ jobs:
         with:
           node-version: "26"
           cache: npm
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - run: '"$GITHUB_WORKSPACE/.github/scripts/apt-install.sh" ffmpeg'
       - run: npm ci --ignore-scripts   # no install scripts of packages run (worms like Shai-Hulud spread through them)
       - name: Known vulnerabilities in the npm packages (build and test tools – nothing of it ships)
         run: npm audit --audit-level=high
@@ -234,6 +242,7 @@ jobs:
   # and clicked through with the same tests.
   image-test:
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
@@ -261,7 +270,7 @@ jobs:
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD/.trivyignore:/.trivyignore:ro" \
             "$TRIVY" image --scanners vuln --severity CRITICAL,HIGH --ignore-unfixed --ignorefile /.trivyignore \
             --exit-code 1 --no-progress hoerwerk:ci
-      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - run: '"$GITHUB_WORKSPACE/.github/scripts/apt-install.sh" ffmpeg'
       - run: npm ci --ignore-scripts   # no install scripts of packages run (worms like Shai-Hulud spread through them)
       - run: npx playwright install --with-deps chromium
       - name: Start the container like on Unraid
@@ -291,6 +300,7 @@ jobs:
   # (seccomp for aarch64) and the server answers. Publishing arm64 comes after this has been green.
   image-arm64:
     runs-on: ubuntu-26.04-arm
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
@@ -340,6 +350,7 @@ jobs:
           - {platform: linux/amd64, runner: ubuntu-latest, pair: linux-amd64}
           - {platform: linux/arm64, runner: ubuntu-24.04-arm, pair: linux-arm64}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
     permissions:
       contents: read
       packages: write
@@ -410,6 +421,7 @@ jobs:
     needs: [image-build]
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     permissions:
       contents: write        # the tag and GitHub release of a new version
       packages: write
