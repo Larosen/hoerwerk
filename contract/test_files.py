@@ -1,0 +1,191 @@
+"""Black-box tests for the ways in which audiobook files could be lost (deleting, correcting, cancelling, failing).
+
+The rule all of them check: no audio file disappears without the person having asked for its deletion."""
+from __future__ import annotations
+
+import collections
+import hashlib
+import os
+import shutil
+import unittest
+import urllib.parse
+
+from harness import ADMIN, Client, Server, deliver, tone
+
+AUDIO = (".mp3", ".m4a", ".m4b", ".flac", ".ogg", ".opus", ".aac")
+
+
+def inventory(root: str) -> collections.Counter:
+    """Every audio file below ``root`` (hidden folders, bins and work folders included) by its content."""
+    found: collections.Counter = collections.Counter()
+    for base, _, files in os.walk(root):
+        if os.path.relpath(base, root).split(os.sep)[0] == ".incoming":
+            continue
+        for name in files:
+            if name.lower().endswith(AUDIO) and not name.startswith("._"):
+                with open(os.path.join(base, name), "rb") as fh:
+                    found[hashlib.sha256(fh.read()).hexdigest()] += 1
+    return found
+
+
+def digest(path: str) -> str:
+    with open(path, "rb") as fh:
+        return hashlib.sha256(fh.read()).hexdigest()
+
+
+class FilesTest(unittest.TestCase):
+    ENV: dict = {}
+
+    def prepare(self, lib: str) -> None:
+        """Books that are in the library before the server starts."""
+
+    def setUp(self):
+        self.s = Server(env=self.ENV)
+        self.addCleanup(self.s.cleanup)
+        self.prepare(self.s.library)
+        self.s.start()
+        self.admin = Client(self.s, ADMIN["name"], ADMIN["password"])
+
+    def path(self, *parts: str) -> str:
+        return os.path.join(self.s.library, *parts)
+
+    def assertNothingLost(self, before: collections.Counter, asked: tuple = ()) -> None:
+        """Every audio file that was there is still somewhere – except those in ``asked`` (digests)."""
+        lost = before - inventory(self.s.dir) - collections.Counter(asked)
+        self.assertFalse(lost, f"{sum(lost.values())} audio file(s) disappeared")
+
+    def job(self, name: str, until=("done", "failed", "review", "cancelled"), seconds: float = 90) -> dict:
+        def find():
+            j = next((j for j in self.admin.get("/api/audiobooks")["jobs"] if j["name"] == name), None)
+            return j if j and j["status"] in until else None
+        return self.admin.wait(find, seconds, what=f"{name} in {until}")
+
+    def job_by_id(self, jid: str, until=("done", "failed", "review", "cancelled"), seconds: float = 90) -> dict:
+        def find():
+            j = self.admin.get(f"/api/audiobooks/{jid}")
+            return j if j["status"] in until else None
+        return self.admin.wait(find, seconds, what=f"job in {until}")
+
+    def scanned(self, n: int) -> None:
+        self.admin.wait(lambda: self.admin.get("/api/library")["books"] == n, 30, what=f"{n} books read")
+
+    def delete(self, rel: str, expect: int = 200):
+        return self.admin.call("DELETE", "/api/library/book?path=" + urllib.parse.quote(rel), expect=expect)
+
+
+class Mixed(FilesTest):
+    """A loose file beside book folders: the folder is a book of its own – but not the books in it."""
+
+    def prepare(self, lib: str) -> None:
+        tags = {"artist": "Anna Autorin", "album_artist": "Anna Autorin"}
+        tone(os.path.join(lib, "Anna Autorin", "lose.mp3"), 1.0, {**tags, "album": "Lose"})
+        tone(os.path.join(lib, "Anna Autorin", "Titel A", "a.mp3"), 1.2, {**tags, "album": "Titel A"})
+        tone(os.path.join(lib, "Anna Autorin", "Titel B", "b.mp3"), 1.4, {**tags, "album": "Titel B"})
+        tone(os.path.join(lib, "wurzel.mp3"), 1.6, {"album": "Wurzel", "artist": "Bernd Autor"})
+
+    def setUp(self):
+        super().setUp()
+        self.scanned(4)
+        self.loose = digest(self.path("Anna Autorin", "lose.mp3"))
+        self.rootfile = digest(self.path("wurzel.mp3"))
+        self.before = inventory(self.s.dir)
+
+    def others_stay(self):
+        for rel in ("Anna Autorin/Titel A/a.mp3", "Anna Autorin/Titel B/b.mp3"):
+            self.assertTrue(os.path.isfile(self.path(rel)), f"{rel} is gone from its place")
+
+    def test_deleting_the_loose_book_keeps_the_others(self):
+        self.delete("Anna Autorin")
+        self.others_stay()
+        self.assertFalse(os.path.exists(self.path("Anna Autorin", "lose.mp3")))
+        self.assertTrue(os.path.isfile(self.path("wurzel.mp3")))
+        self.assertNothingLost(self.before)  # archived, not deleted
+        self.scanned(3)
+
+    def test_deleting_for_good_takes_only_the_loose_file(self):
+        self.admin.call("PUT", "/api/settings", {"ab_library_originals": "delete"})
+        self.delete("Anna Autorin")
+        self.others_stay()
+        self.assertNothingLost(self.before, (self.loose,))
+
+    def test_a_folder_that_only_holds_books_is_not_deleted_as_one(self):
+        os.remove(self.path("Anna Autorin", "lose.mp3"))
+        before = inventory(self.s.dir)
+        status, body = self.admin.call("DELETE", "/api/library/book?path=Anna%20Autorin", expect=None)
+        self.assertEqual(status, 400, body)
+        self.assertTrue(body["error"])
+        self.others_stay()
+        self.assertNothingLost(before)
+
+    def test_correcting_the_loose_book_takes_only_its_own_files(self):
+        job = self.admin.call("POST", "/api/library/correct", {"path": "Anna Autorin"})
+        job = self.job_by_id(job["id"], until=("review", "failed"))
+        self.assertEqual(job["files"], ["lose.mp3"], job)
+        self.admin.call("POST", f'/api/audiobooks/{job["id"]}/manual', {"title": "Lose", "authors": "Anna Autorin"})
+        done = self.job_by_id(job["id"], until=("done", "failed"))
+        self.assertEqual(done["status"], "done", done)
+        self.others_stay()
+        self.assertNothingLost(self.before)
+
+    def test_correcting_the_loose_file_in_the_root_takes_only_it(self):
+        job = self.admin.call("POST", "/api/library/correct", {"path": "."}, expect=None)
+        status, job = job
+        if status != 200:  # refusing in words is fine too, losing or moving anything is not
+            self.assertTrue(job["error"])
+            self.assertNothingLost(self.before)
+            return
+        job = self.job_by_id(job["id"], until=("review", "failed"))
+        self.assertEqual(job["files"], ["wurzel.mp3"], job)
+        self.admin.call("POST", f'/api/audiobooks/{job["id"]}/manual', {"title": "Wurzel", "authors": "Bernd Autor"})
+        done = self.job_by_id(job["id"], until=("done", "failed"))
+        self.assertEqual(done["status"], "done", done)
+        self.others_stay()
+        self.assertTrue(os.path.isfile(self.path("Anna Autorin", "lose.mp3")))
+        self.assertFalse(os.path.exists(self.path("wurzel.mp3")), "the filed book replaces the loose file")
+        self.assertNothingLost(self.before)
+
+    def test_deleting_the_root_takes_only_its_loose_file(self):
+        status, body = self.admin.call("DELETE", "/api/library/book?path=.", expect=None)
+        if status != 200:
+            self.assertTrue(body["error"])
+        self.others_stay()
+        self.assertTrue(os.path.isfile(self.path("Anna Autorin", "lose.mp3")))
+        self.assertTrue(os.path.isdir(self.s.library))
+        self.assertNothingLost(self.before)
+
+    def test_replacing_the_loose_book_keeps_the_others(self):
+        deliver(self.s.inbox, "Anna Autorin - Lose", {"01.mp3": {"artist": "Anna Autorin", "album_artist": "Anna Autorin",
+                                                                  "album": "Lose"}})
+        job = self.job("Anna Autorin - Lose")
+        self.assertEqual(job["status"], "review", job)
+        self.assertEqual(job["duplicate"]["path"], "Anna Autorin", job)
+        self.admin.call("POST", f'/api/audiobooks/{job["id"]}/duplicate', {"action": "replace"})
+        done = self.job("Anna Autorin - Lose", until=("done", "failed"))
+        self.assertEqual(done["status"], "done", done)
+        self.others_stay()
+        self.assertNothingLost(self.before)
+
+
+class Extras(FilesTest):
+    """A book with a folder of extras in it: the extras are a book of their own in the list."""
+
+    def prepare(self, lib: str) -> None:
+        tags = {"artist": "Cara Autorin", "album_artist": "Cara Autorin"}
+        tone(os.path.join(lib, "Cara Autorin", "Buch", "Buch.mp3"), 1.0, {**tags, "album": "Buch"})
+        tone(os.path.join(lib, "Cara Autorin", "Buch", "Bonus", "b.mp3"), 1.2, {**tags, "album": "Bonus"})
+
+    def test_a_correction_stays_in_its_folder_beside_the_extras(self):
+        self.scanned(2)
+        before = inventory(self.s.dir)
+        job = self.admin.call("POST", "/api/library/correct", {"path": "Cara Autorin/Buch"})
+        job = self.job_by_id(job["id"], until=("review", "failed"))
+        self.assertEqual(job["files"], ["Buch.mp3"], job)
+        self.admin.call("POST", f'/api/audiobooks/{job["id"]}/manual', {"title": "Buch", "authors": "Cara Autorin"})
+        done = self.job_by_id(job["id"], until=("done", "failed"))
+        self.assertEqual(done["dest"], self.path("Cara Autorin", "Buch", "Buch.m4b"), done)
+        self.assertTrue(os.path.isfile(self.path("Cara Autorin", "Buch", "Bonus", "b.mp3")))
+        self.assertNothingLost(before)
+
+
+if __name__ == "__main__":
+    unittest.main()

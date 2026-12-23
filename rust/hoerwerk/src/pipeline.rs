@@ -100,6 +100,8 @@ const EDITABLE: [&str; 11] = [
     "description",
     "language",
 ];
+/// A book set aside: (where it lies now, the folder it came from, what becomes of it – see `park`).
+type Parked = Option<(PathBuf, PathBuf, String)>;
 const SIDECARS: [&str; 5] = [
     "desc.txt",
     "reader.txt",
@@ -611,18 +613,30 @@ fn junk_candidate(c: &Value) -> bool {
     score < 0.2 || (mismatch && matches!(s(c, "source"), "applemusic" | "musicbrainz"))
 }
 
-/// Everything inside a folder goes, the folder stays.
-fn clear_dir(dir: &Path) {
-    if let Ok(rd) = std::fs::read_dir(dir) {
-        for e in rd.flatten() {
-            let p = e.path();
-            let _ = if p.is_dir() && !p.is_symlink() {
-                std::fs::remove_dir_all(&p)
-            } else {
-                std::fs::remove_file(&p)
-            };
+/// Take back what filing wrote into a folder before it failed. Never more than these names: anything else there is
+/// somebody's.
+fn remove_written(folder: &Path, filename: &str) {
+    for name in SIDECARS.iter().copied().chain([filename]).filter(|n| !n.is_empty()) {
+        let _ = std::fs::remove_file(folder.join(name));
+    }
+    filing::remove_partials(folder);
+}
+
+/// Move everything in `from` into `to`, folder by folder; what is taken there stays in `from`.
+fn merge_back(from: &Path, to: &Path) {
+    for e in std::fs::read_dir(from).into_iter().flatten().flatten() {
+        let dst = to.join(e.file_name());
+        if !dst.exists() {
+            let _ = std::fs::rename(e.path(), dst);
+        } else if media::is_real_dir(&e.path()) && media::is_real_dir(&dst) {
+            merge_back(&e.path(), &dst);
         }
     }
+    let _ = std::fs::remove_dir(from);
+}
+
+fn several_books() -> String {
+    t("In diesem Ordner liegen mehrere Hörbücher – bitte jedes für sich wählen", &[])
 }
 
 /// Two titles without a word in common: another book, not a spelling of the same one.
@@ -1367,7 +1381,8 @@ impl Pipeline {
             .iter()
             .filter(|e| s(e, "format") != "m4b")
             .map(|e| s(e, "path").to_string())
-            .filter(|p| !p.is_empty() && !busy.contains(p) && !tried.contains(p))
+            // (the loose files in the library's own folder are whatever was dropped there – not merged by itself)
+            .filter(|p| !p.is_empty() && p != "." && !busy.contains(p) && !tried.contains(p))
             .collect();
         left.sort_by(|a, b| natural_path_cmp(a, b));
         left
@@ -2789,11 +2804,20 @@ impl Pipeline {
                 source.parent().unwrap_or(Path::new("")).to_path_buf(),
                 vec![base_name(&source.display().to_string())],
             )
+        } else if origin == "library" {
+            // a book of the library is its own files only, when other books lie in its folder
+            (source.clone(), app.library.book_audio(&source))
         } else {
             (source.clone(), media::collect_audio(&source))
         };
         if files.is_empty() {
-            return Err(PipeError::Failed(t("Keine Audiodateien gefunden", &[])));
+            return Err(PipeError::Failed(
+                if origin == "library" && app.library.shares_folder(&source) {
+                    several_books()
+                } else {
+                    t("Keine Audiodateien gefunden", &[])
+                },
+            ));
         }
         if rename && names.as_ref().is_some_and(|n| n.len() == files.len()) {
             files = rename_tracks(&folder, &files, names.as_deref().unwrap_or(&[]))?;
@@ -3592,6 +3616,17 @@ impl Pipeline {
         let _g = self.file_lock.lock().unwrap_or_else(|p| p.into_inner());
         let shown = rel_to(&path.display().to_string(), &root);
         let mode = sval(&app.settings(), "ab_library_originals", "archive");
+        if path.is_dir() && app.library.shares_folder(&path) {
+            // other books are in this folder: only the files of this one go
+            if crate::library::own_only(&root, &path).is_empty() {
+                return Err(PipeError::Refused(several_books()));
+            }
+            let parked = self.plan_park(app, &new_id(), &shown, &mode);
+            self.do_park(app, &parked)?;
+            self.settle(&parked)?;
+            text::info(&shown, &t("Aus der Bibliothek gelöscht", &[]));
+            return Ok(shown);
+        }
         if mode == "delete" {
             if path.is_dir() {
                 std::fs::remove_dir_all(&path)?;
@@ -4173,13 +4208,14 @@ impl Pipeline {
                 return Ok(());
             }
         }
-        let mut parked: Vec<Option<(PathBuf, PathBuf, String)>> = Vec::new();
+        let mut parked: Vec<Parked> = Vec::new();
         let dup = slot.lock().duplicate.clone();
         if dup_decision.as_deref() == Some("replace")
             && let Some(d) = &dup
         {
-            parked.push(self.park(app, &id, s(d, "path"), "archive")?);
+            parked.push(self.plan_park(app, &id, s(d, "path"), "archive"));
             self.journal(app, slot, &parked, None);
+            self.do_park(app, &parked[0])?;
         }
         {
             let mut j = slot.lock();
@@ -4253,23 +4289,15 @@ impl Pipeline {
         let before_times = (origin == "library").then(|| app.library.times_before(&rel_to(&source, &root)));
         if origin == "library" {
             // the new M4B replaces the old files of this very book: they step aside first …
-            match self.park(
-                app,
-                &id,
-                &rel_to(&source, &root),
-                &sval(&s_, "ab_library_originals", "archive"),
-            ) {
-                Ok(p) => {
-                    parked.push(p);
-                    self.journal(app, slot, &parked, None);
+            let mode = sval(&s_, "ab_library_originals", "archive");
+            parked.push(self.plan_park(app, &id, &rel_to(&source, &root), &mode));
+            self.journal(app, slot, &parked, None);
+            if let Err(e) = self.do_park(app, &parked[parked.len() - 1]) {
+                for p in parked.iter().rev() {
+                    self.unpark(p);
                 }
-                Err(e) => {
-                    for p in parked.iter().rev() {
-                        Self::unpark(p);
-                    }
-                    slot.lock().filing = None;
-                    return Err(e);
-                }
+                slot.lock().filing = None;
+                return Err(e);
             }
         }
         // existing author/series folders win, even when spelled a little differently
@@ -4283,8 +4311,15 @@ impl Pipeline {
             .filter(|(_, o, m)| m.starts_with("in:") && o.is_dir())
             .map(|(_, o, _)| o.clone())
             .collect();
+        // a book that shares its folder with others stays in it: nothing of the folder is renamed or cleared
+        let home = parked
+            .iter()
+            .flatten()
+            .any(|(_, o, m)| m.starts_with("own:") && *o == wanted);
         let mut moved_from: Option<PathBuf> = None;
-        let folder = if let Some(old) = kept.iter().find(|o| **o == wanted) {
+        let folder = if home {
+            wanted
+        } else if let Some(old) = kept.iter().find(|o| **o == wanted) {
             old.clone()
         } else if let Some(old) = kept.last().filter(|o| !wanted.exists() && !wanted.starts_with(o)) {
             self.journal(app, slot, &parked, Some((&wanted, &filename)));
@@ -4301,7 +4336,7 @@ impl Pipeline {
         } else {
             filing::unique_folder(&wanted)
         };
-        let reused = moved_from.is_some() || kept.contains(&folder);
+        let reused = home || moved_from.is_some() || kept.contains(&folder);
         let created = (!folder.exists()).then(|| folder.clone());
         let placed = (|| -> Res<PathBuf> {
             std::fs::create_dir_all(&folder)?;
@@ -4312,17 +4347,17 @@ impl Pipeline {
         let dest = match placed {
             Ok(d) => d,
             Err(e) => {
-                if let Some(c) = created.filter(|c| c.is_dir()) {
-                    let _ = std::fs::remove_dir_all(c); // half-made new folder (cover, desc.txt) goes again …
+                if created.is_some() || reused {
+                    remove_written(&folder, &filename); // what was written there (cover, desc.txt) goes again …
                 }
-                if reused {
-                    clear_dir(&folder); // … or what was put into the old one …
+                if let Some(c) = created {
+                    let _ = std::fs::remove_dir(c); // … with the new folder, when nothing else is in it
                 }
                 if let Some(old) = &moved_from {
                     let _ = std::fs::rename(&folder, old);
                 }
                 for p in parked.iter().rev() {
-                    Self::unpark(p); // … and the old copy comes back
+                    self.unpark(p); // … and the old copy comes back
                 }
                 slot.lock().filing = None;
                 return Err(e);
@@ -4330,7 +4365,7 @@ impl Pipeline {
         };
         slot.lock().dest = Some(dest.display().to_string());
         for p in &parked {
-            self.settle(slot, p); // only now: delete or archive the old copy
+            self.settle_for(slot, p); // only now: delete or archive the old copy
         }
         if sbool(&s_, "write_abs", true) {
             let d = probe_cached(&dest)["duration"]
@@ -4393,7 +4428,7 @@ impl Pipeline {
         &self,
         app: &App,
         slot: &JobRef,
-        parked: &[Option<(PathBuf, PathBuf, String)>],
+        parked: &[Parked],
         target: Option<(&Path, &str)>,
     ) {
         {
@@ -4416,6 +4451,14 @@ impl Pipeline {
         self.save(app);
     }
 
+    /// `settle` for a job: what happened is told at it.
+    fn settle_for(&self, slot: &JobRef, parked: &Parked) {
+        let msg = self.settle(parked).unwrap_or_else(|e| e.to_string());
+        if !msg.is_empty() {
+            slot.say(&msg);
+        }
+    }
+
     /// After a restart during filing: the M4B made it into the library -> finish; it did not -> put the old
     /// copies back. Nothing is lost or filed twice.
     fn recover_filing(&self, app: &Arc<App>, slot: &JobRef) {
@@ -4423,7 +4466,7 @@ impl Pipeline {
             let j = slot.lock();
             (j.filing.clone().unwrap_or(json!({})), j.m4b.clone(), j.name.clone())
         };
-        let parked: Vec<Option<(PathBuf, PathBuf, String)>> = f["parked"]
+        let parked: Vec<Parked> = f["parked"]
             .as_array()
             .into_iter()
             .flatten()
@@ -4449,7 +4492,7 @@ impl Pipeline {
         let settings = app.settings();
         if let Some(placed) = placed {
             for p in &parked {
-                self.settle(slot, p);
+                self.settle_for(slot, p);
             }
             {
                 let mut j = slot.lock();
@@ -4496,19 +4539,19 @@ impl Pipeline {
             let target = f["folder"].as_str().filter(|x| !x.is_empty()).map(PathBuf::from);
             for p in parked.iter().rev() {
                 if let Some((_, old, mode)) = p
-                    && mode.starts_with("in:")
                     && let Some(target) = &target
                 {
-                    // the old folder itself was kept (and maybe renamed): what is in it now is the new, unfinished
-                    // copy – it goes, the folder gets its name back
-                    if !old.exists() && target.is_dir() {
-                        clear_dir(target);
+                    // the old folder itself was kept (and maybe renamed): what was written into it now goes, the
+                    // folder gets its name back
+                    let file = s(&f, "file");
+                    if mode.starts_with("in:") && !old.exists() && target.is_dir() {
+                        remove_written(target, file);
                         let _ = std::fs::rename(target, old);
                     } else if old == target {
-                        clear_dir(old);
+                        remove_written(old, file);
                     }
                 }
-                Self::unpark(p);
+                self.unpark(p);
             }
             if !parked.is_empty() {
                 slot.say(&t("Nach Neustart: alte Fassung wieder an ihren Platz gestellt", &[]));
@@ -4517,73 +4560,136 @@ impl Pipeline {
         slot.lock().filing = None;
     }
 
-    /// Put the files of an old book aside (into a hidden folder beside it – renames, no copies). The folder
-    /// itself stays: the new copy goes into it (or it is renamed), so media servers keep the book as it was.
-    /// The mode is marked "in:" – the hidden folder holds the contents, not the folder.
-    fn park(&self, app: &App, id: &str, rel: &str, mode: &str) -> Res<Option<(PathBuf, PathBuf, String)>> {
+    /// Where the old files of a book would be set aside (a hidden folder beside it) – nothing is moved yet, so it can
+    /// be written down first. The mode is marked "in:" (the folder holds this book only: all of it steps aside, the
+    /// folder itself stays for the new copy) or "own:" (other books are in the folder too: only this book's files).
+    /// None: nothing to set aside. The library's own folder is never touched.
+    fn plan_park(&self, app: &App, id: &str, rel: &str, mode: &str) -> Parked {
         let old = real(&self.library.join(rel));
         if !old.starts_with(&self.library) || old == self.library || !old.is_dir() {
-            return Ok(None);
+            return None;
         }
         let hidden = filing::free_path(
             &old.parent()
                 .unwrap_or(Path::new(""))
                 .join(format!(".br-alt-{id}-{}", base_name(&old.display().to_string()))),
         );
-        std::fs::create_dir(&hidden)?;
-        let mut moved: Vec<std::ffi::OsString> = Vec::new();
-        for entry in std::fs::read_dir(&old)?.flatten() {
-            let name = entry.file_name();
-            if let Err(e) = std::fs::rename(entry.path(), hidden.join(&name)) {
-                for n in &moved {
-                    let _ = std::fs::rename(hidden.join(n), old.join(n)); // half way: everything back
-                }
-                let _ = std::fs::remove_dir(&hidden);
-                return Err(e.into());
-            }
-            moved.push(name);
-        }
-        app.library.remove(&old.join("x"));
-        Ok(Some((hidden, old, format!("in:{mode}"))))
+        let how = if app.library.shares_folder(&old) { "own" } else { "in" };
+        Some((hidden, old, format!("{how}:{mode}")))
     }
 
-    fn unpark(parked: &Option<(PathBuf, PathBuf, String)>) {
-        let Some((hidden, old, mode)) = parked else { return };
+    /// The files of the book in `folder` and what lies beside them for it – all that moves when the folder also holds
+    /// other books.
+    fn own_files(&self, folder: &Path) -> Vec<String> {
+        let mut files = crate::library::own_only(&self.library, folder);
+        for name in SIDECARS.iter().chain(crate::library::COVER_FILES.iter()) {
+            if media::is_regular(&folder.join(name)) && !files.iter().any(|f| f == name) {
+                files.push(name.to_string());
+            }
+        }
+        files
+    }
+
+    /// Set the files aside (renames, no copies). Half way and failing: everything goes back.
+    fn do_park(&self, app: &App, parked: &Parked) -> Res<()> {
+        let Some((hidden, old, mode)) = parked else { return Ok(()) };
+        let own = mode.starts_with("own:");
+        let names: Vec<std::ffi::OsString> = if own {
+            self.own_files(old).into_iter().map(Into::into).collect()
+        } else {
+            std::fs::read_dir(old)?.flatten().map(|e| e.file_name()).collect()
+        };
+        std::fs::create_dir(hidden)?;
+        for name in &names {
+            let to = hidden.join(name);
+            let moved = to
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::rename(old.join(name), &to));
+            if let Err(e) = moved {
+                self.unpark(parked);
+                return Err(e.into());
+            }
+        }
+        if own {
+            for name in &names {
+                if let Some(dir) = Path::new(name).parent().filter(|d| !d.as_os_str().is_empty()) {
+                    let _ = std::fs::remove_dir(old.join(dir)); // an emptied CD folder (only if empty)
+                }
+            }
+        }
+        app.library.remove(&old.join("x"));
+        Ok(())
+    }
+
+    /// The old files go back to their place. What cannot (the name is taken) stays where it is seen.
+    fn unpark(&self, parked: &Parked) {
+        let Some((hidden, old, _)) = parked else { return };
         if !hidden.is_dir() {
             return;
         }
-        if mode.starts_with("in:") && old.is_dir() {
-            // the folder is still there: its files go back into it
-            if let Ok(rd) = std::fs::read_dir(hidden) {
-                for e in rd.flatten() {
-                    let dst = old.join(e.file_name());
-                    if !dst.exists() {
-                        let _ = std::fs::rename(e.path(), dst);
-                    }
-                }
-            }
-            let _ = std::fs::remove_dir(hidden);
-        } else if !old.exists() {
+        if old.is_dir() {
+            merge_back(hidden, old); // the folder is still there: its files go back into it
+        } else {
             let _ = std::fs::rename(hidden, old); // the folder itself was put aside (or is gone): it comes back
+        }
+        if hidden.is_dir() {
+            self.make_visible(hidden, old);
         }
     }
 
-    /// The new copy is filed: the parked old one is deleted or moved to `_ersetzt`.
-    fn settle(&self, slot: &JobRef, parked: &Option<(PathBuf, PathBuf, String)>) {
-        let Some((hidden, old, mode)) = parked else { return };
-        let rel = rel_to(&old.display().to_string(), &self.library);
-        let mode = mode.trim_start_matches("in:");
-        if mode == "delete" {
-            let _ = std::fs::remove_dir_all(hidden);
-            slot.say(&t("Alte Dateien gelöscht: {path}", &[("path", &rel)]));
-        } else if let Ok(target) = self.put_away(hidden, old, &self.replaced_bin(), &rel) {
-            slot.say(&t(
-                "Alte Fassung verschoben nach {path}",
-                &[("path", &target.display().to_string())],
-            ));
+    /// Set-aside files that could neither go back nor away must not stay in a hidden folder nobody looks into: a
+    /// folder beside the book, left out by the library ("_…") but there on the share.
+    fn make_visible(&self, hidden: &Path, old: &Path) -> PathBuf {
+        let name = base_name(&old.display().to_string());
+        let visible = filing::free_path(&old.parent().unwrap_or(Path::new("")).join(format!("_ersetzt - {name}")));
+        let at = if std::fs::rename(hidden, &visible).is_ok() {
+            visible
+        } else {
+            hidden.to_path_buf()
+        };
+        text::warn(
+            &name,
+            &t("Alte Fassung liegt unter {path}", &[("path", &at.display().to_string())]),
+        );
+        at
+    }
+
+    /// The new copy is filed (or the book was to be deleted): the set-aside files are deleted or moved to `_ersetzt`.
+    /// Says what happened; an error names where the files are instead.
+    fn settle(&self, parked: &Parked) -> Res<String> {
+        let Some((hidden, old, mode)) = parked else {
+            return Ok(String::new());
+        };
+        if !hidden.is_dir() {
+            return Ok(String::new()); // settled before (recovery after a restart)
         }
+        let rel = rel_to(&old.display().to_string(), &self.library);
+        let mode = mode.rsplit(':').next().unwrap_or(mode);
+        let done = if mode == "delete" {
+            std::fs::remove_dir_all(hidden)
+                .map(|()| t("Alte Dateien gelöscht: {path}", &[("path", &rel)]))
+                .map_err(|e| e.to_string())
+        } else {
+            self.put_away(hidden, old, &self.replaced_bin(), &rel)
+                .map(|target| {
+                    t(
+                        "Alte Fassung verschoben nach {path}",
+                        &[("path", &target.display().to_string())],
+                    )
+                })
+                .map_err(|e| e.to_string())
+        };
+        let done = done.map_err(|e| {
+            let at = self.make_visible(hidden, old);
+            PipeError::Failed(t(
+                "Alte Fassung nicht weggeräumt ({error}) – sie liegt unter {path}",
+                &[("error", &e), ("path", &at.display().to_string())],
+            ))
+        });
         let _ = std::fs::remove_dir(old); // emptied, and the new copy went elsewhere: the folder goes (only if empty)
         remove_empty_parents(old.parent().unwrap_or(Path::new("")), &self.library);
+        done
     }
 
     fn audible_chapters(&self, app: &Arc<App>, slot: &JobRef, book: &Value, mode: &str) -> Res<()> {

@@ -781,6 +781,35 @@ impl LibraryIndex {
         self.changed();
     }
 
+    /// The folder of a book also holds other books (a loose file beside book folders; the library's own folder with
+    /// loose files): whoever deletes, moves or converts "the book" may then only touch its own files. Asked of the
+    /// index and of the disk.
+    pub fn shares_folder(&self, folder: &Path) -> bool {
+        let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let (root, folder) = (real(&self.root), real(folder));
+        let rel = rel_of(&root, &folder);
+        if rel == "." {
+            return true;
+        }
+        let prefix = format!("{rel}/");
+        if self.lock().entries.keys().any(|k| k.starts_with(&prefix)) {
+            return true;
+        }
+        let own: BTreeSet<String> = own_only(&root, &folder).into_iter().collect();
+        every_audio(&folder, &|f| !own.contains(f))
+    }
+
+    /// The audio that belongs to the book in `folder` of the library: everything below it – unless other books are
+    /// there too.
+    pub fn book_audio(&self, folder: &Path) -> Vec<String> {
+        if self.shares_folder(folder) {
+            let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+            own_only(&real(&self.root), &real(folder))
+        } else {
+            media::collect_audio(folder)
+        }
+    }
+
     // -- lookups -------------------------------------------------------------------------------------
     pub fn entries(&self) -> Vec<Value> {
         self.lock().entries.values().cloned().collect()
@@ -1312,6 +1341,51 @@ pub fn own_audio(folder: &Path) -> Vec<String> {
         .cloned()
         .collect();
     if own.is_empty() { all } else { own }
+}
+
+/// The files that are the book in `folder` itself, never those of a book in a folder below it: its own and those of its
+/// discs. The library's own folder has its loose files only (a "CD1" there is a book of its own).
+pub fn own_only(root: &Path, folder: &Path) -> Vec<String> {
+    let loose = rel_of(root, folder) == ".";
+    let mut files = media::collect_audio(folder);
+    files.retain(|f| match f.rsplit_once('/') {
+        None => true,
+        Some((dir, _)) => !loose && !dir.contains('/') && DISC.is_match(dir),
+    });
+    files
+}
+
+/// Any audio in or below `folder`, hidden and parked folders included – and also when it cannot be read: what
+/// cannot be seen may not be removed or taken for empty.
+pub fn has_audio(folder: &Path) -> bool {
+    every_audio(folder, &|_| true)
+}
+
+/// Whether there is audio below `folder` (relative path) that `wanted` picks; unreadable counts as yes.
+fn every_audio(folder: &Path, wanted: &dyn Fn(&str) -> bool) -> bool {
+    let mut stack = vec![(folder.to_path_buf(), String::new())];
+    while let Some((dir, rel)) = stack.pop() {
+        let rd = match std::fs::read_dir(&dir) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return true,
+        };
+        for e in rd {
+            let Ok(e) = e else { return true };
+            let name = e.file_name().to_string_lossy().into_owned();
+            let sub = if rel.is_empty() {
+                name.clone()
+            } else {
+                format!("{rel}/{name}")
+            };
+            if media::is_real_dir(&e.path()) {
+                stack.push((e.path(), sub));
+            } else if media::is_audio(&name) && media::is_regular(&e.path()) && wanted(&sub) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// The files of the book in `folder` that carry chapters: its M4B – or several, when it came in parts. An MP3 beside

@@ -2346,5 +2346,8 @@
  "Zur Chat-ID fehlt noch der Bot-Token von @BotFather": "The bot token from @BotFather is still missing for this chat ID",
  "schicken und den Bot-Token hier eintragen.": "to it, then enter the bot token here.",
  "antippen und den eigenen Chat auswählen.": "– tap it and pick your own chat.",
- "öffnen,": "and send"
+ "öffnen,": "and send",
+ "Alte Fassung liegt unter {path}": "The old version is at {path}",
+ "Alte Fassung nicht weggeräumt ({error}) – sie liegt unter {path}": "The old version could not be put away ({error}) – it is at {path}",
+ "In diesem Ordner liegen mehrere Hörbücher – bitte jedes für sich wählen": "This folder holds several audiobooks – please pick each one on its own"
 }
