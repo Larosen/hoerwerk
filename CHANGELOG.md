@@ -13,12 +13,23 @@ What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`)
 - **One ASIN on two different books is reported** under *Match*: "True Crime Neuseeland" and "True Crime Neuseeland 2" cannot both be the same title at Audible.
 
 ### Changed
+- **Monthly limit:** books that arrived keep counting when their request is deleted from the list.
+- **Family accounts** no longer receive server folder paths with their requests.
 - **Small covers in lists, shelf and detail view:** the server sends them at 300 or 600 px instead of in their original size (often several hundred KB each), keeps the small copies in `/config/thumbs`, and the browser keeps them until the cover changes. Until a picture is there, a coloured tile shows in its place.
 - **The task "Folder" is much quicker** in big libraries on network shares: the tile, the list and the preview look at each folder once.
 - **Asked before a saved key is lost:** when a new address of Audiobookshelf, Plex, SABnzbd, an indexer, ntfy or the sign-in provider would delete the stored key, token or secret, the page asks before saving. Writing the same server differently keeps it.
 - **The list of audiobook jobs is small:** it was sent whole with every change and every percent of a conversion – about 2 MB with 200 finished jobs, on a phone too. It now holds what is open and the 25 finished last (*Show more* brings the others), without the hits and files only an opened job shows; a running conversion sends just its numbers. In a test with 200 finished books that is 27 KB instead of 1.7 MB. All longer answers of the server are sent compressed as well. What is open now stands above what is finished.
 
 ### Fixed
+- **A failed import no longer stops a request:** an old failed or cancelled job kept blocking every release that followed.
+- **No double downloads or lost decisions:** a search running for minutes no longer undoes a decline, a blocked release or a delete made meanwhile, and two clicks send one download.
+- **Waiting and declined requests:** family accounts cannot start a download for them, and a failing import no longer approves a waiting request.
+- **Blocked releases stay blocked** also when their names have characters such as `:` or `?`.
+- **SABnzbd not answering or a long queue** no longer gets a good release blocked; a request deleted meanwhile says so and its download is cancelled later.
+- **Ask again:** a book whose request failed, or that is no longer in the library, can be requested again, and the button is back right after deleting a request.
+- **Indexers on their daily copy** are asked directly again until a request's first search has been answered.
+- **Follows with more than 60 new books** are requested in portions instead of never.
+- **Release search:** picking a result no longer fails with "expired" in the middle of a long search; an indexer that was unreachable once keeps its audiobook categories.
 - **Cover version of a freshly filed book:** its cover address now changes with the picture from the start.
 - **Better folder proposals:** a heap such as "Div." beside a real author is no longer proposed as a place, directors and producers are no authors, an editor alone no longer keeps "- editor" in the folder name, the series is not named twice, and a book's own folder is not taken for the author's.
 - **Author and title swapped in a book's details** are no longer guessed from: the preview says so and offers "Match again".
