@@ -2360,5 +2360,11 @@
  "Verschiebt Ordner {done}/{total}": "Moving folders {done}/{total}",
  "{done} von {total} verschoben": "{done} of {total} moved",
  "{n} Bücher ließen sich nicht verschieben – Details im Protokoll": "{n} books could not be moved – details in the log",
- "{path} nicht verschoben: {error}": "{path} not moved: {error}"
+ "{path} nicht verschoben: {error}": "{path} not moved: {error}",
+ "Alle {n} zuordnen": "Match all {n}",
+ "Audible führt dieses Buch nicht mehr.": "Audible no longer lists this book.",
+ "Das Buch auswählen": "Select the book",
+ "Das Buch zuordnen": "Match the book",
+ "Die Dateien werden gelesen – das kann eine Weile dauern.": "The files are being read – this can take a while.",
+ "Zuordnen|Buch": "Match"
 }

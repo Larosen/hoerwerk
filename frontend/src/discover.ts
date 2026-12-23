@@ -158,6 +158,11 @@ async function loadDiscover(): Promise<void> {
   const list = $("#discoverList");
   const fresh = list.dataset.shows !== params.toString();     // another section or genre: no stale cards meanwhile
   const section = discover.section;
+  if (fresh) {                                      // nor may a filter or the lines above bring the old list back
+    discover.last = null;
+    $("#discoverState").textContent = "";
+    $("#discoverPersonal").hidden = true;
+  }
   await loadList(list, async () => {
     const res = await api<DiscoverAnswer>("GET", `/api/discover?${params}`, undefined, { key: "discover" });
     if (discover.section !== section) throw new SupersededError();      // another tab by now ("Gefolgt")

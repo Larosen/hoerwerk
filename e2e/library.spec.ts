@@ -165,7 +165,7 @@ test("„Alle auswählen“ verspricht Löschen nur, wo es danach auch angeboten
   await page.locator("#bookFilter").getByRole("button", { name: /Bibliothek/ }).click();
   await page.locator("#libRows .lib-check input").first().check();
   // all 30 of 30: "Löschen" is locked for that – the question must not offer it
-  await page.locator("#libBar").getByRole("button", { name: "Alle (30)" }).click();
+  await page.locator("#libBar").getByRole("button", { name: "Alle 30 auswählen" }).click();
   await expect(page.locator("#confirmText")).toHaveText("Alle 30 Treffer auswählen?");
   await page.locator("#confirmDialog").getByRole("button", { name: "Abbrechen" }).click();
   // a part of a larger library (a search): deleting them all at once is possible, and it says so
@@ -173,7 +173,7 @@ test("„Alle auswählen“ verspricht Löschen nur, wo es danach auch angeboten
   await page.getByRole("searchbox", { name: "Bibliothek durchsuchen" }).fill("Buch");
   await expect(page.locator("#libRows .lib-check input").first()).not.toBeChecked();
   await page.locator("#libRows .lib-check input").first().check();
-  await page.locator("#libBar").getByRole("button", { name: "Alle (3)" }).click();
+  await page.locator("#libBar").getByRole("button", { name: "Alle 3 auswählen" }).click();
   await expect(page.locator("#confirmText")).toHaveText("Alle 3 Treffer auswählen? Damit lassen sich danach alle auf einmal löschen.");
 });
 
