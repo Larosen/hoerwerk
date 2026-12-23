@@ -515,7 +515,9 @@ class ApiError extends Error {
   status: number;
   /** the form field the answer is about (`{"error": …, "field": "client_id"}`), else "" */
   field: string;
-  constructor(message: string, status: number, field = "") { super(message); this.status = status; this.field = field; }
+  /** the whole answer: some refusals bring what the page shows instead */
+  data: Record<string, unknown>;
+  constructor(message: string, status: number, field = "", data: Record<string, unknown> = {}) { super(message); this.status = status; this.field = field; this.data = data; }
 }
 
 type FormField = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
@@ -599,7 +601,8 @@ async function request<T>(method: string, url: string, body: unknown, opts: ApiO
         : res.status === 421 ? cleanMessage(text)
         : res.status >= 500 ? t("Hörwerk hat einen Fehler gemeldet – bitte noch einmal versuchen")
         : t("Hörwerk hat die Anfrage nicht angenommen");
-      throw new ApiError(cleanMessage(data.error || "") || fallback, res.status, typeof data.field === "string" ? data.field : "");
+      throw new ApiError(cleanMessage(data.error || "") || fallback, res.status, typeof data.field === "string" ? data.field : "",
+        data as Record<string, unknown>);
     }
     // a 200 whose body is cut off or no JSON is no success
     if (!parsed) throw new ApiError(t("Die Antwort von Hörwerk war unvollständig – bitte noch einmal versuchen"), res.status);
