@@ -521,9 +521,18 @@ pub fn packet_seconds(path: &Path, samples: f64, rate: i64) -> Option<f64> {
     .map(|packets| packets * samples / rate as f64)
 }
 
-/// Exact length of a raw AAC segment: packets x 1024 samples.
-fn adts_seconds(path: &Path, rate: i64) -> f64 {
-    packet_seconds(path, 1024.0, rate).unwrap_or_else(|| probe_cached(path)["duration"].as_f64().unwrap_or(0.0))
+/// Exact length of a raw AAC segment: packets x 1024 samples – x 2048 for HE-AAC, where ffprobe names the doubled
+/// rate but a packet stands for twice the sound: told apart by the length of its source (`stated`, 0: unknown).
+fn adts_seconds(path: &Path, rate: i64, stated: f64) -> f64 {
+    packet_seconds(path, 1024.0, rate).map_or_else(
+        || probe_cached(path)["duration"].as_f64().unwrap_or(0.0),
+        |plain| aac_seconds(plain, stated),
+    )
+}
+
+fn aac_seconds(plain: f64, stated: f64) -> f64 {
+    let twice = (stated - 2.0 * plain).abs() < (stated - plain).abs();
+    if twice { 2.0 * plain } else { plain }
 }
 
 struct TempDir(PathBuf);
@@ -730,7 +739,11 @@ pub fn merge_to_m4b(
             e
         });
     }
-    let lengths: Vec<f64> = segs.iter().map(|x| adts_seconds(x, rate)).collect();
+    let lengths: Vec<f64> = segs
+        .iter()
+        .zip(&infos)
+        .map(|(x, i)| adts_seconds(x, rate, i["duration"].as_f64().unwrap_or(0.0)))
+        .collect();
     let (chapters, repetitive) = chapter_list(files, &paths, &infos, &lengths, m);
     let total: f64 = lengths.iter().sum();
     let meta = work.0.join("meta.txt");
@@ -979,6 +992,16 @@ mod tests {
 
     /// ffmpeg ends a value at a carriage return or a NUL: the title "One\rTwo" became "One", and after a NUL the
     /// rest of the title was read as a line of its own. Needs ffmpeg for the round trip.
+    #[test]
+    fn he_aac_parts_are_twice_as_long_as_their_packets_say() {
+        // 646 packets x 1024 samples at 44.1 kHz: 15 s – the source of 30 s is HE-AAC
+        let plain = 646.0 * 1024.0 / 44_100.0;
+        assert!((super::aac_seconds(plain, 30.0) - 2.0 * plain).abs() < 1e-9);
+        assert_eq!(super::aac_seconds(plain, 15.0), plain);
+        assert_eq!(super::aac_seconds(plain, 0.0), plain);
+        assert_eq!(super::aac_seconds(plain, 19.0), plain); // a sloppy header is no reason to double
+    }
+
     #[test]
     fn chapter_titles_survive_carriage_returns_and_nul() {
         let chapters = [
