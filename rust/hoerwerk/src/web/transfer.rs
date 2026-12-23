@@ -9,7 +9,8 @@ use axum::body::Bytes;
 use axum::http::StatusCode;
 use serde_json::{Value, json};
 
-use super::{Reply, Req, error, json_reply};
+use super::api::{check_settings, store_settings};
+use super::{Reply, Req, error, field_error, json_reply};
 use crate::app::App;
 use crate::text::{now, t};
 
@@ -48,21 +49,23 @@ pub async fn import(app: Arc<App>, req: Req, _: Params) -> Reply {
         return error(400, t("Das ist keine Hörwerk-Exportdatei", &[]));
     }
     let data = body["settings"].as_object().cloned().unwrap_or_default();
-    let clean = match app.settings.clean(&data) {
+    let mut clean = match app.settings.clean(&data) {
         Ok(c) => c,
-        Err(r) => return error(400, r.message),
+        Err(r) => return field_error(&r.field, r.message),
     };
     if body["sources"].is_object()
         && let Err(r) = crate::usenet::Usenet::validate(&body["sources"])
     {
         return error(400, r.message); // everything is checked before anything is written
     }
+    // the same checks as saving the form; a field this server cannot take is left out and named
+    let refused: Vec<Value> = check_settings(&req, &mut clean)
+        .into_iter()
+        .map(|r| json!({"field": r.field, "message": r.message}))
+        .collect();
     let n = clean.len();
-    if let Err(e) = app.settings.update(&app.db, clean) {
+    if let Err(e) = store_settings(&app, clean) {
         return error(500, e.to_string());
-    }
-    if let Some(lang) = app.settings().get("language").and_then(Value::as_str) {
-        crate::text::set_language(lang);
     }
     let mut indexers = 0;
     if body["sources"].is_object() {
@@ -75,5 +78,5 @@ pub async fn import(app: Arc<App>, req: Req, _: Params) -> Reply {
         "settings_import",
         &format!("{n} settings, {indexers} indexers"),
     );
-    json_reply(json!({"ok": true, "settings": n, "indexers": indexers}))
+    json_reply(json!({"ok": true, "settings": n, "indexers": indexers, "refused": refused}))
 }

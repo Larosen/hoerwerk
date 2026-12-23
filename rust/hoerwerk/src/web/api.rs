@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::body::Bytes;
 use axum::http::{Method, StatusCode};
@@ -15,6 +15,7 @@ use super::{Reply, Req, error, field_error, json_reply};
 use crate::accounts::{SESSION_LONG, me};
 use crate::app::App;
 use crate::authlog;
+use crate::settings::Refused;
 use crate::text::{self, t};
 
 type Handler = fn(Arc<App>, Req, HashMap<String, String>) -> Pin<Box<dyn Future<Output = Reply> + Send>>;
@@ -242,18 +243,14 @@ async fn not_yet(_: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
     )
 }
 
-pub(super) fn session_cookie(req: &Req, token: &str, persistent: bool) -> String {
-    cookie(req, token, persistent)
-}
-
-fn cookie(req: &Req, token: &str, persistent: bool) -> String {
+pub(super) fn cookie(https: bool, token: &str, persistent: bool) -> String {
     let mut parts = vec![
         format!("{}={token}", super::COOKIE),
         "Path=/".into(),
         "HttpOnly".into(),
         "SameSite=Lax".into(),
     ];
-    if req.https {
+    if https {
         parts.push("Secure".into());
     }
     if persistent {
@@ -307,9 +304,40 @@ async fn settings_put(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Re
         Ok(c) => c,
         Err(r) => return field_error(&r.field, r.message),
     };
+    if let Some(r) = check_settings(&req, &mut clean).into_iter().next() {
+        return field_error(&r.field, r.message);
+    }
+    let ntfy = match ntfy.map(|n| app.notifier.prepare(&n)).transpose() {
+        Ok(n) => n,
+        Err(r) => return field_error(&r.field, r.message),
+    };
+    // checked: from here on it is written
+    if let Some(n) = ntfy
+        && let Err(e) = app.notifier.commit(&n)
+    {
+        return error(500, e);
+    }
+    match store_settings(&app, clean) {
+        Ok(s) => json_reply(Value::Object(s)),
+        Err(e) => error(500, e.to_string()),
+    }
+}
+
+/// What saving and importing settings check beyond [`crate::settings::Settings::clean`]. What is refused is taken
+/// out of `clean` and returned, field by field.
+pub(super) fn check_settings(req: &Req, clean: &mut Map<String, Value>) -> Vec<Refused> {
+    let mut refused = vec![];
+    let mut refuse = |clean: &mut Map<String, Value>, field: &str, message: String| {
+        clean.remove(field);
+        refused.push(Refused {
+            field: field.to_string(),
+            message,
+        });
+    };
     // the rule would lock out the admin who sets it, as long as this account has no second factor of its own
     if clean.get("admin_totp_required") == Some(&json!(true)) && req.user.as_ref().is_none_or(|u| u["totp"] != true) {
-        return field_error(
+        refuse(
+            clean,
             "admin_totp_required",
             t(
                 "Zuerst für das eigene Konto einen Zweitfaktor einrichten (Konto → Zweitfaktor) – sonst sperrt sich der Admin selbst aus",
@@ -320,45 +348,42 @@ async fn settings_put(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Re
     if let Some(Value::String(raw)) = clean.get("public_url").cloned() {
         let url = crate::settings::public_url(&raw);
         if !raw.trim().is_empty() && url.is_empty() {
-            return field_error(
+            refuse(
+                clean,
                 "public_url",
                 t(
                     "Öffentliche Adresse: bitte so angeben: https://hoerwerk.example.de",
                     &[],
                 ),
             );
-        }
-        clean.insert("public_url".into(), json!(url));
-    }
-    let ntfy = match ntfy.map(|n| app.notifier.prepare(&n)).transpose() {
-        Ok(n) => n,
-        Err(r) => return field_error(&r.field, r.message),
-    };
-    // checked: from here on it is written
-    if let Some(on) = data.get("log_debug").and_then(Value::as_bool) {
-        text::set_debug(on);
-        let msg = if on {
-            t("Debug-Protokoll eingeschaltet", &[])
         } else {
-            t("Debug-Protokoll ausgeschaltet", &[])
-        };
-        text::info("Protokoll", &msg);
-    }
-    if let Some(n) = ntfy
-        && let Err(e) = app.notifier.commit(&n)
-    {
-        return error(500, e);
-    }
-    match app.settings.update(&app.db, clean) {
-        Ok(s) => {
-            if let Some(lang) = s.get("language").and_then(Value::as_str) {
-                text::set_language(lang);
-            }
-            app.apply_settings();
-            json_reply(Value::Object(s))
+            clean.insert("public_url".into(), json!(url));
         }
-        Err(e) => error(500, e.to_string()),
     }
+    refused
+}
+
+/// Write checked settings and let them take effect – the one way for saving and importing.
+pub(super) fn store_settings(app: &App, clean: Map<String, Value>) -> rusqlite::Result<Map<String, Value>> {
+    let debug = clean.get("log_debug").and_then(Value::as_bool);
+    if let Some(on) = debug {
+        let changed = app.settings().get("log_debug").and_then(Value::as_bool) != Some(on);
+        text::set_debug(on);
+        if changed {
+            let msg = if on {
+                t("Debug-Protokoll eingeschaltet", &[])
+            } else {
+                t("Debug-Protokoll ausgeschaltet", &[])
+            };
+            text::info("Protokoll", &msg);
+        }
+    }
+    let stored = app.settings.update(&app.db, clean)?;
+    if let Some(lang) = stored.get("language").and_then(Value::as_str) {
+        text::set_language(lang);
+    }
+    app.apply_settings();
+    Ok(stored)
 }
 
 async fn events(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
@@ -378,7 +403,15 @@ async fn events(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
     if !app.sse_open() {
         return error(503, t("Zu viele offene Verbindungen", &[]));
     }
-    Reply::Stream(Box::new(Box::pin(live_stream(app, topics))))
+    let watch = Watch {
+        role: req
+            .user
+            .as_ref()
+            .map_or_else(String::new, |u| u["role"].as_str().unwrap_or("").to_string()),
+        token: req.token.clone(),
+        checked: Instant::now(),
+    };
+    Reply::Stream(Box::new(Box::pin(live_stream(app, topics, watch))))
 }
 
 struct SseGuard(Arc<App>);
@@ -390,18 +423,43 @@ impl Drop for SseGuard {
     }
 }
 
+/// The session an open stream was asked with: the stream ends with it, and when the account's role changes.
+struct Watch {
+    token: String,
+    role: String,
+    checked: Instant,
+}
+
+/// The database is asked at most this often, however many events come.
+const LOOK_AGAIN: Duration = Duration::from_secs(3);
+
+impl Watch {
+    async fn holds(&mut self, app: &Arc<App>) -> bool {
+        if self.checked.elapsed() < LOOK_AGAIN {
+            return true;
+        }
+        self.checked = Instant::now();
+        let (a, token) = (app.clone(), self.token.clone());
+        super::blocking(move || a.accounts.session_role(&a.db, &token))
+            .await
+            .as_ref()
+            == Some(&self.role)
+    }
+}
+
 /// First the full state of each topic, then every change (at most every 0.5 s), a heartbeat every 15 s;
-/// ends when Hörwerk shuts down.
+/// ends when Hörwerk shuts down, or when the session ends (looked up again before anything more is sent).
 fn live_stream(
     app: Arc<App>,
     topics: Vec<String>,
+    watch: Watch,
 ) -> impl futures_util::Stream<Item = Result<Bytes, std::convert::Infallible>> {
     let guard = SseGuard(app.clone());
     let shutdown = app.shutdown.subscribe();
     let mut stop = app.shutdown.subscribe();
     futures_util::stream::unfold(
-        (app, topics, HashMap::<String, u64>::new(), true, guard),
-        move |(app, topics, mut seen, first, guard)| {
+        (app, topics, HashMap::<String, u64>::new(), true, watch, guard),
+        move |(app, topics, mut seen, first, mut watch, guard)| {
             let mut shutdown = shutdown.clone();
             async move {
                 if *shutdown.borrow() {
@@ -418,7 +476,7 @@ fn live_stream(
                             }
                         }
                     }
-                    return Some((Ok(Bytes::from(out)), (app, topics, seen, false, guard)));
+                    return Some((Ok(Bytes::from(out)), (app, topics, seen, false, watch, guard)));
                 }
                 tokio::time::sleep(Duration::from_millis(500)).await;
                 let changed: Vec<String> = topics
@@ -430,7 +488,10 @@ fn live_stream(
                     tokio::select! {
                         _ = app.changed.notified() => {}
                         _ = tokio::time::sleep(Duration::from_secs(15)) => {
-                            return Some((Ok(Bytes::from_static(b": ping\n\n")), (app, topics, seen, false, guard)));
+                            if !watch.holds(&app).await {
+                                return None;
+                            }
+                            return Some((Ok(Bytes::from_static(b": ping\n\n")), (app, topics, seen, false, watch, guard)));
                         }
                         _ = shutdown.changed() => return None,
                     }
@@ -448,9 +509,12 @@ fn live_stream(
                         }
                     }
                 }
+                if !watch.holds(&app).await {
+                    return None;
+                }
                 Some((
                     Ok(Bytes::from(if out.is_empty() { ": ping\n\n".to_string() } else { out })),
-                    (app, topics, seen, false, guard),
+                    (app, topics, seen, false, watch, guard),
                 ))
             }
         },
@@ -513,7 +577,7 @@ async fn setup(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
             else {
                 return session_failed();
             };
-            with_cookie(json!({"ok": true, "user": me(&user)}), cookie(&req, &token, true))
+            with_cookie(json!({"ok": true, "user": me(&user)}), cookie(req.https, &token, true))
         }
         Err(e) => error(400, e),
     }
@@ -521,23 +585,23 @@ async fn setup(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
 
 async fn login(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
     let name = req.str("name");
-    let delay = app.accounts.delay_for(&name);
-    // (a blocked address is turned away at once)
-    if delay > 0.0 && !app.accounts.blocked(&req.ip) {
-        tokio::time::sleep(Duration::from_secs_f64(delay)).await;
-    }
     let password = req.str("password");
-    let (app2, ip) = (app.clone(), req.ip.clone());
-    // scrypt takes a moment of CPU: not on the async threads
-    let result = tokio::task::spawn_blocking(move || app2.accounts.authenticate(&app2.db, &name, &password, &ip))
-        .await
-        .unwrap_or_else(|_| {
-            Err(crate::accounts::AuthError {
-                message: "intern".into(),
-                status: 500,
-                reason: "panic",
-            })
-        });
+    // an empty field is no failed sign-in
+    let empty = [("name", name.trim()), ("password", password.as_str())];
+    if let Some((field, _)) = empty.into_iter().find(|(_, v)| v.is_empty()) {
+        return field_error(field, t("Bitte ausfüllen", &[]));
+    }
+    let (app2, ip, who) = (app.clone(), req.ip.clone(), name.clone());
+    // the attempt is reserved first, then paused for (a blocked address is turned away at once), then checked
+    let result = match super::blocking(move || app2.accounts.attempt(&ip, &who)).await {
+        Ok(attempt) => {
+            tokio::time::sleep(Duration::from_secs_f64(attempt.delay)).await;
+            let app2 = app.clone();
+            // scrypt takes a moment of CPU: not on the async threads
+            super::blocking(move || app2.accounts.check(&app2.db, attempt, &name, &password)).await
+        }
+        Err(e) => Err(e),
+    };
     match result {
         Ok(user) => {
             // "only via the provider": a password still works for admins – the way in when the provider is down
@@ -572,7 +636,10 @@ async fn login(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
                 "login_ok",
                 &[("user", user["name"].as_str().unwrap_or("")), ("ip", &req.ip)],
             );
-            with_cookie(json!({"ok": true, "user": me(&user)}), cookie(&req, &token, persistent))
+            with_cookie(
+                json!({"ok": true, "user": me(&user)}),
+                cookie(req.https, &token, persistent),
+            )
         }
         Err(e) => {
             let ev = if e.status == 429 {
@@ -607,10 +674,7 @@ async fn login_totp(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Repl
     }
     if app.accounts.blocked(&req.ip) {
         authlog::event("login_blocked", &[("ip", &req.ip), ("reason", "ip_blocked")]);
-        return error(
-            429,
-            t("Zu viele Fehlversuche – bitte in 15 Minuten erneut versuchen", &[]),
-        );
+        return too_many();
     }
     let tid = req.str("ticket");
     let ticket = {
@@ -630,13 +694,17 @@ async fn login_totp(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Repl
         return error(401, t("Anmeldung abgelaufen – bitte neu anmelden", &[]));
     };
     let user = app.accounts.get(&app.db, uid);
+    let name = user.as_ref().and_then(|u| u["name"].as_str()).unwrap_or("");
+    let Ok(attempt) = app.accounts.attempt(&req.ip, name) else {
+        return too_many();
+    };
     let good = user.as_ref().is_some_and(|u| u["disabled"] != true) && crate::totp::check(&app, uid, &req.str("code"));
     if !good {
-        app.accounts
-            .fail(&req.ip, user.as_ref().and_then(|u| u["name"].as_str()).unwrap_or(""));
+        attempt.failed();
         authlog::event("login_failed", &[("ip", &req.ip), ("reason", "bad_totp")]);
         return error(401, t("Code falsch", &[]));
     }
+    drop(attempt);
     app.totp.lock().unwrap_or_else(|p| p.into_inner()).tickets.remove(&tid);
     let user = user.unwrap_or(Value::Null);
     let Some(token) = app
@@ -649,11 +717,13 @@ async fn login_totp(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Repl
         "login_ok",
         &[("user", user["name"].as_str().unwrap_or("")), ("ip", &req.ip)],
     );
-    with_cookie(json!({"ok": true, "user": me(&user)}), cookie(&req, &token, persistent))
+    with_cookie(
+        json!({"ok": true, "user": me(&user)}),
+        cookie(req.https, &token, persistent),
+    )
 }
 
-/// A new secret for the authenticator app – active only after a correct code (confirm).
-/// Password and a current code of the existing second factor: what changing or switching it off needs, so a stolen
+/// Password (if the account has one) and a current code of the existing second factor: what changing or switching it off needs, so a stolen
 /// session alone cannot do it.
 async fn prove_factor(
     app: &Arc<App>,
@@ -663,10 +733,35 @@ async fn prove_factor(
     password: String,
     code: String,
 ) -> Result<(), Reply> {
+    // An account the provider made has no password to ask for: the code alone proves the second factor, which a
+    // stolen session does not have. (The provider is where such an account is kept safe.)
+    let ask_password = app.accounts.has_password(&app.db, uid);
+    // an empty field is no attempt: nothing is checked, nothing counted
+    if ask_password && password.is_empty() {
+        return Err(field_error("password", t("Bitte ausfüllen", &[])));
+    }
+    if code.trim().is_empty() {
+        return Err(field_error("code", t("Bitte den Code aus der App eingeben", &[])));
+    }
+    // one attempt for both: a wrong code is a guess like a wrong password
     let (a, n, i) = (app.clone(), name.clone(), ip.clone());
-    match tokio::task::spawn_blocking(move || a.accounts.authenticate(&a.db, &n, &password, &i)).await {
-        Ok(Ok(_)) => {}
-        Ok(Err(e)) => {
+    let checked = super::blocking(move || {
+        let attempt = a.accounts.attempt(&i, &n)?;
+        if !ask_password {
+            return Ok(attempt);
+        }
+        match a.accounts.verify(&a.db, &n, &password) {
+            Ok(_) => Ok(attempt),
+            Err(e) => {
+                attempt.failed();
+                Err(e)
+            }
+        }
+    })
+    .await;
+    let attempt = match checked {
+        Ok(attempt) => attempt,
+        Err(e) => {
             authlog::event(
                 "login_failed",
                 &[("user", &name), ("ip", &ip), ("reason", "bad_old_password")],
@@ -676,14 +771,24 @@ async fn prove_factor(
                 t("Das bisherige Passwort stimmt nicht", &[]),
             ));
         }
-        Err(_) => return Err(error(500, "intern".to_string())),
-    }
+    };
     if !crate::totp::check(app, uid, &code) {
+        attempt.failed();
+        authlog::event("login_failed", &[("user", &name), ("ip", &ip), ("reason", "bad_totp")]);
         return Err(error(403, t("Code falsch", &[])));
     }
     Ok(())
 }
 
+/// The answer to an address that is blocked.
+fn too_many() -> Reply {
+    error(
+        429,
+        t("Zu viele Fehlversuche – bitte in 15 Minuten erneut versuchen", &[]),
+    )
+}
+
+/// A new secret for the authenticator app – active only after a correct code (confirm).
 async fn totp_setup(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
     let uid = req.user_id();
     // a second factor exists: a new one only after password and a current code of the old one
@@ -831,6 +936,7 @@ async fn auth_me(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
     let mut out = me(&user);
     out["sessions"] = json!(app.accounts.sessions(&app.db, req.user_id()));
     out["session"] = user["session"].clone();
+    out["own_password"] = json!(app.accounts.has_password(&app.db, req.user_id()));
     out["connection"] = json!({"ip": req.ip, "peer": req.conn["peer"], "proxied": req.conn["proxied"],
                                "trusted": req.conn["trusted"], "https": req.https});
     if let Some((name, _)) = super::sso::offered(&app) {
@@ -897,7 +1003,7 @@ async fn password(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply 
     else {
         return session_failed();
     };
-    with_cookie(json!({"ok": true}), cookie(&req, &token, persistent))
+    with_cookie(json!({"ok": true}), cookie(req.https, &token, persistent))
 }
 
 async fn sessions_end(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
@@ -1411,21 +1517,15 @@ async fn invites_delete(app: Arc<App>, _: Req, params: HashMap<String, String>) 
     }
 }
 
-fn invite_blocked(app: &App, ip: &str) -> Option<Reply> {
-    if !app.accounts.invite_blocked(ip) {
-        return None;
-    }
+fn invite_blocked(ip: &str) -> Reply {
     authlog::event("login_blocked", &[("ip", ip), ("reason", "ip_blocked")]);
-    Some(error(
-        429,
-        t("Zu viele Fehlversuche – bitte in 15 Minuten erneut versuchen", &[]),
-    ))
+    too_many()
 }
 
 /// A wrong link counts on its own brake (so links can't be guessed) and in auth.log – not as a failed sign-in:
 /// a dead link in an old message must not lock the whole household out.
-async fn refuse_invite(app: &App, ip: &str, message: String, name: &str) -> Reply {
-    app.accounts.invite_fail(ip);
+async fn refuse_invite(attempt: crate::accounts::Attempt, ip: &str, message: String, name: &str) -> Reply {
+    attempt.failed();
     let short: String = name.chars().take(40).collect();
     authlog::event(
         "login_failed",
@@ -1436,19 +1536,19 @@ async fn refuse_invite(app: &App, ip: &str, message: String, name: &str) -> Repl
 }
 
 async fn invite_check(app: Arc<App>, req: Req, params: HashMap<String, String>) -> Reply {
-    if let Some(r) = invite_blocked(&app, &req.ip) {
-        return r;
-    }
+    let Some(attempt) = app.accounts.invite_attempt(&req.ip) else {
+        return invite_blocked(&req.ip);
+    };
     match crate::invites::check(&app.db, params.get("token").map(String::as_str).unwrap_or("")) {
         Ok(i) => json_reply(json!({"ok": true, "note": i["note"], "expires": i["expires"]})),
-        Err(e) => refuse_invite(&app, &req.ip, e, "").await,
+        Err(e) => refuse_invite(attempt, &req.ip, e, "").await,
     }
 }
 
 async fn invite_accept(app: Arc<App>, req: Req, params: HashMap<String, String>) -> Reply {
-    if let Some(r) = invite_blocked(&app, &req.ip) {
-        return r;
-    }
+    let Some(attempt) = app.accounts.invite_attempt(&req.ip) else {
+        return invite_blocked(&req.ip);
+    };
     let name = req.str("name");
     let token = params.get("token").cloned().unwrap_or_default();
     match crate::invites::accept(&app.db, &app.accounts, &token, &name, &req.str("password")) {
@@ -1473,9 +1573,12 @@ async fn invite_accept(app: Arc<App>, req: Req, params: HashMap<String, String>)
             else {
                 return session_failed();
             };
-            with_cookie(json!({"ok": true, "user": me(&user)}), cookie(&req, &session, true))
+            with_cookie(
+                json!({"ok": true, "user": me(&user)}),
+                cookie(req.https, &session, true),
+            )
         }
-        Err((true, e)) => refuse_invite(&app, &req.ip, e, &name).await,
+        Err((true, e)) => refuse_invite(attempt, &req.ip, e, &name).await,
         Err((false, e)) => error(400, e),
     }
 }

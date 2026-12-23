@@ -52,7 +52,7 @@ what the inbox is made for: put the folder in as it is.
 
 Audiobooks you own – say ripped from CD – can be uploaded right in the browser: *Audiobooks → Inbox → **Upload***.
 Drag in or choose one folder per audiobook, ideally "Author – Title", sub-folders `CD1`, `CD2` … welcome; single files
-work too (then enter the name). Hörwerk takes audio files, covers, cue sheets and `chapters.txt`/`metadata.yml`;
+work too (then enter the name). Characters a Windows share cannot hold (`? : * " < > |`) are replaced in names. Hörwerk takes audio files, covers, cue sheets and `chapters.txt`/`metadata.yml`;
 everything else is skipped. The **content** is checked too: an `.exe`, a PDF, an archive or a script renamed to `.mp3`
 is refused.
 

@@ -2398,5 +2398,7 @@
  "Reihe behalten: {series}": "Keep series: {series}",
  "Dieselbe ASIN wie „{title}“ – eine Zuordnung ist vermutlich falsch": "Same ASIN as “{title}” – one of the two is probably matched wrongly",
  "„{title}“ ansehen": "View “{title}”",
- "Bitte prüfen: der Treffer nennt keine Reihe, das Hörbuch gehört bisher zu „{series}“": "Please check: the hit names no series, so far the audiobook belongs to “{series}”"
+ "Bitte prüfen: der Treffer nennt keine Reihe, das Hörbuch gehört bisher zu „{series}“": "Please check: the hit names no series, so far the audiobook belongs to “{series}”",
+ "Nicht übernommen: {list}": "Not taken over: {list}",
+ "Ausschalten oder einen neuen Schlüssel einrichten geht nur mit dem aktuellen Code.": "Switching it off or setting up a new key only needs the current code."
 }
