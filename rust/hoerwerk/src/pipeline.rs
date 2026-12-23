@@ -104,6 +104,8 @@ const EDITABLE: [&str; 11] = [
 type Parked = Option<(PathBuf, PathBuf, String)>;
 /// Beside `book.m4b` in the work folder: this is the only copy of a book taken out of the library (`cleanup_work`).
 const ONLY_COPY: &str = "only-copy";
+/// The hints a person set (by a button or a tick box): reading the files again keeps them.
+const PERSON_HINTS: [&str; 4] = ["keep_cover", "discard", "own_title", "kept_other"];
 const SIDECARS: [&str; 5] = [
     "desc.txt",
     "reader.txt",
@@ -3264,7 +3266,9 @@ impl Pipeline {
             };
             notes.push(t("Band {n} aus „{pack}“", &[("n", &vol), ("pack", s(p, "name"))]));
         }
-        let grab = if pack.is_none() {
+        // (a download kept although it is not what was asked for is no longer the request's: recognised by itself)
+        let kept_other = slot.lock().hints["kept_other"] == true;
+        let grab = if pack.is_none() && !kept_other {
             app.usenet.hint_for(&base_name(&source.display().to_string()))
         } else {
             None
@@ -3316,6 +3320,11 @@ impl Pipeline {
             hints["suspicious"] = json!(suspicious.iter().take(20).collect::<Vec<_>>());
         }
         j.duration = duration;
+        for k in PERSON_HINTS {
+            if !j.hints[k].is_null() {
+                hints[k] = j.hints[k].clone();
+            }
+        }
         j.hints = hints;
         for n in notes {
             j.info(&n);
@@ -3840,6 +3849,7 @@ impl Pipeline {
             if let Some(o) = j.hints.as_object_mut() {
                 o.remove("request_conflict");
                 o.remove("asin");
+                o.insert("kept_other".into(), json!(true));
             }
             j.info(&t("Behalten – wird nach dem Inhalt eingeordnet", &[]));
             (rid, base_name(&j.source), why)

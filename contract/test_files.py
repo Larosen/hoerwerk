@@ -408,5 +408,20 @@ class AfterPlacing(FilesTest):
         self.assertTrue(any("metadata.json" in line for line in log), log)
 
 
+class ReadAgain(FilesTest):
+    """A match chosen before the conversion: the files are read once more, what the person set stays."""
+
+    def test_keeping_the_own_cover_survives_reading_the_files_again(self):
+        tags = {"artist": "Kai Autor", "album_artist": "Kai Autor", "album": "Nochmal"}
+        deliver(self.s.inbox, "Kai Autor - Nochmal", {"01.mp3": {**tags, "track": "2"}, "02.mp3": {**tags, "track": "1"}})
+        job = self.job("Kai Autor - Nochmal")
+        self.assertEqual((job["status"], job["stage"]), ("review", "convert"), job)  # the track order is in doubt
+        self.admin.call("POST", f'/api/audiobooks/{job["id"]}/manual',
+                        {"title": "Nochmal", "authors": "Kai Autor", "keep_cover": True})
+        done = self.job("Kai Autor - Nochmal", until=("done", "failed"))
+        self.assertEqual(done["status"], "done", done)
+        self.assertIs(done["hints"].get("keep_cover"), True, done["hints"])
+
+
 if __name__ == "__main__":
     unittest.main()
