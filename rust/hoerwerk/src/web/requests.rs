@@ -220,7 +220,7 @@ pub async fn withdraw(app: Arc<App>, req: Req, p: Params) -> Reply {
     let res = tokio::task::spawn_blocking(move || a.requests.withdraw(&a, id, &u, whole, files))
         .await
         .expect("worker thread");
-    let n = call!(res);
+    let (n, warning) = call!(res);
     if files {
         let a = app.clone();
         tokio::task::spawn_blocking(move || {
@@ -236,7 +236,7 @@ pub async fn withdraw(app: Arc<App>, req: Req, p: Params) -> Reply {
             &format!("{} {}{more}", item["id"], item["book"]["title"].as_str().unwrap_or("")),
         );
     }
-    json_reply(json!({"ok": true, "deleted": n}))
+    json_reply(json!({"ok": true, "deleted": n, "warning": warning}))
 }
 
 pub async fn approve(app: Arc<App>, req: Req, p: Params) -> Reply {

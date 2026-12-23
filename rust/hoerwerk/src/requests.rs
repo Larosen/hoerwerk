@@ -862,7 +862,15 @@ impl Requests {
     /// Delete a request – one's own, or any as admin. A running download is stopped (SABnzbd deletes its files), a
     /// running import is cancelled and its download deleted; with `files`, a book that arrived is deleted from the
     /// library as well (only by whoever asked for it, or an admin).
-    pub fn withdraw(&self, app: &Arc<App>, rid: i64, user: &Value, whole_group: bool, files: bool) -> Res<usize> {
+    /// Returns how many were deleted and, when SABnzbd could not be told to stop a download, what to say about it.
+    pub fn withdraw(
+        &self,
+        app: &Arc<App>,
+        rid: i64,
+        user: &Value,
+        whole_group: bool,
+        files: bool,
+    ) -> Res<(usize, Option<String>)> {
         let req = self.need(app, rid)?;
         let mut items = if whole_group {
             self.group(app, &req)
@@ -877,6 +885,7 @@ impl Requests {
         }
         let mut problems: Vec<String> = Vec::new();
         let mut deleted = 0;
+        let mut later = false;
         for i in &items {
             // (gone already: somebody else deleted it)
             let Some(i) = self.take(app, i["id"].as_i64().unwrap_or(0)) else {
@@ -885,7 +894,7 @@ impl Requests {
             self.keep_counted(app, &i);
             let i = &i;
             deleted += 1;
-            Self::stop_running(app, i, &mut problems);
+            later |= self.stop_running(app, i, &mut problems);
             match i["status"].as_str().unwrap_or("") {
                 // without a recorded path the book is found by title: that may be a book somebody else added later –
                 // only an admin may remove what was not filed for this very request
@@ -906,16 +915,24 @@ impl Requests {
         if let Some(p) = problems.first() {
             text::warn("Anfragen", &t("Anfrage gelöscht, aber: {error}", &[("error", p)]));
         }
-        Ok(deleted)
+        let warning = later.then(|| {
+            t(
+                "SABnzbd antwortet nicht – der Download wird abgebrochen, sobald es wieder erreichbar ist",
+                &[],
+            )
+        });
+        Ok((deleted, warning))
     }
 
     /// A request that is still under way stops: a running download is cancelled (SABnzbd deletes its files), a
     /// running import is cancelled and its download deleted.
-    fn stop_running(app: &Arc<App>, i: &Value, problems: &mut Vec<String>) {
+    /// True when a download could not be cancelled now (it is tried again with every round).
+    fn stop_running(&self, app: &Arc<App>, i: &Value, problems: &mut Vec<String>) -> bool {
         match i["status"].as_str().unwrap_or("") {
             "downloading" => {
-                if let Err(e) = app.usenet.cancel_download(&text_of(&i["nzo_id"])) {
-                    problems.push(e.to_string());
+                if let Err(e) = self.cancel_or_later(app, &text_of(&i["nzo_id"])) {
+                    problems.push(e);
+                    return true;
                 }
             }
             "processing" => {
@@ -928,6 +945,39 @@ impl Requests {
                 }
             }
             _ => {}
+        }
+        false
+    }
+
+    /// Cancel a download at SABnzbd; without an answer the id is kept and tried again with every round.
+    fn cancel_or_later(&self, app: &App, nzo_id: &str) -> Result<(), String> {
+        app.usenet.cancel_download(nzo_id).map_err(|e| {
+            let _g = self.lock.lock().unwrap_or_else(|p| p.into_inner());
+            let mut waiting = Self::to_cancel(app);
+            waiting.push(nzo_id.to_string());
+            let skip = waiting.len().saturating_sub(200);
+            waiting.drain(..skip);
+            let _ = app.db.put("sab_cancel", &json!(waiting));
+            e.to_string()
+        })
+    }
+
+    fn to_cancel(app: &App) -> Vec<String> {
+        let stored = app.db.get("sab_cancel").unwrap_or_default();
+        stored.as_array().into_iter().flatten().map(text_of).collect()
+    }
+
+    /// The downloads of deleted requests that SABnzbd has not been told about yet.
+    fn cancel_waiting(&self, app: &App) {
+        for nzo in Self::to_cancel(app) {
+            // (no answer: the next round; the rest would not get one either)
+            if app.usenet.cancel_download(&nzo).is_err() {
+                return;
+            }
+            let _g = self.lock.lock().unwrap_or_else(|p| p.into_inner());
+            let mut waiting = Self::to_cancel(app);
+            waiting.retain(|w| *w != nzo);
+            let _ = app.db.put("sab_cancel", &json!(waiting));
         }
     }
 
@@ -997,7 +1047,7 @@ impl Requests {
         let mut problems: Vec<String> = Vec::new();
         for i in &plan.requests {
             if let Some(i) = self.take(app, i["id"].as_i64().unwrap_or(0)) {
-                Self::stop_running(app, &i, &mut problems);
+                self.stop_running(app, &i, &mut problems);
             }
         }
         let mut books = 0;
@@ -1595,8 +1645,8 @@ impl Requests {
         });
         let Some(req) = written else {
             // declined or deleted while the download was sent: nobody wants it any more
-            if let Err(e) = app.usenet.cancel_download(&text_of(&sent["nzo_id"])) {
-                text::warn("Anfragen", &e.to_string());
+            if let Err(e) = self.cancel_or_later(app, &text_of(&sent["nzo_id"])) {
+                text::warn("Anfragen", &e);
             }
             return err(
                 t(
@@ -1766,6 +1816,7 @@ impl Requests {
 
     /// Every few minutes: search again when due, follow downloads and imports, notice arrivals. Blocking.
     pub fn tick(&self, app: &Arc<App>) {
+        self.cancel_waiting(app);
         let ids: Vec<i64> = {
             let c = app.db.lock();
             let Ok(mut st) = c.prepare("SELECT id FROM requests WHERE status IN (?,?,?,?)") else {
@@ -2673,5 +2724,22 @@ mod tests {
         e.fake.lock().unwrap().calls.clear();
         e.app.requests.search(&e.app, rid);
         assert_eq!(e.calls("q="), 0, "from then on the daily copy");
+    }
+
+    #[test]
+    fn a_download_that_could_not_be_cancelled_is_cancelled_later() {
+        let e = env("cancel", false);
+        let rid = e.request("downloading", downloading(now()));
+        e.fake.lock().unwrap().sab_down = true;
+        let (n, warning) = e.app.requests.withdraw(&e.app, rid, &admin(), false, false).unwrap();
+        assert_eq!(n, 1);
+        assert!(warning.is_some(), "it says that the download goes on");
+        e.app.requests.tick(&e.app);
+        e.fake.lock().unwrap().calls.clear();
+        e.fake.lock().unwrap().sab_down = false;
+        e.app.requests.tick(&e.app);
+        assert_eq!(e.calls("name=delete&value=nzo_1"), 2);
+        e.app.requests.tick(&e.app);
+        assert_eq!(e.calls("name=delete&value=nzo_1"), 2, "done once");
     }
 }
