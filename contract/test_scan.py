@@ -5,12 +5,13 @@ from __future__ import annotations
 import os
 import shutil
 import sqlite3
+import subprocess
 import glob
 import json
 import time
 import unittest
 
-from harness import ADMIN, Client, Server, tone
+from harness import ADMIN, Client, Server, quote, tone
 
 
 def added(server: Server) -> dict:
@@ -106,6 +107,32 @@ class Unreachable(ScanCase):
         st = self.scan()
         self.assertEqual((st["books"], st.get("error"), st.get("unreadable")), (self.BOOKS - 1, None, 0))
         self.assertEqual(sorted(added(self.server)), sorted(k for k in self.before if not k.endswith("Buch 05")))
+
+
+class SmallCovers(unittest.TestCase):
+    """The small copies of the covers are made after a scan, before anybody opens the library."""
+
+    def test_the_copy_is_there_before_anybody_asks(self):
+        server = Server()
+        self.addCleanup(server.cleanup)
+        folder = book(server, "Mit Bild")
+        cover = os.path.join(folder, "cover.jpg")
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "mandelbrot=s=900x900",
+                        "-frames:v", "1", cover], check=True)
+        book(server, "Ohne Bild")
+        server.start()
+        admin = Client(server, ADMIN["name"], ADMIN["password"])
+        thumbs = os.path.join(server.config, "thumbs")
+        copies = admin.wait(lambda: os.path.isdir(thumbs) and [f for f in os.listdir(thumbs) if not f.endswith(".tmp")],
+                            30, what="the small copy")
+        self.assertEqual(len(copies), 1)
+        with open(os.path.join(thumbs, copies[0]), "rb") as fh:
+            small = fh.read()
+        self.assertLess(len(small), os.path.getsize(cover))
+        # it is the one the page gets
+        rel = os.path.relpath(folder, server.library)
+        self.assertEqual(admin.get(f"/api/library/cover?path={quote(rel)}&w=300"), small)
+        self.assertEqual(os.listdir(thumbs), copies)
 
 
 if __name__ == "__main__":
