@@ -269,7 +269,7 @@ pub async fn cover(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply
 
 pub async fn scan(app: Arc<App>, _: Req, _: HashMap<String, String>) -> Reply {
     tokio::task::spawn_blocking(move || {
-        if let Err(e) = app.library.scan() {
+        if let Err(e) = app.library.scan_by_hand() {
             text::error(
                 "Bibliothek",
                 &t("Bibliothek konnte nicht eingelesen werden: {error}", &[("error", &e)]),

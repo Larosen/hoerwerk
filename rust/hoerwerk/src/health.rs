@@ -170,7 +170,8 @@ impl Item {
             || self.count != entry["files"].as_u64().unwrap_or(0)
             || self.files.iter().any(|f| {
                 let name = f.split_once('|').map_or(f.as_str(), |(copy, _)| copy);
-                std::fs::symlink_metadata(folder.join(name)).is_err()
+                // gone – not merely unreadable for a moment (a share that hiccups must not cost the findings)
+                std::fs::symlink_metadata(folder.join(name)).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
             })
     }
 
@@ -977,6 +978,30 @@ mod tests {
         assert_eq!(item.effective(&HashMap::new(), &[]).1, ["no_asin", "no_cover"]);
         item.other = true; // found at the national library or Apple Music: not an Audible book
         assert_eq!(item.effective(&HashMap::new(), &[]).1, ["no_cover"]);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_examined_is_not_a_changed_book() {
+        let dir = std::env::temp_dir().join(format!("hw-outdated-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // the folder has turned into a link to itself: every look inside is an error, not "not found"
+        let folder = dir.join("Buch");
+        std::os::unix::fs::symlink("Buch", &folder).unwrap();
+        let mut item = Item {
+            mtime: 1.0,
+            count: 1,
+            score: 90,
+            issues: Vec::new(),
+            asin: String::new(),
+            duration: 0.0,
+            other: false,
+            files: vec!["rest.txt".into()],
+        };
+        let entry = serde_json::json!({"mtime": 1.0, "files": 1});
+        assert!(!item.outdated(&entry, &folder));
+        item.files = vec!["weg.txt".into()];
+        assert!(item.outdated(&entry, &dir));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
