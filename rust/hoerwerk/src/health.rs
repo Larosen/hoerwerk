@@ -194,6 +194,8 @@ pub struct Health {
     settled: Mutex<HashMap<String, Settled>>,
     running: AtomicBool,
     stop: AtomicBool,
+    /// asked for while a check was running: what came or changed since it began is looked at right after it
+    again: AtomicBool,
     progress: Mutex<(usize, usize)>,
 }
 
@@ -255,6 +257,7 @@ impl Health {
             settled: Mutex::new(settled),
             running: AtomicBool::new(false),
             stop: AtomicBool::new(false),
+            again: AtomicBool::new(false),
             progress: Mutex::new((0, 0)),
         }
     }
@@ -672,18 +675,30 @@ impl Health {
     }
 
     /// Look at every book that has no result yet (or whose files changed), in the background: one at a time,
-    /// with a pause in between, and never while the server is busy with new books. False: already running.
+    /// with a pause in between, and never while the server is busy with new books. False: already running – it then
+    /// looks once more when it is through.
     pub fn start(self: &Arc<Self>, app: &Arc<App>) -> bool {
+        // (also right after "stop": the run that is still ending goes on)
+        self.stop.store(false, Ordering::SeqCst);
+        self.again.store(true, Ordering::SeqCst);
         if self.running.swap(true, Ordering::SeqCst) {
             return false;
         }
-        self.stop.store(false, Ordering::SeqCst);
         let (me, app) = (self.clone(), app.clone());
         std::thread::Builder::new()
             .name("library-check".into())
             .spawn(move || {
-                me.run(&app);
-                me.running.store(false, Ordering::SeqCst);
+                loop {
+                    while me.again.swap(false, Ordering::SeqCst) && !me.stop.load(Ordering::SeqCst) {
+                        me.run(&app);
+                    }
+                    me.running.store(false, Ordering::SeqCst);
+                    // asked for in this very moment: go on, unless another run took it
+                    let more = me.again.load(Ordering::SeqCst) && !me.stop.load(Ordering::SeqCst);
+                    if !more || me.running.swap(true, Ordering::SeqCst) {
+                        break;
+                    }
+                }
             })
             .map(|_| true)
             .unwrap_or_else(|_| {
@@ -815,6 +830,40 @@ fn check_entry(app: &App, entry: &Value) -> Item {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_check_asked_for_while_one_is_running_is_not_lost() {
+        let dir = std::env::temp_dir().join(format!("hw-check-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let env = [("CONFIG_DIR", "config"), ("LIBRARY_DIR", "lib"), ("INBOX_DIR", "in")]
+            .map(|(k, v)| (k.to_string(), dir.join(v).display().to_string()));
+        let cfg = crate::config::Config::from_map(env.into_iter().collect()).unwrap();
+        let db = Db::open(&cfg.config_dir.join("hoerwerk.db")).unwrap();
+        let app = Arc::new(App::new(cfg, db));
+        let add = |i: usize| {
+            let title = format!("Buch {i:02}");
+            app.library.add(
+                &dir.join(format!("lib/Anna Autorin/{title}/{title}.m4b")),
+                &json!({"title": title, "authors": ["Anna Autorin"]}),
+            );
+        };
+        (0..20).for_each(add);
+        assert!(app.health.start(&app));
+        while app.health.progress.lock().unwrap().1 == 0 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        add(99); // came while the check was running
+        assert!(!app.health.start(&app));
+        for _ in 0..200 {
+            if !app.health.running.load(Ordering::SeqCst) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(app.health.lock().contains_key("Anna Autorin/Buch 99"));
+        assert!(!app.health.running.load(Ordering::SeqCst));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn ch(titles: &[&str]) -> Vec<Chapter> {
         titles
