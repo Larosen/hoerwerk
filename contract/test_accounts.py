@@ -305,6 +305,43 @@ class Provider(OwnServer):
         self.broken = ""
         self.assertEqual(self.sign_in("s-lotte", info), "/")
 
+    def through_the_provider(self, amr=("pwd",)):
+        """Piet, signed in by the provider (with "otp" it has asked for a second factor of its own)."""
+        _, headers, _ = self.s.request("GET", "/api/auth/sso/start")
+        back = self.idp.authorize(headers["location"], "s-piet", {"preferred_username": "Piet"}, amr)
+        _, headers, _ = self.s.request("GET", back, cookie=headers["set-cookie"].split(";")[0])
+        piet = Client(self.s)
+        piet.cookie = "hw_session=" + headers["set-cookie"].split("hw_session=")[1].split(";")[0]
+        return piet
+
+    def test_an_account_without_a_password_switches_the_second_factor_off_with_the_code(self):
+        self.configure(create=True)
+        piet = self.through_the_provider()
+        self.assertFalse(piet.get("/api/auth/me")["own_password"])
+
+        def set_up(step):
+            secret = piet.call("POST", "/api/auth/totp/setup")["secret"]
+            piet.call("POST", "/api/auth/totp/confirm", {"code": code(secret, step)})
+            return secret
+
+        secret = set_up(0)
+        wrong = next(c for c in ("000000", "111111", "222222") if c not in (code(secret, -1), code(secret), code(secret, 1)))
+        for path in ("disable", "setup"):
+            status, got = piet.call("POST", f"/api/auth/totp/{path}", {"code": wrong}, expect=None)
+            self.assertEqual(status, 403, got)
+            status, got = piet.call("POST", f"/api/auth/totp/{path}", {}, expect=None)
+            self.assertEqual((status, got.get("field")), (400, "code"), got)
+        piet.call("POST", "/api/auth/totp/disable", {"code": code(secret, 1)})
+        self.assertFalse(piet.get("/api/auth/me")["totp"])
+        # once an admin has given it a password, that is asked for like everywhere
+        secret = set_up(1)
+        uid = next(u["id"] for u in self.admin.get("/api/users")["users"] if u["name"] == "Piet")
+        self.admin.call("PUT", f"/api/users/{uid}", {"password": PASSWORD})
+        piet = self.through_the_provider(("pwd", "otp"))
+        self.assertTrue(piet.get("/api/auth/me")["own_password"])
+        status, got = piet.call("POST", "/api/auth/totp/disable", {"code": code(secret)}, expect=None)
+        self.assertEqual((status, got.get("field")), (400, "password"), got)
+
 
 if __name__ == "__main__":
     unittest.main()

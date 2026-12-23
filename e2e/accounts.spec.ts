@@ -127,3 +127,26 @@ test("Protokoll: mit Debug-Protokoll steht jede Zeile einmal da", async ({ page 
   await page.request.put("/api/settings", { headers: OWN, data: { log_debug: false } });
   expect(errors).toEqual([]);
 });
+
+test("Zweitfaktor eines Kontos ohne eigenes Passwort (über einen Anbieter angelegt): nur der Code wird gefragt", async ({ browser }) => {
+  const page = await account(browser, "Piet Konto", { width: 390, height: 844 });
+  const errors = watch(page);
+  // the account as the server describes one made by single sign-on (the flow itself: contract/test_accounts.py)
+  await page.route("**/api/auth/me", async (r) => {
+    const res = await r.fetch();
+    await r.fulfill({ response: res, json: { ...(await res.json()), totp: true, own_password: false } });
+  });
+  let body = "";
+  await page.route("**/api/auth/totp/disable", (r) => { body = r.request().postData() || ""; return r.fulfill({ json: { ok: true } }); });
+  await page.goto("/account");
+  const box = page.locator("#totpBox");
+  await expect(box).toContainText("geht nur mit dem aktuellen Code");
+  await expect(box.locator("input[type=password]")).toHaveCount(0);
+  await box.getByRole("button", { name: "Ausschalten" }).click();
+  await expect(box.locator("input.code")).toHaveAttribute("aria-invalid", "true");
+  await box.locator("input.code").fill("123456");
+  await box.getByRole("button", { name: "Ausschalten" }).click();
+  await expect.poll(() => body).toBe('{"code":"123456"}');
+  expect(errors).toEqual([]);
+  await page.context().close();
+});

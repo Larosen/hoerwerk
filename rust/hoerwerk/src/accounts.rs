@@ -549,6 +549,18 @@ impl Accounts {
         Ok(self.get(db, uid))
     }
 
+    /// Whether the account has a password somebody knows. One made by single sign-on got a random one; only a
+    /// password set later (by an admin) counts.
+    pub fn has_password(&self, db: &Db, uid: i64) -> bool {
+        db.lock()
+            .query_row(
+                "SELECT COUNT(*) FROM users u JOIN sso_links l ON l.user_id = u.id WHERE u.id=? AND l.made=1 AND u.pw_changed<=u.created",
+                [uid],
+                |r| r.get::<_, i64>(0),
+            )
+            .is_ok_and(|n| n == 0)
+    }
+
     pub fn set_password(&self, db: &Db, uid: i64, password: &str) -> Result<(), String> {
         let user = self.get(db, uid).ok_or_else(|| t("Nicht gefunden", &[]))?;
         check_password(password, user["name"].as_str().unwrap_or(""))?;

@@ -722,7 +722,7 @@ async fn login_totp(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Repl
     )
 }
 
-/// Password and a current code of the existing second factor: what changing or switching it off needs, so a stolen
+/// Password (if the account has one) and a current code of the existing second factor: what changing or switching it off needs, so a stolen
 /// session alone cannot do it.
 async fn prove_factor(
     app: &Arc<App>,
@@ -732,8 +732,11 @@ async fn prove_factor(
     password: String,
     code: String,
 ) -> Result<(), Reply> {
+    // An account the provider made has no password to ask for: the code alone proves the second factor, which a
+    // stolen session does not have. (The provider is where such an account is kept safe.)
+    let ask_password = app.accounts.has_password(&app.db, uid);
     // an empty field is no attempt: nothing is checked, nothing counted
-    if password.is_empty() {
+    if ask_password && password.is_empty() {
         return Err(field_error("password", t("Bitte ausfüllen", &[])));
     }
     if code.trim().is_empty() {
@@ -743,6 +746,9 @@ async fn prove_factor(
     let (a, n, i) = (app.clone(), name.clone(), ip.clone());
     let checked = super::blocking(move || {
         let attempt = a.accounts.attempt(&i, &n)?;
+        if !ask_password {
+            return Ok(attempt);
+        }
         match a.accounts.verify(&a.db, &n, &password) {
             Ok(_) => Ok(attempt),
             Err(e) => {
@@ -929,6 +935,7 @@ async fn auth_me(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
     let mut out = me(&user);
     out["sessions"] = json!(app.accounts.sessions(&app.db, req.user_id()));
     out["session"] = user["session"].clone();
+    out["own_password"] = json!(app.accounts.has_password(&app.db, req.user_id()));
     out["connection"] = json!({"ip": req.ip, "peer": req.conn["peer"], "proxied": req.conn["proxied"],
                                "trusted": req.conn["trusted"], "https": req.https});
     if let Some((name, _)) = super::sso::offered(&app) {

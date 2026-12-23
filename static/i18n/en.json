@@ -2348,5 +2348,6 @@
  "antippen und den eigenen Chat auswählen.": "– tap it and pick your own chat.",
  "öffnen,": "and send",
  "Zu viele Anfragen auf einmal: {n} abgewiesen, zuletzt {path}": "Too many requests at once: {n} turned away, most recently {path}",
-  "Nicht übernommen: {list}": "Not taken over: {list}"
+  "Nicht übernommen: {list}": "Not taken over: {list}",
+  "Ausschalten oder einen neuen Schlüssel einrichten geht nur mit dem aktuellen Code.": "Switching it off or setting up a new key only needs the current code."
 }

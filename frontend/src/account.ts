@@ -129,6 +129,7 @@ async function openAccount(): Promise<void> {
         ...fact("HTTPS", c.https ? t("Ja") : t("Nein")));
     }
     $("#accountTitle").textContent = `${me.name} · ${me.role === "admin" ? t("Admin") : t("Nutzer")}`;
+    ownPassword = (me as { own_password?: boolean }).own_password !== false;
     renderTotp(!!(me as { totp?: boolean }).totp);
     renderSsoAccount((me as { sso?: { name: string; linked: boolean; made: boolean } }).sso);
     void loadPrefs();
@@ -359,7 +360,7 @@ async function logout(): Promise<void> {
 // -- second factor ------------------------------------------------------------
 /** The key for the authenticator app and the confirmation. `proof` (password and a current code) when a second factor
  *  exists already and is replaced. */
-async function beginTotpSetup(box: HTMLElement, proof?: { password: string; code: string }): Promise<void> {
+async function beginTotpSetup(box: HTMLElement, proof?: { password?: string; code: string }): Promise<void> {
   try {
     const s = await api<{ secret: string; uri: string }>("POST", "/api/auth/totp/setup", proof);
     const code = el("input", { inputmode: "numeric", placeholder: t("Code aus der App"), maxlength: "7", autocomplete: "one-time-code", class: "code" });
@@ -376,13 +377,16 @@ async function beginTotpSetup(box: HTMLElement, proof?: { password: string; code
   } catch (e) { toast(errMsg(e), true); }
 }
 
+/** Whether this account has a password of its own (one made by single sign-on has none: only the code is asked). */
+let ownPassword = true;
+
 /** Password and code for changing the second factor; nothing is sent (and counted as a wrong try) while one is empty. */
-function factorProof(pw: HTMLInputElement, code: HTMLInputElement): { password: string; code: string } | null {
+function factorProof(pw: HTMLInputElement, code: HTMLInputElement): { password?: string; code: string } | null {
   for (const input of [pw, code]) clearFieldProblem(input);
-  if (!pw.value) { fieldProblem(pw, t("Bitte ausfüllen")); return null; }
+  if (ownPassword && !pw.value) { fieldProblem(pw, t("Bitte ausfüllen")); return null; }
   const digits = code.value.replace(/\s/g, "");
   if (!digits) { fieldProblem(code, t("Bitte den Code aus der App eingeben")); return null; }
-  return { password: pw.value, code: digits };
+  return { ...(ownPassword ? { password: pw.value } : {}), code: digits };
 }
 
 function renderTotp(active: boolean): void {
@@ -391,8 +395,9 @@ function renderTotp(active: boolean): void {
     const pw = el("input", { type: "password", placeholder: t("Passwort"), autocomplete: "current-password", maxlength: "256" });
     const code = el("input", { inputmode: "numeric", placeholder: t("Code"), maxlength: "7", autocomplete: "one-time-code", class: "code" });
     box.replaceChildren(el("p", { class: "ok-text" }, icon("check"), t("Aktiv – beim Anmelden fragt Hörwerk nach dem Code aus der App.")),
-      el("p", { class: "muted small" }, t("Ausschalten oder einen neuen Schlüssel einrichten geht nur mit Passwort und aktuellem Code.")),
-      el("div", { class: "row gap wrap" }, pw, code,
+      el("p", { class: "muted small" }, ownPassword ? t("Ausschalten oder einen neuen Schlüssel einrichten geht nur mit Passwort und aktuellem Code.")
+        : t("Ausschalten oder einen neuen Schlüssel einrichten geht nur mit dem aktuellen Code.")),
+      el("div", { class: "row gap wrap" }, ownPassword ? pw : null, code,
         el("button", { type: "button", class: "btn small", onclick: async () => {
           const proof = factorProof(pw, code);
           if (!proof) return;
