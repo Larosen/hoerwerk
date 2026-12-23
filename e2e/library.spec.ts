@@ -165,7 +165,7 @@ test("„Alle auswählen“ verspricht Löschen nur, wo es danach auch angeboten
   await page.locator("#bookFilter").getByRole("button", { name: /Bibliothek/ }).click();
   await page.locator("#libRows .lib-check input").first().check();
   // all 30 of 30: "Löschen" is locked for that – the question must not offer it
-  await page.locator("#libBar").getByRole("button", { name: "Alle (30)" }).click();
+  await page.locator("#libBar").getByRole("button", { name: "Alle 30 auswählen" }).click();
   await expect(page.locator("#confirmText")).toHaveText("Alle 30 Treffer auswählen?");
   await page.locator("#confirmDialog").getByRole("button", { name: "Abbrechen" }).click();
   // a part of a larger library (a search): deleting them all at once is possible, and it says so
@@ -173,7 +173,7 @@ test("„Alle auswählen“ verspricht Löschen nur, wo es danach auch angeboten
   await page.getByRole("searchbox", { name: "Bibliothek durchsuchen" }).fill("Buch");
   await expect(page.locator("#libRows .lib-check input").first()).not.toBeChecked();
   await page.locator("#libRows .lib-check input").first().check();
-  await page.locator("#libBar").getByRole("button", { name: "Alle (3)" }).click();
+  await page.locator("#libBar").getByRole("button", { name: "Alle 3 auswählen" }).click();
   await expect(page.locator("#confirmText")).toHaveText("Alle 3 Treffer auswählen? Damit lassen sich danach alle auf einmal löschen.");
 });
 
@@ -210,9 +210,10 @@ test("Ordner aufräumen: Vorschau mit altem und neuem Ort, verschoben wird nur d
     await page.getByRole("button", { name: "Vorschau ansehen …" }).click();
     const d = page.locator("#foldersDialog");
     await expect(d.locator(".folder-move")).toHaveCount(2);
-    await expect(d.locator(".folder-move").first()).toContainText("Tom Autor/Erstes");
-    await expect(d.locator(".folder-move").nth(1)).toContainText("Am Ziel liegt schon etwas: Tom Autor/Zweites");
-    await expect(d.locator(".folder-move").nth(1).locator("input")).toBeDisabled();
+    // what cannot move comes first
+    await expect(d.locator(".folder-move").first()).toContainText("Am Ziel liegt schon etwas: Tom Autor/Zweites");
+    await expect(d.locator(".folder-move").first().locator("input")).toBeDisabled();
+    await expect(d.locator(".folder-move").nth(1)).toContainText("Tom Autor/Erstes");
     expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
     // the server refuses: said, no success, the dialog stays and nothing has moved
     await page.route("**/api/library/folders", (r) => r.request().method() === "POST" ? r.fulfill({ status: 500, json: { error: "Platte voll" } }) : r.continue());

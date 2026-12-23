@@ -1,8 +1,10 @@
 //! Where a finished audiobook goes: path templates with optional parts, existing folders under
 //! another spelling, atomic moves. Template: `{field}`, `{field:2}` (zero-padded numbers), `[ … ]` optional.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use serde_json::Value;
 use unicode_normalization::UnicodeNormalization;
@@ -183,36 +185,96 @@ pub fn reuse_existing(root: &Path, folder: &Path) -> PathBuf {
     reuse_existing_where(root, folder, &|_| true)
 }
 
-/// `reuse_existing`, taking only folders whose name `fit` accepts.
-pub fn reuse_existing_where(root: &Path, folder: &Path, fit: &dyn Fn(&str) -> bool) -> PathBuf {
-    let Ok(rel) = folder.strip_prefix(root) else {
-        return folder.to_path_buf();
-    };
-    let mut current = root.to_path_buf();
-    for part in rel.iter().map(|p| p.to_string_lossy().into_owned()) {
-        let mut target = current.join(&part);
-        if !target.is_dir() {
-            let keys = folder_keys(&part);
-            let mut existing: Vec<String> = std::fs::read_dir(&current)
-                .map(|rd| {
-                    rd.flatten()
-                        .map(|e| e.file_name().to_string_lossy().into_owned())
-                        .filter(|d| !d.starts_with(['.', '_']) && current.join(d).is_dir() && fit(d))
-                        .collect()
-                })
-                .unwrap_or_default();
-            existing.sort();
-            let found = existing
-                .iter()
-                .find(|d| folder_keys(d).0 == keys.0)
-                .or_else(|| existing.iter().find(|d| folder_keys(d).1 == keys.1));
-            if let Some(m) = found {
-                target = current.join(m);
-            }
+/// `reuse_existing`, taking only folders that `fit` accepts.
+pub fn reuse_existing_where(root: &Path, folder: &Path, fit: &dyn Fn(&Path) -> bool) -> PathBuf {
+    Shelf::default().reuse(root, folder, fit)
+}
+
+/// What stands in the directories that were asked about, each read once and found by `folder_keys`: a plan for a
+/// whole library asks about the same folders over and over, and every question to a share takes its time.
+#[derive(Default)]
+pub struct Shelf {
+    listings: RefCell<HashMap<PathBuf, Rc<Listing>>>,
+    dirs: RefCell<HashMap<PathBuf, bool>>,
+}
+
+#[derive(Default)]
+struct Listing {
+    /// by name; the kind came with the directory, None: a link or unknown – asked when it matters
+    entries: Vec<(String, Option<bool>)>,
+    joined: HashMap<String, Vec<usize>>,
+    words: HashMap<String, Vec<usize>>,
+}
+
+impl Shelf {
+    fn listing(&self, dir: &Path) -> Rc<Listing> {
+        if let Some(known) = self.listings.borrow().get(dir) {
+            return known.clone();
         }
-        current = target;
+        let mut l = Listing::default();
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            l.entries = rd
+                .flatten()
+                .map(|e| {
+                    let kind = e.file_type().ok().filter(|t| !t.is_symlink()).map(|t| t.is_dir());
+                    (e.file_name().to_string_lossy().into_owned(), kind)
+                })
+                .collect();
+        }
+        l.entries.sort();
+        for (i, (name, _)) in l.entries.iter().enumerate() {
+            let (joined, words) = folder_keys(name);
+            l.joined.entry(joined).or_default().push(i);
+            l.words.entry(words).or_default().push(i);
+        }
+        let l = Rc::new(l);
+        self.listings.borrow_mut().insert(dir.to_path_buf(), l.clone());
+        l
     }
-    current
+
+    fn is_dir(&self, path: &Path) -> bool {
+        if let Some(known) = self.dirs.borrow().get(path) {
+            return *known;
+        }
+        let is = path.is_dir();
+        self.dirs.borrow_mut().insert(path.to_path_buf(), is);
+        is
+    }
+
+    /// Whatever in `dir` is spelled like `name` (case, umlauts, punctuation) and `fit` accepts.
+    pub fn spelled(&self, dir: &Path, name: &str, fit: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
+        let l = self.listing(dir);
+        let same = l.joined.get(&folder_keys(name).0)?;
+        same.iter().map(|&i| dir.join(&l.entries[i].0)).find(|p| fit(p))
+    }
+
+    /// Swap in folders below `root` that already exist under another spelling, part by part.
+    pub fn reuse(&self, root: &Path, folder: &Path, fit: &dyn Fn(&Path) -> bool) -> PathBuf {
+        let Ok(rel) = folder.strip_prefix(root) else {
+            return folder.to_path_buf();
+        };
+        let mut current = root.to_path_buf();
+        for part in rel.iter().map(|p| p.to_string_lossy().into_owned()) {
+            let mut target = current.join(&part);
+            if !self.is_dir(&target) {
+                let keys = folder_keys(&part);
+                let l = self.listing(&current);
+                let among = |same: Option<&Vec<usize>>| {
+                    same.into_iter().flatten().find_map(|&i| {
+                        let (name, kind) = &l.entries[i];
+                        let path = current.join(name);
+                        let folder = !name.starts_with(['.', '_']) && kind.unwrap_or_else(|| self.is_dir(&path));
+                        (folder && fit(&path)).then_some(path)
+                    })
+                };
+                if let Some(found) = among(l.joined.get(&keys.0)).or_else(|| among(l.words.get(&keys.1))) {
+                    target = found;
+                }
+            }
+            current = target;
+        }
+        current
+    }
 }
 
 /// `Titel` -> `Titel (2)` if the folder already holds an audiobook.
@@ -383,6 +445,33 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&disk);
         let _ = std::fs::remove_dir_all(&ram);
+    }
+
+    #[test]
+    fn folders_there_under_another_spelling_are_reused() {
+        let root = std::env::temp_dir().join(format!("hw-shelf-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for d in ["Jürgen Muster/Die Reihe", "_Anna Autorin", "Echt/Ziel"] {
+            std::fs::create_dir_all(root.join(d)).unwrap();
+        }
+        std::fs::write(root.join("Datei Autor"), b"x").unwrap();
+        std::os::unix::fs::symlink(root.join("Echt"), root.join("Vera Verweis")).unwrap();
+        let shelf = Shelf::default();
+        for (wanted, got) in [
+            ("juergen muster/die reihe/01", "Jürgen Muster/Die Reihe/01"),
+            ("Muster, Jürgen/Neu", "Jürgen Muster/Neu"),
+            ("vera verweis/ziel", "Vera Verweis/Ziel"),
+            // hidden folders and files are no folders of authors
+            ("Anna Autorin", "Anna Autorin"),
+            ("datei autor", "datei autor"),
+        ] {
+            assert_eq!(
+                shelf.reuse(&root, &root.join(wanted), &|_| true),
+                root.join(got),
+                "{wanted}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

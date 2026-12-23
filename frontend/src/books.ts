@@ -84,6 +84,9 @@ const books = {
   ratings: null as LibraryRatings | null,    // fetching Audible's ratings of the library        // the library check (progress and findings)
   checkTimer: undefined as number | undefined,
   libRefresh: undefined as number | undefined,
+  libStale: false,                            // the library changed while it was not on screen
+  libMisses: 0,                               // rounds in a row in which the list or the numbers could not be loaded
+  libRetry: undefined as number | undefined,  // the timer of the next round
   libSpares: [] as string[],                  // "Doppelt": the copies Hörwerk suggests deleting (the better one stays)
   libCleanup: [] as string[],                 // "Doppelt": second files and leftovers inside books' folders
   libMatch: 0,                                // how many books match the search and the filter
@@ -217,13 +220,56 @@ onLive("progress", showProgress);
 /** The library changed: the list and the tidy-up numbers follow together (a corrected book replaces the old one
  *  without changing the count – the tiles used to keep the old number); a burst of changes is loaded once. */
 function refreshLibrary(st: LibraryStats): void {
-  if (books.filter !== "library" || $("#viewBooks").hidden || st.scanning) return;
+  if (!libraryShown()) { books.libStale = true; return; }          // loaded when it is looked at again
+  if (st.scanning) return;                                          // the end of the scan says it again
   clearTimeout(books.libRefresh);
   books.libRefresh = setTimeout(() => {
+    if (!libraryShown()) { books.libStale = true; return; }          // left meanwhile
     loadLibraryBooks();
     if (IS_ADMIN) loadCheck();
   }, 2000);                           // while the background round works through books, its own polling shows them
 }
+
+function libraryShown(): boolean {
+  return books.filter === "library" && !$("#viewBooks").hidden;
+}
+
+// The list and the tidy-up numbers that could not be loaded (a proxy that answers for the server while it is away) are
+// loaded again by themselves: after 3, 6, 12 … 60 s, one timer for both, and said only after the third miss in a row.
+const libraryFailed = new Set<"list" | "check">();
+
+function libraryLoaded(part: "list" | "check"): void {
+  libraryFailed.delete(part);
+  if (libraryFailed.size) return;
+  clearTimeout(books.libRetry);
+  books.libRetry = undefined;
+  books.libMisses = 0;
+}
+
+function libraryMissed(part: "list" | "check", e: unknown): void {
+  if (isSuperseded(e)) return;                      // a newer request is on its way: no miss
+  libraryFailed.add(part);
+  if (books.libRetry !== undefined) return;         // a round is waiting already
+  books.libMisses += 1;
+  if (books.libMisses === 3) toast(errMsg(e), true);
+  books.libRetry = setTimeout(reloadLibrary, Math.min(60_000, 1500 * 2 ** books.libMisses));
+}
+
+/** List and numbers again, now – or, while another page is on screen, when the library is looked at next. */
+function reloadLibrary(): void {
+  clearTimeout(books.libRetry);
+  books.libRetry = undefined;
+  if (!libraryShown()) { books.libStale = true; return; }
+  books.libStale = false;
+  void loadLibraryBooks();
+  if (IS_ADMIN) void loadCheck();
+}
+
+/** The connection or the tab is back: what waits for its next try, or changed meanwhile, is not kept waiting. */
+function catchUpLibrary(): void {
+  if (libraryShown() && (books.libStale || books.libRetry !== undefined)) reloadLibrary();
+}
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") catchUpLibrary(); });
 
 onLive("library", (st) => {
   renderLibraryStats(st);
@@ -231,7 +277,7 @@ onLive("library", (st) => {
   if (books.filter === "unconverted" && !st.scanning) loadUnconverted();
 });
 document.addEventListener("livechange", (e) => {
-  if ((e as CustomEvent<boolean>).detail) clearTimeout(books.timer); else { pollBooks(); loadLibraryStats(); }
+  if ((e as CustomEvent<boolean>).detail) { clearTimeout(books.timer); catchUpLibrary(); } else { pollBooks(); loadLibraryStats(); }
 });
 
 function renderBooks(): void {
@@ -274,7 +320,11 @@ function renderBooks(): void {
   const clear = $("#clearBooksBtn");
   clear.hidden = books.filter !== "all" || !d.jobs.some((j) => j.status === "done");
   clear.textContent = books.hideDone ? t("Fertige einblenden") : t("Fertige ausblenden");
-  if (books.filter === "library" && list.dataset.view === "library") return;
+  if (books.filter === "library" && list.dataset.view === "library") {
+    if (books.libStale) reloadLibrary();           // what changed while another page was on screen
+    return;
+  }
+  books.libStale = false;                          // a list built anew is loaded anew
   const y = window.scrollY;                          // a rebuild (live update) keeps the place on the page
   queueMicrotask(() => { if (window.scrollY !== y) window.scrollTo(0, y); });
   list.replaceChildren();
@@ -369,7 +419,7 @@ async function clearTrouble(jobs: AudiobookJob[]): Promise<void> {
 // ------------------------------------------------------------------------- //
 interface Trickle { on: boolean; left: number }
 interface LibraryBook {
-  path: string; title: string; authors: string[]; names?: string[]; series: string | null;
+  path: string; title: string; authors: string[]; narrators?: string[]; names?: string[]; series: string | null;
   series_position: string | null; asin: string | null; format: string; files: number; mtime?: number; cover?: boolean; cover_v?: number;
   rating?: number; ratings?: number;
   unabridged?: boolean;               // "(Ungekürzt)" stood behind the title
@@ -392,6 +442,7 @@ interface LibraryCheck {
   chapters?: BatchStatus;
   /** missing details of many books added on the server, one after the other */
   enrich?: BatchStatus;
+  folders?: FolderRun;
 }
 
 /** The sort keys of the library, short, each with the sort word for ascending / descending (a "-" in front reverses).
@@ -451,7 +502,7 @@ function renderLibrary(list: HTMLElement): void {
       for (const b of view.querySelectorAll("button")) b.setAttribute("aria-pressed", String(b === view.children[key === "regal" ? 0 : 1]));
     } }, icon(ico)));
   }
-  list.append(el("li", { class: "lib-search" }, icon("search"), q, sort, view),
+  list.append(el("li", { class: "lib-search" }, icon("search"), q, view, sort),
     ...(IS_ADMIN ? [el("li", { class: "lib-tiles", id: "libTiles" }), el("li", { class: "lib-bar", id: "libBar", hidden: true })] : []), el("li", { class: "lib-wrap" }, rows));
   updateLibBar();
   if (IS_ADMIN) loadCheck();
@@ -459,17 +510,55 @@ function renderLibrary(list: HTMLElement): void {
 }
 
 async function loadLibraryBooks(target = document.getElementById("libRows")): Promise<void> {
-  // the list on screen: placeholders, and "Erneut versuchen" in its place when it cannot be loaded
-  if (target) { await loadList(target, fetchLibraryBooks, { count: 6 }); return; }
-  try { await fetchLibraryBooks(); } catch (e) { if (!isSuperseded(e)) toast(errMsg(e), true); }
+  const load = async (): Promise<void> => {
+    try { await fetchLibraryBooks(); libraryLoaded("list"); } catch (e) { libraryMissed("list", e); throw e; }
+  };
+  if (!target) { await load().catch(() => { /* counted, tried again */ }); return; }
+  // Another task or search: what belongs to the one before goes at once – nothing of it may be ticked or counted
+  // under the new heading. The same list again keeps its rows while it loads.
+  const what = `${books.libIssue}\n${books.libQuery}`;
+  const fresh = target.dataset.shows !== undefined && target.dataset.shows !== what;
+  target.dataset.shows = what;
+  if (fresh) {
+    books.libMatch = 0;
+    books.libSpares = [];
+    books.libCleanup = [];
+    updateLibBar();
+    renderTiles();
+  }
+  // tried again by itself: the message stays in place until the books are there, no flicker of placeholders
+  if (!fresh && target.dataset.state === "error") {
+    await load().then(() => { target.dataset.state = "ok"; }, () => { /* counted, tried again */ });
+    return;
+  }
+  // quiet: a failure with books on screen is tried again, and only said when it lasts
+  await loadList(target, load, { count: 6, fresh, quiet: true });
+}
+
+/** Ticked books that left the list (filed elsewhere, settled, deleted) are no longer ticked: an action must not hit a
+ *  book that is not there to be seen. A tick beyond the rows loaded so far is checked against all matches. */
+async function dropGonePicks(res: { total: number; books: LibraryBook[] }): Promise<void> {
+  const picked = [...books.libPicked];
+  if (!picked.length) return;
+  let there = new Set(res.books.map((b) => b.path));
+  if (res.total > res.books.length && picked.some((p) => !there.has(p))) {
+    try { there = new Set((await api<{ paths: string[] }>("GET", libraryUrl({ ids: true }), undefined, { key: "library-picked" })).paths); } catch { return; }
+  }
+  for (const p of picked) if (!there.has(p)) books.libPicked.delete(p);
+  updateLibBar();
 }
 
 async function fetchLibraryBooks(): Promise<void> {
+  const issue = books.libIssue, query = books.libQuery;
   const res = await api<{ total: number; books: LibraryBook[]; spares?: string[]; cleanup?: string[] }>("GET",
     libraryUrl(), undefined, { key: "library" });
   // the whole library only: a search or an open task ("Kapitel 338") is not the number on the tab
-  if (!books.libQuery && !books.libIssue) books.libTotal = res.total;
+  if (!query && !issue) setLibTotal(res.total);
   books.libMatch = res.total;
+  // the list is newer than the number on its tile: both say the same
+  const tile = !query && books.check?.tiles.find((x) => x.key === issue);
+  if (tile && tile.count !== res.total) { tile.count = res.total; renderTiles(); }
+  void dropGonePicks(res);
   const had = books.libSpares.length + books.libCleanup.length;
   books.libSpares = res.spares || [];
   books.libCleanup = res.cleanup || [];
@@ -614,8 +703,8 @@ function coverVersion(b: LibraryBook): string {
 /** A library book as the detail column knows books: title, author, series, the cover from its folder – and, with an ASIN, the shop's details. */
 function libraryAsBook(b: LibraryBook): Book {
   return {
-    asin: b.asin, title: b.title || b.path, authors: b.authors || [], series: b.series, series_position: b.series_position,
-    cover_url: b.cover ? `/api/library/cover?path=${encodeURIComponent(b.path)}&v=${encodeURIComponent(coverVersion(b))}` : null,
+    asin: b.asin, title: b.title || b.path, authors: b.authors || [], narrators: b.narrators || [], series: b.series, series_position: b.series_position,
+    cover_url: b.cover ? `/api/library/cover?w=600&path=${encodeURIComponent(b.path)}&v=${encodeURIComponent(coverVersion(b))}` : null,
     format_type: b.unabridged ? "unabridged" : undefined,
     source: b.asin ? "audible" : "library", owned: { path: b.path, title: b.title, authors: b.authors || [], why: "", count: 1 },
   };
@@ -780,7 +869,7 @@ function renderLibraryStats(st: LibraryStats): void {
   if (!st.scanning && books.unconverted && books.unconverted.length !== st.other) loadUnconverted();
   // without live updates (polled): the number of books is the sign that something changed
   if (books.libTotal !== st.books) {
-    books.libTotal = st.books;
+    setLibTotal(st.books);
     refreshLibrary(st);
   }
   $("#libraryInfo").replaceChildren(
@@ -788,6 +877,13 @@ function renderLibraryStats(st: LibraryStats): void {
       el("span", {}, st.scanning ? t("Wird eingelesen …") : `${st.books}` + (st.other ? " " + t("(davon {n} als MP3 & Co.)", { n: st.other }) : "")), el("span", {})),
     el("div", { class: "kv" }, el("span", {}, t("Eingelesen")), el("span", {}, fmtAgo(st.last_scan)), el("span", {})),
     el("div", { class: "muted small" }, t("Neue Funde werden mit der Bibliothek abgeglichen – in der Suche und vor dem Ablegen.")));
+}
+
+/** The number on the tab "Bibliothek" – also while another tab is open. */
+function setLibTotal(n: number): void {
+  if (books.libTotal === n) return;
+  books.libTotal = n;
+  if (books.data) renderFilter(books.data);
 }
 
 /** Delete desc.txt/reader.txt where metadata.json has everything (after a preview). */
@@ -909,11 +1005,15 @@ function bookCard(j: AudiobookJob): HTMLLIElement {
   const li = el("li", { class: "book " + j.status, "data-job": j.id });
   const m = j.match;
   const own = j.status === "review" || !m?.cover_url ? ownCoverUrl(j) : null;
+  // corrected in bulk and right already: nothing was filed and no match kept – title and cover are the book's own
+  const kept = !m && j.status === "done" && j.origin === "library" && !j.dest;
+  const title = m?.title || (kept && (j.hints?.title || j.name)) || j.rel;
   const head = el("div", { class: "book-head" },
-    own ? coverFor(own, ...jobCoverText(j)) : m?.cover_url ? coverFor(m.cover_url, ...jobCoverText(j)) : coverArt(...jobCoverText(j)),
+    kept ? libraryCover(j.rel, title, j.hints?.author || "")
+      : own ? coverFor(own, ...jobCoverText(j)) : m?.cover_url ? coverFor(m.cover_url, ...jobCoverText(j)) : coverArt(...jobCoverText(j)),
     el("div", { class: "book-main" },
       el("div", { class: "book-title" },
-        el("span", { class: "name", title: j.source }, m?.title ? m.title : j.rel),
+        el("span", { class: "name", title: j.source }, title),
         el("span", { class: "badge " + j.status }, statusText(j))),
       m?.title ? el("div", { class: "book-sub" }, [
         (m.authors || []).join(", "),
@@ -927,6 +1027,7 @@ function bookCard(j: AudiobookJob): HTMLLIElement {
       j.status === "done" && j.dest && !(j.message || "").includes(j.dest.split("/").pop() || j.dest)
         ? el("div", { class: "book-dest" }, "→ ", el("code", {}, j.dest)) : null,
       j.status === "failed" && j.dest ? el("div", { class: "book-dest" }, "Originale: ", el("code", {}, j.dest)) : null,
+      kept ? el("div", { class: "book-dest" }, el("code", {}, j.rel)) : null,
     ),
   );
   li.append(head);
@@ -1359,6 +1460,7 @@ async function loadCheck(): Promise<void> {
   try {
     const renaming = !!books.check?.chapters?.running;
     const enriching = !!books.check?.enrich?.running;
+    const moving = !!books.check?.folders?.running;
     books.check = await api<LibraryCheck>("GET", "/api/library/check", undefined, { key: "libcheck" });
     const ch = books.check.chapters;
     if (renaming && ch && !ch.running) {
@@ -1370,26 +1472,34 @@ async function loadCheck(): Promise<void> {
       toast(t("{n} Angaben ergänzt", { n: en.changed }));
       if (en.failed) toast(plural(en.failed, t("1 Hörbuch ließ sich nicht ergänzen – Details im Protokoll"), t("{n} Hörbücher ließen sich nicht ergänzen – Details im Protokoll", { n: en.failed })), true);
     }
+    const run = books.check.folders;
+    if (run?.running && $<HTMLDialogElement>("#foldersDialog").dataset.run) showFolderRun(run);
+    if (moving && run && !run.running) folderRunEnded(run);
     books.ratings = await api<LibraryRatings>("GET", "/api/library/ratings", undefined, { key: "libratings" });
     renderTiles();
     clearTimeout(books.checkTimer);
     const going = (): boolean => !!books.check?.running || !!books.ratings?.running || !!books.check?.autofix.running
-      || !!books.check?.chapters?.running || !!books.check?.enrich?.running;
+      || !!books.check?.chapters?.running || !!books.check?.enrich?.running || !!books.check?.folders?.running;
     if (going()) {
+      const movingNow = !!books.check?.folders?.running;
       books.checkTimer = setTimeout(async () => {
         await loadCheck();
-        loadLibraryBooks();                                      // the numbers (and the books) change as it goes
-      }, going() && books.check?.autofix.running ? 8000 : 4000);
+        // the numbers (and the books) change as it goes – but moving reloads the list once, at its end
+        if (!movingNow) loadLibraryBooks();
+      }, movingNow ? 1500 : books.check?.autofix.running ? 8000 : 4000);
     }
-  } catch (e) { toast(errMsg(e), true); }
+    libraryLoaded("check");
+  } catch (e) { libraryMissed("check", e); }       // tried again by itself – a run of moves is followed to its end that way, too
 }
 
 function renderTiles(): void {
   const box = document.getElementById("libTiles");
   const c = books.check;
   if (!box || !c) return;
-  const busy = c.running || !!books.ratings?.running || c.autofix.running || !!c.chapters?.running || !!c.enrich?.running;
-  const status = c.chapters?.running ? t("Benennt Kapitel um {done}/{total}", { done: c.chapters.done, total: c.chapters.total })
+  const busy = c.running || !!books.ratings?.running || c.autofix.running || !!c.chapters?.running || !!c.enrich?.running
+    || !!c.folders?.running;
+  const status = c.folders?.running ? t("Verschiebt Ordner {done}/{total}", { done: c.folders.done, total: c.folders.total })
+    : c.chapters?.running ? t("Benennt Kapitel um {done}/{total}", { done: c.chapters.done, total: c.chapters.total })
     : c.enrich?.running ? t("Ergänzt {done}/{total}", { done: c.enrich.done, total: c.enrich.total })
     : c.running ? t("Prüft {done}/{total}", { done: c.done, total: c.total })
     : c.autofix.running ? t("Ordnet zu {done}/{total}", { done: c.autofix.done, total: c.autofix.total })
@@ -1452,9 +1562,10 @@ function renderTiles(): void {
         plural(books.libCleanup.length, t("Doppelte Dateien & Reste entfernen (1)"), t("Doppelte Dateien & Reste entfernen ({n})", { n: books.libCleanup.length }))) : null,
       el("span", { class: "muted small" }, t("Von zwei Fassungen bleibt die vollständigere: M4B, mit Audible-Verknüpfung, mit Cover, in besserem Zustand, die neuere. Doppelte Dateien und Reste von Programmen (.tmp, .part, accessTest) können aus dem Ordner – das Hörbuch bleibt.")))
     : null;
-  const folderGuide = books.libIssue === "folders" && openTile && openTile.count > 0
+  const folderGuide = books.libIssue === "folders" && (c.folders?.running || (openTile && openTile.count > 0))
     ? el("div", { class: "tiles-guided" },
-      el("button", { type: "button", class: "btn small primary", onclick: () => { void previewFolders(); } }, icon("check"), t("Vorschau ansehen …")),
+      el("button", { type: "button", class: "btn small primary", onclick: () => { void previewFolders(); } }, icon("check"),
+        c.folders?.running ? t("Fortschritt ansehen …") : t("Vorschau ansehen …")),
       el("span", { class: "muted small" }, t("Nichts wird von selbst verschoben: Erst siehst du, wo jedes Buch liegt und wohin es käme.")))
     : null;
   // nothing to tidy up and nothing running: no box at all
@@ -1489,7 +1600,7 @@ function updateLibBar(): void {
       tick(true);
       updateLibBar();
     } catch (e) { toast(errMsg(e), true); }
-  } }, icon("check"), t("Alle ({n})", { n: books.libMatch }));
+  } }, icon("check"), plural(books.libMatch, t("Das Buch auswählen"), t("Alle {n} auswählen", { n: books.libMatch })));
   // nothing ticked: the bar (with "Alle") only while a task is open – a tidy library shows no bar
   bar.hidden = !n && (!books.libMatch || !books.libIssue);
   if (!n) { bar.replaceChildren(all); return; }
@@ -1618,6 +1729,36 @@ async function deleteSelected(): Promise<void> {
 
 interface FolderMove { path: string; target: string; title: string; reasons: string[]; conflict: { code: string; other: string } | null }
 
+/** Books moving (or the last run of it): the server moves them one after the other, also with the page closed. */
+interface FolderRun { running: boolean; done: number; total: number; moved: number; failed: number; errors: { path: string; error: string }[] }
+
+/** How a run of moves is shown: in the open dialog while it goes, the result when it ends. */
+function showFolderRun(run: FolderRun): void {
+  const d = $<HTMLDialogElement>("#foldersDialog");
+  d.dataset.run = "1";
+  $("#foldersProblems").replaceChildren();
+  $<HTMLButtonElement>("#foldersApply").hidden = true;
+  $("#foldersCancel").textContent = t("Schließen");
+  const bar = el("progress", { max: run.total, value: run.done, "aria-label": t("Verschieben") });
+  $("#foldersBody").replaceChildren(el("li", { class: "folder-run", role: "status" },
+    el("b", {}, t("{done} von {total} verschoben", { done: run.done, total: run.total })), bar,
+    el("p", { class: "muted small" }, t("Du kannst das Fenster schließen: Es geht im Hintergrund weiter."))));
+}
+
+/** A run of moves ended: say what came of it, once, and load list and tiles again. */
+function folderRunEnded(run: FolderRun): void {
+  const d = $<HTMLDialogElement>("#foldersDialog");
+  if (run.moved) toast(plural(run.moved, t("1 Buch verschoben"), t("{n} Bücher verschoben", { n: run.moved })));
+  const problems = run.errors.map((f) => `${f.path}: ${f.error}`);
+  if (d.open && d.dataset.run) {
+    if (problems.length) void previewFolders([], problems);
+    else d.close();
+  } else if (run.failed) {
+    toast(plural(run.failed, t("1 Buch ließ sich nicht verschieben – Details im Protokoll"), t("{n} Bücher ließen sich nicht verschieben – Details im Protokoll", { n: run.failed })), true);
+  }
+  loadLibraryBooks();
+}
+
 /** A sentence that names a folder: the folder stands as its own element (it is what somebody called it, not text of the app). */
 function withPath(text: string, path: string): (string | Node)[] {
   const at = path ? text.indexOf(path) : -1;
@@ -1629,24 +1770,31 @@ function folderConflict(c: { code: string; other: string }): string {
   if (c.code === "same") return t("Ein anderes Buch soll an dieselbe Stelle: {path}", { path: c.other });
   if (c.code === "nested") return t("Im Ordner liegt noch ein anderes Buch: {path}", { path: c.other });
   if (c.code === "inside") return t("Das Ziel liegt im Ordner selbst");
+  if (c.code === "swapped") return t("In den Angaben sind Autor und Titel vertauscht – erst neu zuordnen");
   return t("Der Ordner ist eine Verknüpfung");
 }
 
-/** The preview of the task "Ordner": old and new place of every book (or of the chosen ones); what is ticked moves
- *  when the button is pressed, and only there – a conflict is named and cannot be ticked. */
+/** The preview of the task "Ordner": old and new place of every book (or of the chosen ones), what cannot move first;
+ *  what is ticked moves when the button is pressed, and only there. While books move, how far that is instead. */
 async function previewFolders(only: string[] = [], problems: string[] = []): Promise<void> {
   const d = $<HTMLDialogElement>("#foldersDialog");
   const list = $("#foldersBody");
   const go = $<HTMLButtonElement>("#foldersApply");
   let shown: FolderMove[] = [];
-  const picked = (): FolderMove[] => shown.filter((m) => list.querySelector<HTMLInputElement>(`input[value="${CSS.escape(m.path)}"]`)?.checked);
+  const boxes = (): HTMLInputElement[] => [...list.querySelectorAll<HTMLInputElement>(".folder-move input:not(:disabled)")];
+  const picked = (): FolderMove[] => shown.filter((m) => boxes().some((b) => b.checked && b.value === m.path));
   const count = (): void => {
     const n = picked().length;
     go.disabled = !n;
     go.textContent = n ? plural(n, t("1 Buch verschieben"), t("{n} Bücher verschieben", { n })) : t("Verschieben");
+    const all = list.querySelector<HTMLInputElement>(".folder-all input");
+    if (all) { all.checked = n === boxes().length; all.indeterminate = n > 0 && n < boxes().length; }
   };
+  delete d.dataset.run;
+  go.hidden = false;
   go.disabled = true;
   go.textContent = t("Verschieben");
+  $("#foldersCancel").textContent = t("Abbrechen");
   $("#foldersProblems").replaceChildren(...problems.map((p) => el("p", { class: "err" }, p)));
   list.replaceChildren();
   if (!d.open) d.showModal();
@@ -1655,31 +1803,61 @@ async function previewFolders(only: string[] = [], problems: string[] = []): Pro
     if (!moves.length) return;
     go.disabled = true;                              // a second click moves nothing twice
     try {
-      const res = await api<{ moved: { path: string }[]; failed: { path: string; error: string }[] }>("POST", "/api/library/folders", { moves });
-      if (res.moved.length) toast(plural(res.moved.length, t("1 Buch verschoben"), t("{n} Bücher verschoben", { n: res.moved.length })));
+      const res = await api<{ moved: { path: string }[]; failed: { path: string; error: string }[]; running: boolean; done: number; total: number }>("POST", "/api/library/folders", { moves });
       books.libPicked.clear();
       updateLibBar();
+      if (res.running) {
+        // it takes longer: the tiles and this window show how far it is, one reload at the end (see loadCheck)
+        const run: FolderRun = { running: true, done: res.done, total: res.total, moved: res.moved.length, failed: res.failed.length, errors: res.failed };
+        if (books.check) books.check.folders = run;
+        showFolderRun(run);
+        renderTiles();
+        loadCheck();
+        return;
+      }
+      if (res.moved.length) toast(plural(res.moved.length, t("1 Buch verschoben"), t("{n} Bücher verschoben", { n: res.moved.length })));
       loadLibraryBooks();
       loadCheck();
       if (res.failed.length) await previewFolders(only, res.failed.map((f) => `${f.path}: ${f.error}`));
       else d.close();
     } catch (e) { toast(errMsg(e), true); count(); }
   };
+  const row = (m: FolderMove): HTMLLIElement => {
+    const box = el("input", { type: "checkbox", value: m.path });
+    box.checked = !m.conflict;
+    box.disabled = !!m.conflict;
+    box.addEventListener("change", count);
+    const why = m.reasons.map((r) => findingText("folder_" + r)).filter(Boolean).join(" · ");
+    return el("li", { class: "folder-move" + (m.conflict ? " blocked" : "") },
+      el("label", { class: "check" }, box, el("b", {}, m.title || m.path)),
+      el("dl", {}, el("dt", {}, t("Jetzt")), el("dd", { class: "user-text" }, m.path),
+        m.target ? [el("dt", {}, t("Neu")), el("dd", { class: "user-text" }, m.target)] : null),
+      el("p", { class: "muted small" }, why),
+      m.conflict ? el("p", { class: "err small" }, ...withPath(folderConflict(m.conflict), m.conflict.other)) : null,
+      m.conflict?.code === "swapped" ? el("button", { type: "button", class: "btn small", onclick: () => {
+        d.close();
+        void correctLibraryBook({ path: m.path, title: m.title } as LibraryBook);
+      } }, icon("pencil"), t("Neu zuordnen")) : null);
+  };
   await loadList(list, async () => {
-    const res = await api<{ items: FolderMove[] }>("GET", "/api/library/folders", undefined, { key: "folders" });
+    const res = await api<{ items: FolderMove[]; run?: FolderRun }>("GET", "/api/library/folders", undefined, { key: "folders" });
+    if (res.run) {
+      showFolderRun(res.run);
+      if (books.check) books.check.folders = res.run;
+      loadCheck();
+      return;
+    }
     shown = only.length ? res.items.filter((m) => only.includes(m.path)) : res.items;
-    list.replaceChildren(...shown.map((m) => {
-      const box = el("input", { type: "checkbox", value: m.path });
-      box.checked = !m.conflict;
-      box.disabled = !!m.conflict;
-      box.addEventListener("change", count);
-      const why = m.reasons.map((r) => findingText("folder_" + r)).filter(Boolean).join(" · ");
-      return el("li", { class: "folder-move" + (m.conflict ? " blocked" : "") },
-        el("label", { class: "check" }, box, el("b", {}, m.title || m.path)),
-        el("dl", {}, el("dt", {}, t("Jetzt")), el("dd", { class: "user-text" }, m.path), el("dt", {}, t("Neu")), el("dd", { class: "user-text" }, m.target)),
-        el("p", { class: "muted small" }, why),
-        m.conflict ? el("p", { class: "err small" }, ...withPath(folderConflict(m.conflict), m.conflict.other)) : null);
-    }));
+    const blocked = shown.filter((m) => m.conflict);
+    const free = shown.filter((m) => !m.conflict);
+    const all = el("input", { type: "checkbox" });
+    all.addEventListener("change", () => { for (const b of boxes()) b.checked = all.checked; count(); });
+    list.replaceChildren(...[
+      blocked.length ? el("li", { class: "folder-note muted small" }, t("Diese Bücher bleiben vorerst, wo sie sind – bei jedem steht, warum. Ist das behoben, lassen sie sich verschieben. Mit „Passt so“ in der Liste bleiben sie für immer, wo sie sind.")) : null,
+      ...blocked.map(row),
+      free.length > 1 ? el("li", { class: "folder-all" }, el("label", { class: "check" }, all, el("span", {}, t("Alle {n} auswählen", { n: free.length })))) : null,
+      ...free.map(row),
+    ].filter((x): x is HTMLLIElement => !!x));
     if (!shown.length) list.replaceChildren(el("li", { class: "empty" }, t("Hier gibt es nichts mehr aufzuräumen.")));
     count();
   }, { count: 3 });
@@ -1745,17 +1923,21 @@ async function enrichAllShown(): Promise<void> {
   try {
     const res = await api<{ paths: string[] }>("GET", libraryUrl({ ids: true }));
     if (!res.paths.length) return;
-    await previewEnrich(res.paths.map((path) => ({ path, title: path.split("/").pop() || path })));
+    await previewEnrich(res.paths.map((path) => ({ path, title: path.split("/").pop() || path })), books.libIssue === "match");
   } catch (e) { toast(errMsg(e), true); }
 }
 
 /** What Hörwerk can add to the chosen books where it is sure about the edition – one click adds it to all. Where it is
  *  not sure, its best candidate is shown and can be taken over book by book; the rest can be left as it is. */
-async function previewEnrich(items: { path: string; title: string }[]): Promise<void> {
+async function previewEnrich(items: { path: string; title: string }[], matching = false): Promise<void> {
   const d = $<HTMLDialogElement>("#enrichDialog");
   const body = $("#enrichBody");
   const apply = $<HTMLButtonElement>("#enrichApply");
   const settle = $<HTMLButtonElement>("#enrichSettle");
+  // named like the button that opened it ("Alle 3 zuordnen …" under "Zuordnung")
+  $("#enrichDialog h2").textContent = matching
+    ? plural(items.length, t("Das Buch zuordnen"), t("Alle {n} zuordnen", { n: items.length })) : t("Daten ergänzen");
+  apply.textContent = matching ? t("Zuordnen|Buch") : t("Ergänzen");
   apply.disabled = true;
   settle.hidden = true;
   const progress = el("p", { class: "muted" }, t("Suche die richtige Fassung …"));
@@ -1863,8 +2045,9 @@ async function previewChapters(items: { path: string; title: string }[]): Promis
   const apply = $<HTMLButtonElement>("#chaptersApply");
   apply.disabled = true;
   const progress = el("p", { class: "muted" }, t("Lade Vorschau …"));
+  const slow = el("p", { class: "muted small", role: "status", hidden: true }, t("Die Dateien werden gelesen – das kann eine Weile dauern."));
   const list = el("div", {});
-  body.replaceChildren(progress, list);
+  body.replaceChildren(progress, slow, list);
   if (!d.open) d.showModal();
   let stop = false;
   d.addEventListener("close", () => { stop = true; }, { once: true });
@@ -1887,6 +2070,7 @@ async function previewChapters(items: { path: string; title: string }[]): Promis
     const head = el("h3", {}, it.title);
     let rows: HTMLElement | null = null;
     let tools: HTMLElement | null = null;
+    const wait = setTimeout(() => { slow.hidden = false; }, 4000);      // a share can take a minute per book
     try {
       const plan = await api<ChapterPlan>("POST", "/api/library/chapters", { path: it.path, apply: false });
       if (stop) return;
@@ -1926,6 +2110,7 @@ async function previewChapters(items: { path: string; title: string }[]): Promis
         some = true;
       } else skip.add(it.path);
     } catch (e) { skip.add(it.path); head.append(" ", el("span", { class: "muted small" }, errMsg(e))); }
+    finally { clearTimeout(wait); slow.hidden = true; }
     list.append(el("section", { class: "chap-book" }, head, rows, tools));
     refresh();
   }

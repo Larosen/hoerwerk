@@ -220,6 +220,9 @@ Settings, presets, history, the audiobook list, the library index and all creden
 `/config/backups/hoerwerk-<weekday>.db` (the last seven days) – to restore, stop Hörwerk and put the copy in place as
 `hoerwerk.db`.
 
+`/config/covers` (pictures from the shops) and `/config/thumbs` (the covers of the library, made small for lists and the
+detail view, at most 256 MB) are caches: they can be deleted at any time and are filled again.
+
 **Backup, pinning a version, going back:** `/config` is all Hörwerk needs backed up (your audiobooks live in your own
 library share). Every version is its own image – `ghcr.io/larosen/hoerwerk:1.0.0` instead of `:latest` stays on that
 version (it still gets the weekly security rebuild); what changed is in the [changelog](../CHANGELOG.md). To go back, set

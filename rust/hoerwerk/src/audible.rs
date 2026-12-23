@@ -375,7 +375,7 @@ fn split_role(name: &str) -> (String, String) {
 /// What somebody did for a book without being its author.
 fn role_word() -> &'static rx::Regex {
     rx!(
-        r"(?i)(translator|übersetz|editor|herausgeb|hrsg|illustrat|foreword|vorwort|introduction|einleitung|adapt|bearbeit|contributor|afterword|nachwort)"
+        r"(?i)(translator|übersetz|editor|herausgeb|regisseur|regie\b|director|producer|produzent|hrsg|illustrat|foreword|vorwort|introduction|einleitung|adapt|bearbeit|contributor|afterword|nachwort)"
     )
 }
 
@@ -423,7 +423,7 @@ pub fn unseparated(list: &str) -> String {
 /// "Karl - Heinz Ott" has none. "" when nobody else is in it.
 pub fn strip_roles(list: &str) -> String {
     let role = rx!(
-        r"(?i)^(?:translat(?:or|ion)|übersetz(?:er|erin|ung)|editor|herausgeber(?:in)?|hrsg\.?|illustrat(?:or|orin|ion|ionen|ed)|illustrationen|foreword|vorwort|introduction|einleitung|adapter|adaptation|bearbeit(?:ung|er|erin)|contributor|afterword|nachwort)(?:\s*\(.*\))?$"
+        r"(?i)^(?:translat(?:or|ion)|übersetz(?:er|erin|ung)|editor|herausgeber(?:in)?|hrsg\.?|regisseur(?:in)?|regie|director|producer|produzent(?:in)?|illustrat(?:or|orin|ion|ionen|ed)|illustrationen|foreword|vorwort|introduction|einleitung|adapter|adaptation|bearbeit(?:ung|er|erin)|contributor|afterword|nachwort)(?:\s*\(.*\))?$"
     );
     let mut kept: Vec<String> = Vec::new();
     let mut changed = false;
@@ -446,10 +446,18 @@ pub fn strip_roles(list: &str) -> String {
     if changed { kept.join(", ") } else { list.to_string() }
 }
 
-/// A list of names (one per element) without the translators & co.; the list itself when nobody else is left.
+/// A list of names (one per element) without the translators & co.; when nobody else is left, the names without what
+/// is said about them ("Erika Muster - editor" is Erika Muster, not somebody of that whole name).
 pub fn without_roles(names: &[String]) -> Vec<String> {
     let kept: Vec<String> = names.iter().map(|n| strip_roles(n)).filter(|n| !n.is_empty()).collect();
-    if kept.is_empty() { names.to_vec() } else { kept }
+    if !kept.is_empty() {
+        return kept;
+    }
+    let bare = |n: &String| {
+        let name = split_role(n).0;
+        name.split_once(" (").map_or(name.clone(), |(n, _)| n.to_string())
+    };
+    names.iter().map(bare).collect()
 }
 
 pub fn series_position(seq: &Value) -> Value {
@@ -3557,6 +3565,27 @@ mod tests {
         ] {
             assert_eq!(strip_roles(got), want, "{got}");
         }
+    }
+
+    /// Seen in a library: the director of a radio play stood among its authors.
+    #[test]
+    fn a_director_is_no_author() {
+        let names = ["Anna Autorin", "Rolf Regie - Regisseur", "Petra Muster (Producer)"].map(String::from);
+        assert_eq!(split_authors(&names).0, ["Anna Autorin"]);
+        for list in [
+            "Anna Autorin, Rolf Regie - Regisseur",
+            "Rita Regie - Regisseurin, Anna Autorin",
+            "Anna Autorin & Rolf Regie (Regie)",
+        ] {
+            assert_eq!(super::strip_roles(list), "Anna Autorin", "{list}");
+        }
+    }
+
+    /// Nobody else is left: the name, without what is said about them.
+    #[test]
+    fn an_editor_alone_keeps_no_suffix() {
+        let names = ["Erika Muster - editor", "Max Beispiel (Herausgeber)"].map(String::from);
+        assert_eq!(super::without_roles(&names), ["Erika Muster", "Max Beispiel"]);
     }
 
     #[test]
