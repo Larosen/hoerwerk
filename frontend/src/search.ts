@@ -6,7 +6,6 @@
 const search = {
   sources: null as Sources | null,
   results: [] as Release[],
-  book: null as Book | null,
 };
 
 function fmtSize(bytes: number): string {
@@ -265,34 +264,11 @@ async function saveSources(): Promise<void> {
   if (lines.length) toast(lines.join(" · "), lines.some((l) => l.startsWith("✗")));
 }
 
-function surname(name: string | undefined): string {
-  const parts = (name || "").trim().split(/\s+/);
-  return parts[parts.length - 1] || "";
-}
-
-/** The shop title without the series remark it often carries – "Schneewittchen muss sterben (Ein Bodenstein-Kirchhoff-Krimi 4)"
- *  is "Schneewittchen muss sterben" in release names (the server does the same, see releases.clean_title). */
-function cleanTitle(title: string): string {
-  let s = title.split(/\s+/).join(" ").trim();
-  for (;;) {
-    const shorter = s.replace(/\s*[([][^()[\]]*[)\]]\s*$/, "")
-      .replace(/\s*[,:\-–—]\s*(?:band|bd|teil|folge|buch|book|vol|volume|nr)\.?\s*\d{1,3}\s*$/i, "").trim();
-    if (shorter === s || !/\p{L}|\d/u.test(shorter)) return s;
-    s = shorter;
-  }
-}
-
-/** The first search term for a book; when it stays unchanged, the server searches round by round with variants. */
-function bookQueries(b: Book): { query: string } {
-  return { query: `${surname((b.authors || [])[0])} ${cleanTitle(b.title)}`.trim() };
-}
-
 async function lookupBooks(e?: Event): Promise<void> {
   e?.preventDefault();
   const input = $<HTMLInputElement>("#searchQuery");
   const q = input.value.trim();
   if (!q) { input.focus(); return; }
-  clearBook();
   const btn = $<HTMLButtonElement>("#bookLookupBtn");
   try {
     const language = document.querySelector<HTMLInputElement>("#bookLang input:checked")?.value || "de";
@@ -404,26 +380,19 @@ function directSearch(): void {
   void lookupFree(q);
 }
 
-function clearBook(): void {
-  search.book = null;
-}
-
 interface LibraryHit { path: string; title: string; authors: string[]; format: string }
 interface SearchAnswer { results: Release[]; errors: string[]; resting?: string[]; queries?: string[]; library?: LibraryHit[]; asked?: string[]; skipped?: string[] }
 
-/** Releases at the indexers: for the picked book (term changeable), or – without a book – for the typed text. */
+/** Releases at the indexers for the typed text (the term above the results is changeable). */
 async function runSearch(e?: Event, free = false, everywhere = false): Promise<void> {
   e?.preventDefault();
   const q = (free ? $<HTMLInputElement>("#searchQuery") : $<HTMLInputElement>("#releaseQuery")).value.trim();
   if (!q) return;
-  if (free) clearBook();
   const go = $<HTMLButtonElement>("#searchGo");
   const lang = $<HTMLSelectElement>("#searchLang").value;
   store.set("searchLang", lang);
   try {
-    // while the term is still the suggested one, the server tries more spellings and broader terms if nothing fits
-    const book = search.book && q === bookQueries(search.book).query ? search.book : null;
-    const res = await api<SearchAnswer>("POST", "/api/search", { query: q, language: lang, book, everywhere },
+    const res = await api<SearchAnswer>("POST", "/api/search", { query: q, language: lang, everywhere },
       { key: "releasesearch", busy: t("Sucht …"), timeout: 120_000, button: go });
     search.results = res.results;
     renderResults();
@@ -539,16 +508,12 @@ async function sendResult(r: Release, btn: HTMLButtonElement): Promise<void> {
     if (!chosen) return;
     volumes = chosen;
   } else {
-    const owned = r.owned || search.book?.owned;
+    const owned = r.owned;
     if (owned && !(await confirmBox(t("Sieht aus, als wäre das schon in der Bibliothek: „{path}“. Trotzdem herunterladen?", { path: owned.path }), t("Trotzdem herunterladen")))) return;
   }
   btn.disabled = true;
   try {
-    const b = search.book;
-    await api("POST", "/api/search/send", {
-      id: r.id, ...(b && !r.pack ? { asin: b.asin, title: b.title } : {}), ...(b ? { author: (b.authors || [])[0] } : {}),
-      ...(volumes ? { volumes } : {}),
-    });
+    await api("POST", "/api/search/send", { id: r.id, ...(volumes ? { volumes } : {}) });
     btn.textContent = t("✓ gesendet");
     toast(t("An SABnzbd geschickt: {title} – zu sehen unter Einstellungen › Downloads", { title: r.title }));
   } catch (e) { btn.disabled = false; toast(errMsg(e), true); }
