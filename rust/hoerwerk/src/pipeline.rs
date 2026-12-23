@@ -2599,12 +2599,13 @@ impl Pipeline {
     pub fn cancel(&self, app: &Arc<App>, id: &str) -> Res<JobRef> {
         let slot = self.need(id)?;
         Self::not_pending(&slot.lock())?;
-        slot.cancel.store(true, Ordering::SeqCst);
-        if let Some(r) = slot.runner.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
-            r.kill();
-        }
         let (discard, taken) = {
+            // under the job's lock: a worker taking the job up right now resets the flag under it, too
             let mut j = slot.lock();
+            slot.cancel.store(true, Ordering::SeqCst);
+            if let Some(r) = slot.runner.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
+                r.kill();
+            }
             // (failed: a book that could not be put back is tried again)
             let waiting = matches!(j.status.as_str(), "queued" | "review")
                 || (j.status == "failed" && j.taken.is_some());
@@ -3080,7 +3081,16 @@ impl Pipeline {
         let stopping = self.stopping.load(Ordering::SeqCst) && !slot.cancel.load(Ordering::SeqCst);
         // "Abbrechen" while a stage ran that cannot be interrupted: it ends, but nothing comes after it
         let result = match result {
-            Ok(()) if slot.cancel.load(Ordering::SeqCst) => Err(PipeError::Cancelled),
+            Ok(()) if slot.cancel.load(Ordering::SeqCst) => {
+                let mut j = slot.lock();
+                if j.status == "done" {
+                    // filed already: saying "cancelled" would hide where the book is
+                    j.info(&t("Zum Abbrechen zu spät – das Hörbuch ist schon abgelegt", &[]));
+                    Ok(())
+                } else {
+                    Err(PipeError::Cancelled)
+                }
+            }
             other => other,
         };
         match result {
@@ -4736,6 +4746,10 @@ impl Pipeline {
             Some(t) => Some(media::Times::from_json(&t.times)),
             None => replaces.then(|| app.library.times_before(&rel_to(&source, &root))),
         };
+        // "Abbrechen" counts until the library is touched; after that the book is filed
+        if slot.cancel.load(Ordering::SeqCst) {
+            return Err(PipeError::Cancelled);
+        }
         // only now – tags and chapters are written – do the old files step aside: an error until here touches nothing
         let mut parked: Vec<Parked> = Vec::new();
         let dup = slot.lock().duplicate.clone();

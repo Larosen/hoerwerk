@@ -9,6 +9,7 @@ import json
 import os
 import shutil
 import sqlite3
+import tempfile
 import time
 import unittest
 import urllib.parse
@@ -482,6 +483,47 @@ class Interrupted(FilesTest):
         os.rmdir(self.s.library)
         os.rename(away, self.s.library)
         self.admin.wait(lambda: os.path.isfile(os.path.join(self.old, "Buch.m4b")), 40, what="the old book comes back")
+
+
+class CancelWhileFiling(FilesTest):
+    """"Abbrechen" while the book is being filed: what the job says is what happened to the files."""
+
+    def setUp(self):
+        self.tools = tempfile.mkdtemp(prefix="hw-slow-")
+        self.addCleanup(shutil.rmtree, self.tools, True)
+        probe = os.path.join(self.tools, "ffprobe")
+        with open(probe, "w") as fh:  # waits while chapters of the file named in "slow" are read
+            fh.write(f"""#!/bin/sh
+case "$*" in *-show_chapters*) if [ -f {self.tools}/slow ]; then
+  case "$*" in *"$(cat {self.tools}/slow)"*) touch {self.tools}/there; sleep 3;; esac
+fi;; esac
+exec {shutil.which("ffprobe")} "$@"
+""")
+        os.chmod(probe, 0o755)
+        self.ENV = {"FFPROBE": probe, "FFMPEG_SANDBOX": "off"}
+        super().setUp()
+
+    def cancel_at(self, part: str) -> dict:
+        with open(os.path.join(self.tools, "slow"), "w") as fh:
+            fh.write(part)
+        name = "Mia Autorin - Halt"
+        deliver(self.s.inbox, name, {"01.mp3": {"artist": "Mia Autorin", "album_artist": "Mia Autorin",
+                                                "album": "Halt"}})
+        jid = self.job(name, until=("tagging", "done", "failed"))["id"]
+        self.admin.wait(lambda: os.path.exists(os.path.join(self.tools, "there")), 60, 0.05, what="filing")
+        self.admin.call("POST", f"/api/audiobooks/{jid}/cancel")
+        return self.job(name, until=("done", "cancelled", "failed"))
+
+    def test_after_the_book_is_in_the_library_the_job_is_done(self):
+        job = self.cancel_at(self.s.library)
+        self.assertTrue(os.path.isfile(self.path("Mia Autorin", "Halt", "Halt.m4b")))
+        self.assertEqual(job["status"], "done", job)
+
+    def test_before_that_nothing_is_filed(self):
+        job = self.cancel_at("book.m4b")
+        self.assertEqual(job["status"], "cancelled", job)
+        self.assertFalse(os.path.exists(self.path("Mia Autorin", "Halt")), "cancelled, and filed all the same")
+        self.assertTrue(os.path.isfile(os.path.join(self.s.inbox, "Mia Autorin - Halt", "01.mp3")))
 
 
 if __name__ == "__main__":
