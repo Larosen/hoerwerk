@@ -1,7 +1,7 @@
 //! Search Newznab indexers and send NZBs to SABnzbd – API keys stay on the server:
 //! the UI only sees whether one is set, and NZB links (which embed the indexer key) never leave the backend.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{LazyLock, Mutex};
 
 use rand::Rng;
@@ -1020,7 +1020,36 @@ pub struct Usenet {
     lock: Mutex<()>,
     /// indexer → (until, it is the daily limit)
     pauses: Mutex<HashMap<String, (f64, bool)>>,
-    results: Mutex<HashMap<String, Value>>,
+    results: Mutex<Found>,
+}
+
+/// The releases of the latest searches by the id the browser (or the request) picks them with: the oldest make room.
+/// (Never all at once: a search goes round by round and must still find its first round's pick.)
+#[derive(Default)]
+struct Found {
+    by_id: HashMap<String, Value>,
+    order: VecDeque<String>,
+}
+
+/// How many search results are kept.
+const FOUND_KEPT: usize = 2000;
+
+impl Found {
+    /// The results of one search: what makes room for them are older ones, never these.
+    fn add(&mut self, batch: Vec<(String, Value)>) {
+        while self.order.len() + batch.len() > FOUND_KEPT {
+            let Some(old) = self.order.pop_front() else { break };
+            self.by_id.remove(&old);
+        }
+        for (id, r) in batch {
+            self.order.push_back(id.clone());
+            self.by_id.insert(id, r);
+        }
+    }
+
+    fn get(&self, id: &str) -> Option<&Value> {
+        self.by_id.get(id)
+    }
 }
 
 /// How often a feed-mode indexer is read, how many pages (and releases per page), how long releases are kept.
@@ -1068,7 +1097,7 @@ impl Usenet {
             get,
             lock: Mutex::new(()),
             pauses: Mutex::new(HashMap::new()),
-            results: Mutex::new(HashMap::new()),
+            results: Mutex::default(),
         }
     }
 
@@ -1756,17 +1785,14 @@ impl Usenet {
         keyed.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
         let mut out = Vec::new();
         {
-            let mut cache = self.results.lock().unwrap_or_else(|p| p.into_inner());
-            if cache.len() > 2000 {
-                cache.clear();
-            }
+            let mut batch = Vec::new();
             for (_, r) in keyed {
                 let mut b = [0u8; 6];
                 rand::rng().fill_bytes(&mut b);
                 let rid = hex::encode(b);
                 let mut stored = r.clone();
                 stored["query"] = json!(query);
-                cache.insert(rid.clone(), stored);
+                batch.push((rid.clone(), stored));
                 let mut shown = r;
                 if let Some(o) = shown.as_object_mut() {
                     o.remove("link");
@@ -1774,6 +1800,7 @@ impl Usenet {
                 shown["id"] = json!(rid);
                 out.push(shown);
             }
+            self.results.lock().unwrap_or_else(|p| p.into_inner()).add(batch);
         }
         Ok(
             json!({"results": out, "errors": errs.into_iter().map(|e| e.1).collect::<Vec<_>>(), "resting": rest,
@@ -2068,6 +2095,47 @@ mod tests {
 
     use super::*;
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn the_oldest_search_results_make_room_not_the_newest() {
+        let u = Usenet::with_getter(
+            Db::memory(),
+            Box::new(|url: &str| {
+                if url.contains("t=caps") {
+                    return Ok(b"<caps/>".to_vec());
+                }
+                let q = url
+                    .split("q=")
+                    .nth(1)
+                    .and_then(|x| x.split('&').next())
+                    .unwrap_or("")
+                    .to_string();
+                let items: String = (0..900)
+                    .map(|n| format!("<item><title>{q} {n}</title><link>http://a.example/{q}/{n}</link></item>"))
+                    .collect();
+                Ok(format!("<rss><channel>{items}</channel></rss>").into_bytes())
+            }),
+        );
+        u.update_config(&json!({"indexers": [{"name": "A", "url": "http://a.example", "apikey": "k"}], "sab": {}}));
+        let ids = |q: &str| -> Vec<String> {
+            let res = u.search(q, "", &[], false, 1, false).unwrap();
+            res["results"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|r| text_of(&r["id"]))
+                .collect()
+        };
+        let held = |ids: &[String]| {
+            let cache = u.results.lock().unwrap();
+            ids.iter().filter(|i| cache.get(i.as_str()).is_some()).count()
+        };
+        let (first, second, third) = (ids("eins"), ids("zwei"), ids("drei"));
+        assert_eq!(third.len(), 900);
+        let fourth = ids("vier");
+        assert_eq!((held(&first), held(&third), held(&fourth)), (0, 900, 900));
+        assert!(held(&second) < 900, "the older ones made room");
+    }
 
     /// Two indexers "a.example" and "b.example"; `has` says which of them knows the release.
     fn usenet(has: &'static [&'static str], asked: Arc<Mutex<Vec<String>>>) -> Usenet {
