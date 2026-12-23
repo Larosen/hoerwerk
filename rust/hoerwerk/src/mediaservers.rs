@@ -115,7 +115,8 @@ fn abs_send(method: &str, url: &str, token: &str, timeout: u64, body: Option<&Va
         .header("Accept", "application/json")
         .timeout(timeout)
         .no_redirect()
-        .limit(2 << 20)
+        // a page of 500 library items with their descriptions is several MB
+        .limit(32 << 20)
         .send()
         .map_err(|e| {
             if e == http::timeout_text() {
@@ -1219,18 +1220,24 @@ impl Plex {
             .collect())
     }
 
-    /// What this account played to the end in the audiobook library, newest first.
+    /// Is the audiobook library named? Without it Plex answers with everything an account played – music and films.
+    pub fn has_library(&self) -> bool {
+        truthy(self.load().get("section"))
+    }
+
+    /// What this account played to the end in the audiobook library, newest first – nothing while none is chosen.
     pub fn history(&self, account_id: &str, since: f64, limit: usize) -> Res<Vec<Value>> {
         let c = self.load();
-        let mut params = vec![
+        if !truthy(c.get("section")) {
+            return Ok(Vec::new());
+        }
+        let params = vec![
             ("accountID", account_id.to_string()),
             ("sort", "viewedAt:desc".into()),
             ("X-Plex-Container-Start", "0".into()),
             ("X-Plex-Container-Size", limit.to_string()),
+            ("librarySectionID", text_of(&c["section"])),
         ];
-        if truthy(c.get("section")) {
-            params.push(("librarySectionID", text_of(&c["section"])));
-        }
         let mut query = crate::audible::form(&params);
         if since > 0.0 {
             query.push_str(&format!("&viewedAt%3E={}", since as i64));

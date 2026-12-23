@@ -2348,5 +2348,7 @@
  "antippen und den eigenen Chat auswählen.": "– tap it and pick your own chat.",
  "öffnen,": "and send",
  "Zu viele Anfragen auf einmal: {n} abgewiesen, zuletzt {path}": "Too many requests at once: {n} turned away, most recently {path}",
-  "Die Vorschläge konnten gerade nicht geladen werden.": "The suggestions could not be loaded just now."
+  "Die Vorschläge konnten gerade nicht geladen werden.": "The suggestions could not be loaded just now.",
+  "Plex: keine Mediathek gewählt – solange zählt nichts aus Plex als gehört": "Plex: no library chosen – until then nothing from Plex counts as heard",
+  "Leer = wird beim Testen gewählt. Ohne Mediathek zählt nichts aus Plex als gehört.": "Empty = chosen during the test. Without a library nothing from Plex counts as heard."
 }

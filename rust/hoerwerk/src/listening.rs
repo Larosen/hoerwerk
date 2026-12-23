@@ -199,6 +199,14 @@ impl Listening {
                 continue;
             }
             linked.push(kind.into());
+            // nothing to log: the settings are simply not complete, and every page that shows numbers says so
+            if kind == "plex" && !app.plex.has_library() {
+                errors.push(t(
+                    "Plex: keine Mediathek gewählt – solange zählt nichts aus Plex als gehört",
+                    &[],
+                ));
+                continue;
+            }
             let id = text_of(&link["id"]);
             let key = (kind.to_string(), uid, id.clone());
             let hit = self
