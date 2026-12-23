@@ -702,6 +702,13 @@ fn list(set: &BTreeSet<i64>) -> String {
     set.iter().map(i64::to_string).collect::<Vec<_>>().join(", ")
 }
 
+/// Is `name` one of `names` as a download is called? SABnzbd gets the name without the characters a file name
+/// cannot have, so what was blocked after a download and what the indexer lists are compared in that form.
+pub fn same_download<'a>(mut names: impl Iterator<Item = &'a str>, name: &str) -> bool {
+    let name = crate::usenet::safe_release_name(name);
+    names.any(|n| crate::usenet::safe_release_name(n) == name)
+}
+
 /// {ok, score, reason (why rejected), notes (why it scores), kbps}.
 pub fn evaluate(
     release: &Value,
@@ -723,7 +730,7 @@ pub fn evaluate(
     let kbps: Option<i64> = (runtime != 0 && size != 0 && pack.is_none())
         .then(|| py_round(size as f64 * 8.0 / 1000.0 / (runtime as f64 * 60.0)));
     let no = |reason: String, notes: &Vec<String>| json!({"ok": false, "score": 0.0, "reason": reason, "notes": notes, "kbps": kbps});
-    if blocked.iter().any(|b| b == name) {
+    if same_download(blocked.iter().map(String::as_str), name) {
         return no(t("gesperrt (Download oder Import ging schief)", &[]), &notes);
     }
     // author, title and volume: is it this book at all – and what a person should look at before it is loaded

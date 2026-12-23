@@ -13,6 +13,9 @@ What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`)
 - **One ASIN on two different books is reported** under *Match*: "True Crime Neuseeland" and "True Crime Neuseeland 2" cannot both be the same title at Audible.
 
 ### Changed
+- **Plex needs a chosen library:** without one, nothing Plex reports counts as heard any more (before, music and films counted as audiobooks). The account page, the statistics and the Plex settings say so. The statistics now also show which media server could not be asked.
+- **Monthly limit:** books that arrived keep counting when their request is deleted from the list.
+- **Family accounts** no longer receive server folder paths with their requests.
 - **Clearer words and narrow screens:** “Select all 2” instead of “All (2)”; the dialog of “Match all …” is named like its button; the sort bar of the library is complete on a phone, the header no longer breaks into three lines beside the side bar, and the tick on a cover in the shelf view is smaller.
 - **A book Audible has dropped:** the details say so and show what the library knows (narrator and more), instead of “could not be loaded right now”.
 - **Chapter preview:** when reading the files takes a while, it says so.
@@ -22,6 +25,23 @@ What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`)
 - **The list of audiobook jobs is small:** it was sent whole with every change and every percent of a conversion – about 2 MB with 200 finished jobs, on a phone too. It now holds what is open and the 25 finished last (*Show more* brings the others), without the hits and files only an opened job shows; a running conversion sends just its numbers. In a test with 200 finished books that is 27 KB instead of 1.7 MB. All longer answers of the server are sent compressed as well. What is open now stands above what is finished.
 
 ### Fixed
+- **Discover keeps its lists when Audible is away:** "For you" is no longer replaced by an empty list, a reviewed book whose lookup failed is asked again at the next run instead of being kept as "no audiobook" (and a match found earlier stays), and a genre subcategory that was once empty comes back.
+- **"Not interested" twice in a row:** both books stay hidden.
+- **Discover keeps looking** for a list that is still being put together, even after a failed request.
+- **Current details:** the book details no longer show what was true hours ago about "in the library" and "requested".
+- **LibriVox:** two people fetching the same recording no longer write into one folder.
+- **Large Audiobookshelf libraries:** the listening history no longer fails with "answer too large".
+- **Library data in English:** titles Audible does not know no longer end the run as if Audible were not answering.
+- **Plex trash:** if emptying it is refused, reworked books still get their dates back and new covers are still uploaded.
+- **A failed import no longer stops a request:** an old failed or cancelled job kept blocking every release that followed.
+- **No double downloads or lost decisions:** a search running for minutes no longer undoes a decline, a blocked release or a delete made meanwhile, and two clicks send one download.
+- **Waiting and declined requests:** family accounts cannot start a download for them, and a failing import no longer approves a waiting request.
+- **Blocked releases stay blocked** also when their names have characters such as `:` or `?`.
+- **SABnzbd not answering or a long queue** no longer gets a good release blocked; a request deleted meanwhile says so and its download is cancelled later.
+- **Ask again:** a book whose request failed, or that is no longer in the library, can be requested again, and the button is back right after deleting a request.
+- **Indexers on their daily copy** are asked directly again until a request's first search has been answered.
+- **Follows with more than 60 new books** are requested in portions instead of never.
+- **Release search:** picking a result no longer fails with "expired" in the middle of a long search; an indexer that was unreachable once keeps its audiobook categories.
 - **Covers come back after a short outage:** a picture that failed to load is tried again by itself.
 - **Numbers and lists keep up:** a failed reload is repeated, changes made while another page was open show on return, and a tile, its button and its list name the same number.
 - **No old list under a new heading:** switching tidy-up task, search, discover tab or log level removes the previous entries and their ticks at once.
