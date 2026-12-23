@@ -32,14 +32,18 @@ function fmtLogTime(ts: number): string {
 }
 
 async function loadLogs(reset = false): Promise<void> {
-  if (reset) { logs.entries = []; logs.last = 0; }
+  if (reset) {
+    logs.entries = []; logs.last = 0;
+    // another level: the lines of the one before must not stand under it while the new ones are on their way
+    $("#logView").replaceChildren(el("div", { class: "muted log-empty" }, t("Lade …")));
+  }
   try {
     const res = await api<{ entries: LogEntry[]; last: number }>("GET",
-      `/api/logs?after=${logs.last}&level=${encodeURIComponent(logs.level)}`);
+      `/api/logs?after=${logs.last}&level=${encodeURIComponent(logs.level)}`, undefined, { key: "logs" });     // an older answer is dropped
     logs.entries = logs.entries.concat(res.entries).slice(-3000);
     logs.last = res.last;
     if (reset || res.entries.length) renderLogs();
-  } catch (e) { $("#logView").textContent = errMsg(e); }
+  } catch (e) { if (!isSuperseded(e)) $("#logView").textContent = errMsg(e); }
 }
 
 function renderLogs(): void {

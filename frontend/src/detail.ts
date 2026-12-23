@@ -11,7 +11,7 @@ interface DetailAnswer { book: DetailBook; similar: DetailBook[]; region: string
 const detail = {
   current: null as DetailBook | null,
   stack: [] as DetailBook[],                     // where "Zurück" leads
-  cache: new Map<string, DetailAnswer>(),
+  cache: new Map<string, DetailAnswer | "gone">(),
   token: 0,
 };
 
@@ -53,12 +53,15 @@ function completed(b: DetailBook, shop: DetailBook | undefined): DetailBook {
     url: b.url || shop.url, series_asin: b.series_asin || shop.series_asin };
 }
 
-function renderDetail(book: DetailBook, extra: DetailAnswer | null | "loading"): void {
-  const b = completed(book, extra && extra !== "loading" ? extra.book : undefined);
+/** The shop's answer: the details, none because it could not be asked, or "gone" – it has no such book any more. */
+type ShopAnswer = DetailAnswer | null | "loading" | "gone";
+
+function renderDetail(book: DetailBook, extra: ShopAnswer): void {
+  const loaded = extra && typeof extra === "object" ? extra : null;
+  const b = completed(book, loaded?.book);
   const author = (b.authors || [])[0] || "";
   const narrator = (b.narrators || [])[0] || "";
   const lang = bookLangCode(b);
-  const loaded = extra && extra !== "loading" ? extra : null;
   const description = (loaded?.book.description || (b as { description?: string }).description || "").trim();
   const shelf = loaded && loaded.similar.length ? el("div", { class: "detail-similar" },
     el("h3", {}, t("Ähnlich wie „{title}“", { title: b.title })),
@@ -77,7 +80,8 @@ function renderDetail(book: DetailBook, extra: DetailAnswer | null | "loading"):
     narrator ? el("p", { class: "muted small" }, t("gelesen von"), " ", ...personLinks(b.narrators, "narrator", b, 3)) : null,
     el("div", { class: "tag-row" }, genreTag(b), langTag(b)),
     description ? el("p", { class: "detail-blurb" }, description)
-      : extra === null && knownAtAudible(b) ? el("p", { class: "muted small" }, t("Die Beschreibung konnte gerade nicht geladen werden.")) : null,
+      : extra === "gone" ? el("p", { class: "muted small" }, t("Audible führt dieses Buch nicht mehr."))
+        : extra === null && knownAtAudible(b) ? el("p", { class: "muted small" }, t("Die Beschreibung konnte gerade nicht geladen werden.")) : null,
     detailFacts(b, loaded?.book.owned?.file),
     el("div", { class: "detail-acts" }, requestButton(b),
       b.url ? el("a", { class: "btn small ghost", href: b.url, target: "_blank", rel: "noopener noreferrer" }, "Audible") : null,
@@ -113,13 +117,17 @@ async function deleteFromLibrary(b: DetailBook): Promise<void> {
 async function loadDetail(b: DetailBook): Promise<void> {
   const key = `${b.asin}|${b.region || ""}`;
   const token = ++detail.token;
-  let res = detail.cache.get(key);
+  let res: DetailAnswer | "gone" | undefined = detail.cache.get(key);
   if (!res) {
     try {
       res = await api<DetailAnswer>("GET", `/api/book/detail?asin=${encodeURIComponent(b.asin || "")}&region=${encodeURIComponent(b.region || "")}`,
         undefined, { key: "bookdetail" });
       detail.cache.set(key, res);
-    } catch { res = undefined; }                  // the shop is away: the book is shown with what the list knew
+    } catch (e) {
+      // the book is shown with what the list knew – and whether the shop is away or has dropped it
+      res = e instanceof ApiError && e.gone ? "gone" : undefined;
+      if (res) detail.cache.set(key, res);
+    }
   }
   if (token !== detail.token || detail.current !== b) return;
   renderDetail(b, res || null);

@@ -2365,5 +2365,11 @@
  "Die Anfrage wurde abgelehnt": "The request was declined",
  "Die Anfrage wurde inzwischen geändert – der Download ist abgebrochen": "The request was changed in the meantime – the download is cancelled",
  "{why} – wartet weiter auf Freigabe": "{why} – still waiting for approval",
- "SABnzbd antwortet nicht – der Download wird abgebrochen, sobald es wieder erreichbar ist": "SABnzbd does not answer – the download is cancelled as soon as it can be reached again"
+ "SABnzbd antwortet nicht – der Download wird abgebrochen, sobald es wieder erreichbar ist": "SABnzbd does not answer – the download is cancelled as soon as it can be reached again",
+ "Alle {n} zuordnen": "Match all {n}",
+ "Audible führt dieses Buch nicht mehr.": "Audible no longer lists this book.",
+ "Das Buch auswählen": "Select the book",
+ "Das Buch zuordnen": "Match the book",
+ "Die Dateien werden gelesen – das kann eine Weile dauern.": "The files are being read – this can take a while.",
+ "Zuordnen|Buch": "Match"
 }
