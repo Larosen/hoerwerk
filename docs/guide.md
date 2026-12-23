@@ -155,6 +155,13 @@ Chapter names under *automatic* are cleaned for the whole book: text every track
 also dates, years, times and the parts of a book (“3. Mai”, “1848”, “Teil 2”); a track number in front of a name is kept as
 “01. Name”, tracks of several discs as “2-01. Name”.
 
+### How Audible is searched
+
+A book is searched with its tidied title and the **first** author, kept short enough to edit in the review's search
+field. While no hit fits (by title or length), Hörwerk tries shorter searches – among them the title without its
+subtitle, with and without the author – and ranks everything found together: at most 8 searches for one lookup (in the
+background 4 once there are hits). What you type into the search field yourself is searched as typed.
+
 ### More metadata sources
 
 If Audible is unreachable and the ASIN is known, the same data comes from **Audnexus**. If Audible finds nothing,
