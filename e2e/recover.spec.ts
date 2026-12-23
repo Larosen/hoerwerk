@@ -242,7 +242,7 @@ test("Unverändert zugeordnet: die Karte zeigt Titel und Cover des Buchs statt d
   await page.locator("#bookFilter").getByRole("button", { name: /Aufträge|Fertig/ }).first().click();
   const card = page.locator('#bookList [data-job="u1"]');
   await expect(card.locator(".book-title .name")).toHaveText("Das stille Buch");
-  await expect(card.locator("img.thumb")).toHaveAttribute("src", /\/api\/library\/cover\?path=Anna%20Autorin%2FDas%20Buch/);
+  await expect(card.locator("img.thumb")).toHaveAttribute("src", /\/api\/library\/cover\?w=300&path=Anna%20Autorin%2FDas%20Buch/);
 });
 
 test("Reiter „Bibliothek“: die Zahl steht auch da, während „Aufträge“ offen ist", async ({ page }) => {
