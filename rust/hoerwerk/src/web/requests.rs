@@ -121,7 +121,7 @@ async fn live(app: &Arc<App>, reqs: &[Value], admin: bool) -> HashMap<i64, Value
             }
             Some("processing") => {
                 // no job yet: SABnzbd is done, the folder is not (yet) picked up from the inbox
-                let job = app.job_for_request(id);
+                let job = app.job_for_request(id, crate::requests::sent_at(r));
                 let (state, progress) = job.as_ref().map_or((json!("inbox"), json!(0)), |j| {
                     (j["status"].clone(), j["progress"].clone())
                 });

@@ -1073,6 +1073,13 @@ impl Pipeline {
         self.list().clone()
     }
 
+    /// A job as if the inbox had made it (for the tests of the requests that follow jobs).
+    #[cfg(test)]
+    pub fn put_test_job(&self, job: serde_json::Value) {
+        let job: Job = serde_json::from_value(job).expect("a job");
+        self.list().push(Slot::new(job));
+    }
+
     pub fn note(&self, note: ScanNote) {
         *self.scan_note.lock().unwrap_or_else(|p| p.into_inner()) = note;
     }

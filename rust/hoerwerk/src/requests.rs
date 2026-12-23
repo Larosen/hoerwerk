@@ -1643,7 +1643,7 @@ impl Requests {
                 }
                 Some("processing") => {
                     // a download that failed in SABnzbd after it looked finished (repair, unpacking): the next release
-                    let watch = app.job_for_request(rid).is_none() && !text_of(&req["nzo_id"]).is_empty();
+                    let watch = app.job_for_request(rid, sent_at(&req)).is_none() && !text_of(&req["nzo_id"]).is_empty();
                     let failed = if !watch {
                         None
                     } else {
@@ -1725,7 +1725,7 @@ impl Requests {
 
     /// The pipeline job of this request: done → available, failed → next release, review → note it.
     pub fn follow_job(&self, app: &Arc<App>, mut req: Value, job: Option<Value>) {
-        let Some(job) = job.or_else(|| app.job_for_request(req["id"].as_i64().unwrap_or(0))) else {
+        let Some(job) = job.or_else(|| app.job_for_request(req["id"].as_i64().unwrap_or(0), sent_at(&req))) else {
             // finished in SABnzbd, but no import shows up: in the library already (a pack, an import whose entry
             // was removed)? Otherwise it never reached the inbox – after a while the next release is tried.
             if req["status"] != "processing" {
@@ -1786,6 +1786,10 @@ impl Requests {
         };
         let Some(mut req) = self.get(app, rid) else { return };
         if !OPEN.contains(&req["status"].as_str().unwrap_or("")) {
+            return;
+        }
+        // a job of an earlier try says nothing about the current download – unless the book arrived with it
+        if job["status"] != "done" && job["created"].as_f64().unwrap_or(f64::MAX) < sent_at(&req) {
             return;
         }
         let found = t(
@@ -1929,6 +1933,11 @@ pub fn search_soon(app: &Arc<App>, ids: Vec<i64>) {
     });
 }
 
+/// When the current download was sent to SABnzbd (0: nothing was).
+pub fn sent_at(req: &Value) -> f64 {
+    req["sent_at"].as_f64().unwrap_or(0.0)
+}
+
 /// What the browser gets: no blocked-release internals for family accounts.
 pub fn summary(req: &Value, user: &Value, sees_all: bool) -> Value {
     let keys = [
@@ -1973,4 +1982,198 @@ pub fn summary(req: &Value, user: &Value, sees_all: bool) -> Value {
 
 fn s_or(v: &Value, k: &str, d: &str) -> String {
     v[k].as_str().filter(|x| !x.is_empty()).unwrap_or(d).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+    use crate::db::Db;
+    use crate::usenet::Usenet;
+
+    /// What the stand-in indexer and SABnzbd answer, and what they were asked.
+    #[derive(Default)]
+    struct Fake {
+        releases: Vec<String>,
+        /// SABnzbd's queue and history slots
+        queue: Vec<Value>,
+        history: Vec<Value>,
+        sab_down: bool,
+        indexer_down: bool,
+        caps_down: bool,
+        calls: Vec<String>,
+        /// runs once, while the indexer answers a search (what happens meanwhile)
+        during_search: Option<Box<dyn FnOnce() + Send>>,
+        /// the same while SABnzbd takes a new download
+        during_add: Option<Box<dyn FnOnce() + Send>>,
+    }
+
+    struct Env {
+        app: Arc<App>,
+        fake: Arc<Mutex<Fake>>,
+        dir: std::path::PathBuf,
+    }
+
+    impl Drop for Env {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn param(url: &str, key: &str) -> String {
+        let query = url.split_once('?').map(|x| x.1).unwrap_or("");
+        let found = query.split('&').filter_map(|p| p.split_once('=')).find(|p| p.0 == key);
+        found.map(|p| p.1.replace('+', " ")).unwrap_or_default()
+    }
+
+    fn answer(fake: &Mutex<Fake>, url: &str) -> crate::usenet::Result<Vec<u8>> {
+        let mode = param(url, "mode");
+        let hook = {
+            let mut f = fake.lock().unwrap();
+            f.calls.push(url.to_string());
+            match (mode.as_str(), param(url, "t").as_str()) {
+                ("addurl", _) => f.during_add.take(),
+                (_, "search") => f.during_search.take(),
+                _ => None,
+            }
+        };
+        if let Some(h) = hook {
+            h();
+        }
+        let f = fake.lock().unwrap();
+        let down = |m: &str| Err(UsenetError::Failed(m.to_string()));
+        if mode.is_empty() {
+            if param(url, "t") == "caps" {
+                return if f.caps_down {
+                    down("connection refused")
+                } else {
+                    Ok(b"<caps><categories><category id=\"3000\" name=\"Audio\"><subcat id=\"3030\" name=\"Audiobook\"/>\
+                         </category></categories></caps>"
+                        .to_vec())
+                };
+            }
+            if f.indexer_down {
+                return down("connection refused");
+            }
+            let items: String = f
+                .releases
+                .iter()
+                .enumerate()
+                .map(|(i, r)| {
+                    format!("<item><title>{r}</title><link>http://indexer.test/nzb/{i}</link><newznab:attr name=\"size\" value=\"288000000\"/></item>")
+                })
+                .collect();
+            return Ok(format!("<rss xmlns:newznab=\"http://www.newznab.com/DTD/2010/feeds/attributes/\"><channel>{items}</channel></rss>").into_bytes());
+        }
+        if f.sab_down {
+            return down("connection refused");
+        }
+        let wanted = param(url, "nzo_ids");
+        let slots = |all: &[Value]| -> Vec<Value> {
+            all.iter()
+                .filter(|s| wanted.is_empty() || s["nzo_id"] == wanted.as_str())
+                .take(if wanted.is_empty() { 50 } else { usize::MAX })
+                .cloned()
+                .collect()
+        };
+        let out = match (mode.as_str(), param(url, "name").as_str()) {
+            (_, "delete") => json!({"status": true}),
+            ("addurl", _) => json!({"status": true, "nzo_ids": [format!("nzo_{}", f.calls.len())]}),
+            ("queue", _) => json!({"queue": {"slots": slots(&f.queue)}}),
+            ("history", _) => json!({"history": {"slots": slots(&f.history)}}),
+            _ => json!({"status": false, "error": "unknown mode"}),
+        };
+        Ok(out.to_string().into_bytes())
+    }
+
+    /// An app with a stand-in indexer and SABnzbd. `tag` keeps the folders apart.
+    fn env(tag: &str, feed: bool) -> Env {
+        let dir = std::env::temp_dir().join(format!("hw-requests-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let vars: std::collections::BTreeMap<String, String> = [
+            ("CONFIG_DIR", dir.join("config")),
+            ("LIBRARY_DIR", dir.join("lib")),
+            ("INBOX_DIR", dir.join("in")),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.display().to_string()))
+        .collect();
+        let cfg = Config::from_map(vars).unwrap();
+        let db = Db::open(&cfg.config_dir.join("hoerwerk.db")).unwrap();
+        let fake = Arc::new(Mutex::new(Fake::default()));
+        let mut app = App::new(cfg, db.clone());
+        let f = fake.clone();
+        app.usenet = Usenet::with_getter(db, Box::new(move |url| answer(&f, url)));
+        app.usenet.update_config(&json!({"on": true,
+            "indexers": [{"name": format!("Fake-{tag}"), "url": format!("http://indexer-{tag}.test"), "apikey": "key", "feed": feed}],
+            "sab": {"url": "http://sab.test", "apikey": "key", "category": "hoerbuecher"}}));
+        // id 1: the admin, id 2: a family account
+        for (name, role) in [("admin", "admin"), ("Eva", "user")] {
+            app.accounts
+                .create(&app.db, name, "Kaffee Garten Hund Fahrrad", role, &json!({"interactive_search": true}), &Value::Null)
+                .unwrap();
+        }
+        Env {
+            app: Arc::new(app),
+            fake,
+            dir,
+        }
+    }
+
+    const NAME: &str = "Anna.Autorin-Der.Vertrag.German.M4B";
+
+    impl Env {
+        /// A request written straight to the database: no search runs by itself.
+        fn request(&self, status: &str, data: Value) -> i64 {
+            let book = json!({"title": "Der Vertrag", "authors": ["Anna Autorin"], "language": "german"});
+            self.request_for(status, &book, data)
+        }
+
+        fn request_for(&self, status: &str, book: &Value, data: Value) -> i64 {
+            let c = self.app.db.lock();
+            c.execute(
+                "INSERT INTO requests(user_id, book_key, book, status, created, updated, data) VALUES(?,?,?,?,?,?,?)",
+                rusqlite::params![1, book_key(book), compact(book), status, now(), now(), compact(&data)],
+            )
+            .unwrap();
+            c.last_insert_rowid()
+        }
+
+        fn get(&self, rid: i64) -> Value {
+            self.app.requests.get(&self.app, rid).unwrap()
+        }
+
+        fn calls(&self, what: &str) -> usize {
+            self.fake.lock().unwrap().calls.iter().filter(|c| c.contains(what)).count()
+        }
+
+        fn job(&self, rid: i64, status: &str, name: &str, created: f64) {
+            self.app.pipeline.put_test_job(json!({"id": format!("j{created}"), "source": format!("/inbox/{name}"), "name": name,
+                "status": status, "error": "kaputt", "created": created, "hints": {"request_id": rid}}));
+        }
+    }
+
+    #[test]
+    fn an_old_failed_job_does_not_stop_the_next_release() {
+        let e = env("oldjob", false);
+        let sent = now();
+        let rid = e.request(
+            "downloading",
+            json!({"release": NAME, "nzo_id": "nzo_2", "sent_at": sent, "attempts": 2}),
+        );
+        e.job(rid, "failed", "Anna.Autorin-Der.Vertrag.German.MP3", sent - 3600.0);
+        e.fake.lock().unwrap().queue = vec![json!({"nzo_id": "nzo_2", "filename": NAME, "status": "Downloading", "cat": "hoerbuecher"})];
+        e.app.requests.tick(&e.app);
+        let r = e.get(rid);
+        assert_eq!((r["status"].as_str(), r["release"].as_str()), (Some("downloading"), Some(NAME)), "{}", r["history"]);
+        assert!(r["blocked"].is_null());
+        // the old job fails once more (retried by hand): still not this download
+        e.app.requests.on_job(&e.app, &json!({"status": "failed", "error": "kaputt", "created": sent - 3600.0,
+            "name": "Anna.Autorin-Der.Vertrag.German.MP3", "hints": {"request_id": rid}}));
+        assert_eq!(e.get(rid)["status"], "downloading");
+        // this download's own job does count
+        e.job(rid, "failed", NAME, sent + 1.0);
+        e.app.requests.tick(&e.app);
+        assert_eq!(e.get(rid)["blocked"], json!([NAME]));
+    }
 }

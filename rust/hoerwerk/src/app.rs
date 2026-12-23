@@ -429,15 +429,19 @@ impl App {
         Some(out)
     }
 
-    /// The newest pipeline job of a request.
-    pub fn job_for_request(&self, rid: i64) -> Option<Value> {
+    /// The newest pipeline job of a request that belongs to its current download: made after it was sent
+    /// (`since`, 0 without one) – an old failed or cancelled job stays in the list and must not stop the next try.
+    pub fn job_for_request(&self, rid: i64, since: f64) -> Option<Value> {
         // (looked up before the job is turned into its answer: the list is asked every few seconds, for every
         // request that is being imported)
         self.pipeline
             .all()
             .iter()
             .rev()
-            .find(|j| j.lock().hints["request_id"].as_i64() == Some(rid))
+            .find(|j| {
+                let j = j.lock();
+                j.hints["request_id"].as_i64() == Some(rid) && j.created >= since
+            })
             .map(|j| j.lock().to_dict(true))
     }
 
