@@ -2363,5 +2363,6 @@
  "Nach abgebrochenem Umbenennen wiederhergestellt": "Restored after a rename that was cut short",
  "Original bleibt im Eingang, es ließ sich nicht wegräumen: {error}": "The original stays in the inbox, it could not be put away: {error}",
  "Kopie unvollständig: {path}": "Incomplete copy: {path}",
- "metadata.json nicht geschrieben: {error}": "metadata.json not written: {error}"
+ "metadata.json nicht geschrieben: {error}": "metadata.json not written: {error}",
+ "Wartet, bis die Bibliothek erreichbar ist": "Waiting until the library can be reached"
 }

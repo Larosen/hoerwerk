@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import collections
 import hashlib
+import json
 import os
 import shutil
+import sqlite3
 import time
 import unittest
 import urllib.parse
@@ -421,6 +423,65 @@ class ReadAgain(FilesTest):
         done = self.job("Kai Autor - Nochmal", until=("done", "failed"))
         self.assertEqual(done["status"], "done", done)
         self.assertIs(done["hints"].get("keep_cover"), True, done["hints"])
+
+
+class Interrupted(FilesTest):
+    """Stopped in the middle of filing: what the note says is undone after the start – also when that is stopped
+    again, or the share is not there yet."""
+
+    def prepare(self, lib: str) -> None:
+        tone(os.path.join(lib, "Lea Autorin", "Buch", "Buch.m4b"), 1.0,
+             {"album": "Buch", "album_artist": "Lea Autorin", "artist": "Lea Autorin"})
+
+    def setUp(self):
+        super().setUp()
+        deliver(self.s.inbox, "Lea Autorin - Buch", {"01.mp3": {"artist": "Lea Autorin", "album_artist": "Lea Autorin",
+                                                                "album": "Buch"}})
+        self.jid = self.job("Lea Autorin - Buch")["id"]  # waits: "already there"
+        self.old = self.path("Lea Autorin", "Buch")
+        self.hidden = self.path("Lea Autorin", ".br-alt-x-Buch")
+        self.s.stop()
+
+    def note(self, filing: dict) -> None:
+        """The job as it was saved when the server stopped while filing."""
+        db = sqlite3.connect(os.path.join(self.s.config, "hoerwerk.db"))
+        data = json.loads(db.execute("SELECT data FROM jobs WHERE id=?", [self.jid]).fetchone()[0])
+        data.update(status="tagging", stage="finish", filing=filing)
+        db.execute("UPDATE jobs SET data=?, status='tagging' WHERE id=?", [json.dumps(data), self.jid])
+        db.commit()
+        db.close()
+
+    def restart(self) -> None:
+        self.s.start()
+        self.admin = Client(self.s, ADMIN["name"], ADMIN["password"])
+
+    def test_recovering_a_second_time_removes_nothing(self):
+        # the first recovery had brought the old M4B back and was stopped before the rest of the old folder
+        os.makedirs(self.hidden)
+        with open(os.path.join(self.hidden, "desc.txt"), "w") as fh:
+            fh.write("the old description")
+        before = inventory(self.s.dir)
+        self.note({"parked": [[self.hidden, self.old, "in:archive"]], "folder": self.old, "file": "Buch.m4b",
+                   "size": 1})
+        shutil.rmtree(os.path.join(self.s.inbox, "Lea Autorin - Buch"))
+        before = inventory(self.s.library)
+        self.restart()
+        self.assertEqual(inventory(self.s.library), before, "the restored book was removed again")
+
+    def test_a_share_that_is_not_there_keeps_the_note(self):
+        os.makedirs(self.hidden)
+        for name in os.listdir(self.old):
+            os.rename(os.path.join(self.old, name), os.path.join(self.hidden, name))
+        self.note({"parked": [[self.hidden, self.old, "in:archive"]]})
+        away = self.s.library + ".away"
+        os.rename(self.s.library, away)
+        os.mkdir(self.s.library)  # the empty mount point
+        self.restart()
+        time.sleep(2)
+        self.assertEqual(os.listdir(self.s.library), [], "written into the mount point")
+        os.rmdir(self.s.library)
+        os.rename(away, self.s.library)
+        self.admin.wait(lambda: os.path.isfile(os.path.join(self.old, "Buch.m4b")), 40, what="the old book comes back")
 
 
 if __name__ == "__main__":

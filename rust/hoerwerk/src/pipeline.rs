@@ -1685,11 +1685,12 @@ impl Pipeline {
     }
 
     pub fn schedule(&self, app: &Arc<App>, slot: &JobRef) {
-        let (status, stage, id) = {
+        let (status, stage, id, pending) = {
             let j = slot.lock();
-            (j.status.clone(), j.stage.clone(), j.id.clone())
+            (j.status.clone(), j.stage.clone(), j.id.clone(), j.filing.is_some())
         };
-        if status == "queued" {
+        // (an unfinished filing is put right first: `recover_pending`)
+        if status == "queued" && !pending {
             let (a, s) = (app.clone(), slot.clone());
             app.engine
                 .submit(stage_queue(&stage), &id, Box::new(move || a.pipeline.step(&a, &s)));
@@ -2511,6 +2512,14 @@ impl Pipeline {
         Ok(slot)
     }
 
+    /// A job with a filing still to be put right keeps its note: it is all that says where the old files are.
+    fn not_pending(job: &Job) -> Res<()> {
+        if job.status == "queued" && job.filing.is_some() {
+            return Err(PipeError::Refused(t("Wartet, bis die Bibliothek erreichbar ist", &[])));
+        }
+        Ok(())
+    }
+
     /// Back into the queue; the answer is the job as queued (a worker may pick it up at once).
     pub fn retry(&self, app: &Arc<App>, id: &str) -> Res<Value> {
         let slot = self.need(id)?;
@@ -2576,6 +2585,7 @@ impl Pipeline {
 
     pub fn cancel(&self, app: &Arc<App>, id: &str) -> Res<JobRef> {
         let slot = self.need(id)?;
+        Self::not_pending(&slot.lock())?;
         slot.cancel.store(true, Ordering::SeqCst);
         if let Some(r) = slot.runner.lock().unwrap_or_else(|p| p.into_inner()).as_ref() {
             r.kill();
@@ -2609,6 +2619,7 @@ impl Pipeline {
 
     pub fn remove(&self, app: &Arc<App>, id: &str) -> Res<()> {
         let slot = self.need(id)?;
+        Self::not_pending(&slot.lock())?;
         if ACTIVE.contains(&slot.lock().status.as_str()) {
             return Err(PipeError::Refused(t("Läuft noch – erst abbrechen", &[])));
         }
@@ -2780,6 +2791,7 @@ impl Pipeline {
                 .filter(|i| *i != 0)
                 .unwrap_or(60)
                 .max(10) as f64;
+            self.recover_pending(app);
             if sbool(&s, "ab_watch", false) && !self.inbox.as_os_str().is_empty() {
                 self.scan_once(app, settle_secs(&s));
             }
@@ -4912,6 +4924,24 @@ impl Pipeline {
         self.save(app);
     }
 
+    /// Filings interrupted by a stop that could not be undone at the start (the library was not there).
+    pub fn recover_pending(&self, app: &Arc<App>) {
+        for slot in self.all() {
+            let pending = {
+                let j = slot.lock();
+                j.status == "queued" && j.filing.is_some()
+            };
+            if !pending {
+                continue;
+            }
+            self.recover_filing(app, &slot);
+            if slot.lock().filing.is_none() {
+                self.save(app);
+                self.schedule(app, &slot);
+            }
+        }
+    }
+
     /// `settle` for a job: what happened is told at it.
     fn settle_for(&self, slot: &JobRef, parked: &Parked) {
         let msg = self.settle(parked).unwrap_or_else(|e| e.to_string());
@@ -4923,6 +4953,11 @@ impl Pipeline {
     /// After a restart during filing: the M4B made it into the library -> finish; it did not -> put the old
     /// copies back. Nothing is lost or filed twice.
     fn recover_filing(&self, app: &Arc<App>, slot: &JobRef) {
+        // a share that is not mounted shows an empty folder: nothing is touched and the note kept (`recover_pending`)
+        if std::fs::read_dir(&self.library).map_or(true, |mut rd| rd.next().is_none()) {
+            slot.say(&t("Wartet, bis die Bibliothek erreichbar ist", &[]));
+            return;
+        }
         let (f, m4b, name) = {
             let j = slot.lock();
             (j.filing.clone().unwrap_or(json!({})), j.m4b.clone(), j.name.clone())
@@ -5004,20 +5039,24 @@ impl Pipeline {
             );
         } else {
             let target = f["folder"].as_str().filter(|x| !x.is_empty()).map(PathBuf::from);
-            for p in parked.iter().rev() {
-                if let Some((_, old, mode)) = p
-                    && let Some(target) = &target
-                {
-                    // the old folder itself was kept (and maybe renamed): what was written into it now goes, the
-                    // folder gets its name back
-                    let file = s(&f, "file");
-                    if mode.starts_with("in:") && !old.exists() && target.is_dir() {
-                        remove_written(target, file);
-                        let _ = std::fs::rename(target, old);
-                    } else if old == target {
-                        remove_written(old, file);
-                    }
+            for (_, old, mode) in parked.iter().rev().flatten() {
+                // the old folder itself was kept (and maybe renamed): what was written into it now goes, the folder
+                // gets its name back
+                let Some(target) = &target else { break };
+                let file = s(&f, "file");
+                if mode.starts_with("in:") && !old.exists() && target.is_dir() {
+                    remove_written(target, file);
+                    let _ = std::fs::rename(target, old);
+                } else if old == target {
+                    remove_written(old, file);
                 }
+            }
+            // noted before anything goes back: run a second time, nothing that came back may be taken for new
+            if target.is_some() {
+                slot.lock().filing = Some(json!({"parked": f["parked"]}));
+                self.save(app);
+            }
+            for p in parked.iter().rev() {
                 self.unpark(p);
             }
             if !parked.is_empty() {
