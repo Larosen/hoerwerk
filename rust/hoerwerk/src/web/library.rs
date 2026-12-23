@@ -339,9 +339,7 @@ pub async fn tracks(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Repl
         .entry(&rel)
         .and_then(|e| e["title"].as_str().map(str::to_string))
         .unwrap_or_default();
-    let lang = text::language();
     let out = tokio::task::spawn_blocking(move || {
-        text::set_language(&lang);
         let mut out: Vec<Value> = media::collect_audio(&folder)
             .iter()
             .map(|f| {
@@ -474,13 +472,9 @@ pub async fn check_status(app: Arc<App>, _: Req, _: HashMap<String, String>) -> 
 
 /// Counting looks at every book, for some of them at the files, too: not on the threads that answer the requests.
 async fn check_reply(app: Arc<App>) -> Reply {
-    let lang = crate::text::language();
-    let status = tokio::task::spawn_blocking(move || {
-        crate::text::set_language(&lang);
-        app.health.status(&app)
-    })
-    .await
-    .unwrap_or_default();
+    let status = tokio::task::spawn_blocking(move || app.health.status(&app))
+        .await
+        .unwrap_or_default();
     json_reply(status)
 }
 

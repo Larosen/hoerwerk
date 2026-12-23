@@ -494,6 +494,8 @@ async fn main() {
     .await;
     app.db.close();
     text::info("Start", &t("Hörwerk beendet.", &[]));
+    // everything is saved: do not wait for a request that still hangs on a share
+    std::process::exit(0);
 }
 
 unsafe extern "C" {
