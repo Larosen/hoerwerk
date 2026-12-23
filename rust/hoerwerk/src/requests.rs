@@ -2268,6 +2268,12 @@ pub fn summary(req: &Value, user: &Value, sees_all: bool) -> Value {
                 .cloned()
                 .unwrap_or(json!([])),
         );
+    } else {
+        // where books lie on the server is for admins
+        out.insert("path".into(), Value::Null);
+        if let Some(upgrade) = out.get_mut("upgrade").and_then(Value::as_object_mut) {
+            upgrade.remove("path");
+        }
     }
     json!(out)
 }
@@ -2741,5 +2747,18 @@ mod tests {
         assert_eq!(e.calls("name=delete&value=nzo_1"), 2);
         e.app.requests.tick(&e.app);
         assert_eq!(e.calls("name=delete&value=nzo_1"), 2, "done once");
+    }
+
+    #[test]
+    fn family_accounts_receive_no_server_paths() {
+        let req = json!({"id": 1, "user_id": 2, "path": "/audiobooks/Anna Autorin/Der Vertrag",
+            "upgrade": {"path": "Anna Autorin/Der Vertrag", "have": {"kbps": 64}}});
+        let out = summary(&req, &eva(), false);
+        assert!(!out.to_string().contains("Anna Autorin"), "{out}");
+        assert_eq!(out["upgrade"]["have"]["kbps"], 64);
+        assert_eq!(
+            summary(&req, &admin(), true)["upgrade"]["path"],
+            "Anna Autorin/Der Vertrag"
+        );
     }
 }

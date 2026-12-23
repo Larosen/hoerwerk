@@ -10,7 +10,7 @@ interface BookRequest {
   history?: { time: number; text: string }[]; blocked?: string[]; attempts?: number; group?: RequestGroup | null;
   live?: RequestLive | null; resting?: string[] | null;
   /** a better release for a book that is there: which one and how it sounds now */
-  upgrade?: { path: string; have?: { format?: string; kbps?: number } | null } | null;
+  upgrade?: { path?: string; have?: { format?: string; kbps?: number } | null } | null;
 }
 /** What a running request is doing right now: SABnzbd's download, then the conversion to M4B. */
 interface RequestLive {
@@ -378,7 +378,7 @@ function requestCard(r: BookRequest): HTMLLIElement {
     el("div", { class: "s-body" },
       el("b", { class: "s-title", title: b.title }, b.title),
       el("span", { class: "s-author" }, ...personLinks(b.authors, "author", b)),
-      el("span", { class: "tag-row" }, r.upgrade ? el("span", { class: "series-tag", title: r.upgrade.path }, icon("refresh"), t("Ersatz")) : null,
+      el("span", { class: "tag-row" }, r.upgrade ? el("span", { class: "series-tag", title: r.upgrade.path || "" }, icon("refresh"), t("Ersatz")) : null,
         langTag(b), genreTag(b)),
       r.upgrade ? el("span", { class: "muted small" }, t("Vorhanden: {have} – automatisch nur ein klar besseres Release, im Releases-Fenster zählt deine Wahl",
         { have: haveLabel(r.upgrade.have) })) : null,
