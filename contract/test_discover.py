@@ -5,7 +5,6 @@ import json
 import os
 import threading
 import time
-import unittest
 import urllib.parse
 
 import test_contract
