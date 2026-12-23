@@ -350,18 +350,62 @@ impl Requests {
                 .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)))
                 .unwrap_or(5)
         });
-        // the volumes of a series request count once
-        let used: i64 = app
-            .db
-            .lock()
-            .query_row(
-                "SELECT COUNT(DISTINCT COALESCE(json_extract(data, '$.group.id'), 'r' || id)) FROM requests \
+        // the volumes of a series request count once; what arrived and was taken off the list is in the ledger
+        let month = text::local_month_start(now());
+        let uid = user["id"].as_i64();
+        let mut counted: HashSet<String> = {
+            let c = app.db.lock();
+            c.prepare(
+                "SELECT COALESCE(json_extract(data, '$.group.id'), 'r' || id) FROM requests \
                  WHERE user_id=? AND created>=? AND status<>'declined'",
-                rusqlite::params![user["id"].as_i64(), text::local_month_start(now())],
-                |r| r.get(0),
             )
-            .unwrap_or(0);
+            .and_then(|mut st| {
+                st.query_map(rusqlite::params![uid, month], |r| r.get::<_, String>(0))
+                    .map(|it| it.filter_map(Result::ok).collect())
+            })
+            .unwrap_or_default()
+        };
+        counted.extend(Self::ledger(app, uid.unwrap_or(0), month));
+        let used = counted.len() as i64;
         json!({"limit": limit, "used": used, "left": (limit - used).max(0)})
+    }
+
+    /// What arrived this month and was deleted from the list since (kv, one entry per account and month).
+    fn ledger(app: &App, uid: i64, month: f64) -> Vec<String> {
+        let stored = app.db.get(&format!("quota_ledger:{uid}")).unwrap_or_default();
+        if stored["month"].as_f64() != Some(month) {
+            return Vec::new();
+        }
+        stored["counted"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(text_of)
+            .collect()
+    }
+
+    /// A deleted request whose book arrived still counts for the month it was asked in.
+    fn keep_counted(&self, app: &App, gone: &Value) {
+        let month = text::local_month_start(now());
+        let (Some(uid), Some(created)) = (gone["user_id"].as_i64(), gone["created"].as_f64()) else {
+            return;
+        };
+        if gone["status"] != "available" || created < month {
+            return;
+        }
+        let entry = match gone["group"]["id"].as_str() {
+            Some(g) => g.to_string(),
+            None => format!("r{}", gone["id"]),
+        };
+        let _g = self.lock.lock().unwrap_or_else(|p| p.into_inner());
+        let mut counted = Self::ledger(app, uid, month);
+        if !counted.contains(&entry) {
+            counted.push(entry);
+            let _ = app.db.put(
+                &format!("quota_ledger:{uid}"),
+                &json!({"month": month, "counted": counted}),
+            );
+        }
     }
 
     pub fn list(&self, app: &App, user: &Value, everyone: bool) -> Vec<Value> {
@@ -838,6 +882,7 @@ impl Requests {
             let Some(i) = self.take(app, i["id"].as_i64().unwrap_or(0)) else {
                 continue;
             };
+            self.keep_counted(app, &i);
             let i = &i;
             deleted += 1;
             Self::stop_running(app, i, &mut problems);
@@ -2501,5 +2546,33 @@ mod tests {
         e.app.requests.reject_download(&e.app, rid, &sent, "kaputt");
         e.app.requests.search(&e.app, rid);
         assert_eq!(e.calls("mode=addurl"), 1, "{}", e.get(rid)["history"]);
+    }
+
+    #[test]
+    fn deleting_what_arrived_gives_no_quota_back() {
+        let e = env("quota", false);
+        let book = |n: i64| json!({"title": format!("Band {n}"), "authors": ["Anna Autorin"]});
+        let add = |n: i64, status: &str, data: Value| {
+            let rid = e.request_for(status, &book(n), data);
+            e.app
+                .db
+                .lock()
+                .execute("UPDATE requests SET user_id=2 WHERE id=?", [rid])
+                .unwrap();
+            rid
+        };
+        let one = add(1, "available", searching());
+        let group = json!({"group": {"id": "g1"}});
+        let (two, three) = (add(2, "available", group.clone()), add(3, "available", group));
+        let open = add(4, "searching", searching());
+        let user = json!({"id": 2, "name": "Eva", "role": "user", "perms": {}});
+        let used = || e.app.requests.quota(&e.app, &user)["used"].as_i64().unwrap();
+        assert_eq!(used(), 3);
+        for rid in [one, two, three] {
+            e.app.requests.withdraw(&e.app, rid, &user, false, false).unwrap();
+        }
+        assert_eq!(used(), 3, "what arrived this month counts, on the list or not");
+        e.app.requests.withdraw(&e.app, open, &user, false, false).unwrap();
+        assert_eq!(used(), 2, "a request taken back before anything arrived is free again");
     }
 }
