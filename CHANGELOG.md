@@ -17,6 +17,7 @@ What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`)
 - **One slow page no longer holds up all the others:** putting together a list of a big library on a network share could stop the whole server for seconds – pages, covers and the answer to the proxy's health check. Whatever may wait for a disk now runs aside; everything else is answered meanwhile.
 - **The health check is always answered,** also under load.
 - **Many covers at once** wait for each other instead of taking the places of the rest of the page, and a request that finds no place waits a moment before it is turned away. When requests are turned away, the log says so.
+- **Signing in** has places of its own on the server, so neither side waits for the other when a lot is going on.
 - **The daily copy of the database** no longer makes pages wait.
 - **"Hörwerk was updated" also appears for a new build with the same version number** (images of the main branch).
 - **The language no longer jumps back** when it is changed while the server works on something in the background.
