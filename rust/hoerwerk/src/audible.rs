@@ -1237,6 +1237,22 @@ pub fn score(book: &Value, hints: &Value) -> Value {
         t_score = t_score.min(found + 0.3);
     }
     let authors = strs(&book["authors"]);
+    let dur = hints["duration"].as_f64().unwrap_or(0.0);
+    let rt = book["runtime_min"].as_f64().unwrap_or(0.0) * 60.0;
+    let d_score = (dur != 0.0 && rt != 0.0).then(|| {
+        let diff = (dur - rt).abs() / rt;
+        if diff <= 0.02 {
+            1.0
+        } else {
+            (1.0 - (diff - 0.02) / 0.18).max(0.0)
+        }
+    });
+    // the files carry a long subtitle the shop's title lacks: the very main title and the very length are that book
+    // (not for a main title of one word, a series name as in "Die Fälle: Der rote Hahn")
+    let short = tokens(s(hints, "short_title"));
+    if short.len() >= 2 && tokens(title) == short && d_score == Some(1.0) {
+        t_score = 1.0;
+    }
     let a_score = if !s(hints, "author").is_empty() {
         let ha = s(hints, "author");
         let r = authors.iter().map(|a| ratio(a, ha)).fold(0.0, f64::max);
@@ -1256,16 +1272,6 @@ pub fn score(book: &Value, hints: &Value) -> Value {
             .map(|n| ratio(n, s(hints, "narrator")))
             .fold(0.0, f64::max)
     };
-    let dur = hints["duration"].as_f64().unwrap_or(0.0);
-    let rt = book["runtime_min"].as_f64().unwrap_or(0.0) * 60.0;
-    let d_score = (dur != 0.0 && rt != 0.0).then(|| {
-        let diff = (dur - rt).abs() / rt;
-        if diff <= 0.02 {
-            1.0
-        } else {
-            (1.0 - (diff - 0.02) / 0.18).max(0.0)
-        }
-    });
     let mut total = match d_score {
         Some(d) => t_score * 0.55 + a_score * 0.25 + d * 0.20,
         // the files have a runtime, the candidate has none: unknown counts half – a library record without runtime
@@ -1456,19 +1462,34 @@ pub fn search_text(title: &str, authors: &str) -> SearchText {
             .unwrap_or_else(|| t.trim().to_string())
     };
     let title = or_tidy(&tidy);
-    // "Titel: Untertitel", "Titel - Untertitel"; "Author - Titel" keeps the title
-    let split = rx::split(rx!(r":\s+|\s+[-–—|]\s+"), &tidy);
+    // "Titel: Untertitel", "Titel - Untertitel", "Titel (Reihe 7)"; "Author - Titel" keeps the title
+    let bare = sub(rx!(r"\s*(?:\([^()]*\)|\[[^\[\]]*\])\s*$"), &tidy, "");
+    let split = rx::split(rx!(r":\s+|\s+[-–—|]\s+"), &bare);
     let parts: Vec<&str> = split.iter().map(|p| p.trim()).filter(|p| !p.is_empty()).collect();
     let main = match parts[..] {
-        [a, b, ..] if ratio(a, &author) > 0.9 => Some(b),
-        [a, _, ..] => Some(a),
-        _ => None,
+        [a, b, ..] if !tidy.starts_with(&format!("{a}:")) && ratio(a, &author) > 0.9 => Some(b),
+        [a, ..] => Some(a),
+        [] => None,
     };
+    // what only numbers the volume or season is no subtitle: without it another book would be searched
+    let numbers = rx!(r"(?i)\b(?:staffel|season|teil|part|band|vol(?:ume)?|folge|buch|book)\.?\s*\d+");
+    let main = main.filter(|m| {
+        !tokens(&sub(numbers, m, " ")).is_empty()
+            && (is_match(numbers, m) || !is_match(numbers, &tidy.replacen(*m, "", 1)))
+    });
     let short_title = main
         .map(or_tidy)
         .filter(|m| m.chars().count() >= 3 && *m != title)
         .unwrap_or_default();
-    let with_author = |t: &str| clean_query(&format!("{t} {author}"));
+    // a podcast is often its own author: named once
+    let with_author = |t: &str| {
+        let words = tokens(t);
+        if !words.is_empty() && !tokens(&author).is_empty() && tokens(&author).is_subset(&words) && words.len() > 2 {
+            clean_query(t)
+        } else {
+            clean_query(&format!("{t} {author}"))
+        }
+    };
     let mut query = with_author(&title);
     if query.chars().count() > QUERY_MAX && !short_title.is_empty() {
         query = with_author(&short_title);
@@ -3640,6 +3661,50 @@ mod tests {
             t.query
         );
         assert!(t.short_title.is_empty());
+    }
+
+    #[test]
+    fn a_volume_or_a_series_note_is_no_subtitle() {
+        let t = search_text("Die Verwandlung (Große Klassiker der Weltliteratur 7)", "Franz Kafka");
+        assert_eq!(
+            (t.short_title.as_str(), t.query.as_str()),
+            ("Die Verwandlung", "Die Verwandlung Franz Kafka")
+        );
+        // a podcast is its own author: named once, the season stays
+        let t = search_text(
+            "Wahre Fälle. Der lange Podcast: Staffel 4",
+            "Wahre Fälle. Der lange Podcast",
+        );
+        assert_eq!(t.short_title, "");
+        assert_eq!(t.query, "Wahre Fälle. Der lange Podcast Staffel 4");
+        assert_eq!(search_text("Die Insel (Teil 2)", "Anna Autorin").short_title, "");
+        assert_eq!(search_text("Folge 3: Der rote Hahn", "Anna Autorin").short_title, "");
+    }
+
+    #[test]
+    fn the_book_without_the_subtitle_beats_the_next_volume() {
+        // the files carry a long subtitle, the shop's title is the short one and the length is the same
+        let hints = json!({"title": "Die Insel im Nebel Wahre Begebenheiten aus aller Welt", "short_title": "Die Insel im Nebel",
+            "author": "Anna Autorin", "query": "Die Insel im Nebel Anna Autorin", "duration": 20700.0});
+        let book = |title: &str, min: i64| json!({"title": title, "authors": ["Anna Autorin"], "runtime_min": min});
+        let ranked = rank(
+            &[
+                book("Die Insel im Nebel 2 - Wahre Begebenheiten", 354),
+                book("Die Insel im Nebel", 344),
+            ],
+            &hints,
+        );
+        assert_eq!(s(&ranked[0], "title"), "Die Insel im Nebel", "{ranked:?}");
+        assert!(best_match(&ranked, 0.8).is_some(), "{ranked:?}");
+        // another length, or a main title of one word (a series name): as before
+        assert!(
+            score(&book("Die Insel im Nebel", 200), &hints)["title"]
+                .as_f64()
+                .unwrap()
+                < 0.8
+        );
+        let series = json!({"title": "Die Fälle Der rote Hahn", "short_title": "Die Fälle", "duration": 4200.0});
+        assert!(score(&book("Die Fälle", 70), &series)["title"].as_f64().unwrap() < 0.8);
     }
 
     /// A shop of stand-ins: two other books for a search with the subtitle, the right one for the short one.
