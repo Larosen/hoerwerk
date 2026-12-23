@@ -659,8 +659,10 @@ table.users select { height: 28px; }
 .inbox-line:empty { display: none; }
 /* … and beside the buttons in the head, where it needs no line of its own */
 .panel-head .inbox-line { padding: 0; border: 0; justify-content: flex-end; text-align: right; }
-/* beside the side bar there is no room for all in one line: the buttons stay with the heading, the inbox line goes below */
-@media (min-width: 600px) and (max-width: 1100px) {
+/* A panel too narrow for all in one line (beside the side bar, or with the detail column open) but wide enough for the
+   buttons beside the heading: they stay there and the inbox line goes below – by the panel's width, not the window's. */
+.books-panel > .panel-head:first-child { container-type: inline-size; }
+@container (min-width: 380px) and (max-width: 760px) {
   .books-panel > .panel-head > .row { display: contents; }
   .books-panel > .panel-head > h2 { margin-right: auto; }
   .books-panel .panel-head .inbox-line { order: 2; flex-basis: 100%; justify-content: flex-start; text-align: left; }
@@ -1514,7 +1516,8 @@ a.person-card:hover { border-color: var(--accent); background: var(--panel-2); }
 /* phone: the search on its own line, order and view below it (the order scrolls sideways) */
 @media (max-width: 600px) {
   /* search and view in one line, the sort keys below over the full width: all of them in sight */
-  .lib-search input { flex: 1 1 calc(100% - 110px); }
+  .lib-search > .ico { display: none; }                  /* the field needs its width for the hint in it */
+  .lib-search input { flex: 1 1 calc(100% - 90px); }
   .lib-search .view-toggle { order: 1; }
   /* a real starting width: with none it would squeeze into the search line */
   .lib-search .sort-bar { order: 2; flex: 1 1 100%; flex-wrap: wrap; }

@@ -224,6 +224,7 @@ function refreshLibrary(st: LibraryStats): void {
   if (st.scanning) return;                                          // the end of the scan says it again
   clearTimeout(books.libRefresh);
   books.libRefresh = setTimeout(() => {
+    if (!libraryShown()) { books.libStale = true; return; }          // left meanwhile
     loadLibraryBooks();
     if (IS_ADMIN) loadCheck();
   }, 2000);                           // while the background round works through books, its own polling shows them
@@ -1859,7 +1860,7 @@ async function previewEnrich(items: { path: string; title: string }[], matching 
   // named like the button that opened it ("Alle 3 zuordnen …" under "Zuordnung")
   $("#enrichDialog h2").textContent = matching
     ? plural(items.length, t("Das Buch zuordnen"), t("Alle {n} zuordnen", { n: items.length })) : t("Daten ergänzen");
-  apply.textContent = matching ? t("Zuordnen") : t("Ergänzen");
+  apply.textContent = matching ? t("Zuordnen|Buch") : t("Ergänzen");
   apply.disabled = true;
   settle.hidden = true;
   const progress = el("p", { class: "muted" }, t("Suche die richtige Fassung …"));

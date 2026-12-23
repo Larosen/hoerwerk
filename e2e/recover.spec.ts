@@ -166,6 +166,16 @@ test("Zurück zu Hörbücher: was sich inzwischen geändert hat, steht da", asyn
   await expect(tile(page, "Zuordnung").locator(".n")).toHaveText("2", { timeout: 8000 });
 });
 
+test("Zurück zu Aufträge: die Bibliothek wird nicht hinter dem Rücken geladen", async ({ page }) => {
+  await open(page);
+  let asked = 0;
+  await page.route(/\/api\/library\/(books|check)/, (r) => { asked++; return r.fallback(); });
+  await libraryChanged(page);                          // loaded a moment later …
+  await page.getByRole("link", { name: "Statistik" }).first().click();
+  await page.waitForTimeout(2500);                     // … by when another page is on screen
+  expect(asked).toBe(0);
+});
+
 test("Ordner-Vorschau am Handy: ein langer Titel bricht um, statt aus dem Fenster zu laufen", async ({ page }) => {
   await open(page);
   await page.setViewportSize({ width: 390, height: 780 });
@@ -255,8 +265,10 @@ test("Schmale Fenster: Sortierleiste ganz zu sehen, Kopfzeile nicht dreizeilig",
   await open(page);
   await page.setViewportSize({ width: 385, height: 800 });
   expect(await page.locator(".lib-search .sort-bar").evaluate((e) => e.scrollWidth - e.clientWidth)).toBeLessThanOrEqual(0);
-  for (const width of [820, 900, 1000]) {
+  // beside the side bar, and on a wide screen with the detail column open
+  for (const [width, detail] of [[820, false], [900, false], [1000, false], [1280, true]] as const) {
     await page.setViewportSize({ width, height: 800 });
+    if (detail) await page.locator("#libRows .lib-open").first().click();
     const lines = await page.locator("#viewBooks .panel-head").first().evaluate((head) => {
       const tops = [...head.querySelectorAll("h2, button")].map((e) => Math.round((e.getBoundingClientRect().top + e.getBoundingClientRect().bottom) / 2));
       return Math.max(...tops) - Math.min(...tops);
