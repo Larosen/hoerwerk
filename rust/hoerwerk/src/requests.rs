@@ -45,7 +45,7 @@ const BOOK_KEYS: [&str; 19] = [
 ];
 const MAX_ATTEMPTS: i64 = 5;
 const DOWNLOAD_TIMEOUT: f64 = 2.0 * 86400.0;
-const SERIES_MAX: usize = 60;
+pub(crate) const SERIES_MAX: usize = 60;
 const ROW_KEYS: [&str; 8] = [
     "id", "user_id", "user", "book", "book_key", "status", "created", "updated",
 ];
@@ -194,6 +194,8 @@ pub struct PurgePlan {
 pub struct Requests {
     lock: Mutex<()>,
     busy: Mutex<HashSet<i64>>,
+    /// requests whose download is being sent to SABnzbd right now
+    sending: Mutex<HashSet<i64>>,
 }
 
 impl Default for Requests {
@@ -207,6 +209,7 @@ impl Requests {
         Requests {
             lock: Mutex::new(()),
             busy: Mutex::new(HashSet::new()),
+            sending: Mutex::new(HashSet::new()),
         }
     }
 
@@ -267,38 +270,69 @@ impl Requests {
         Some(Self::named(app, v))
     }
 
-    fn save(&self, app: &App, req: &Value, status: Option<&str>, note: &str) -> Value {
-        let status = status.map(str::to_string).unwrap_or_else(|| text_of(&req["status"]));
-        let mut data: Map<String, Value> = req
-            .as_object()
-            .map(|o| {
-                o.iter()
-                    .filter(|(k, _)| !ROW_KEYS.contains(&k.as_str()))
-                    .map(|(k, v)| (k.clone(), v.clone()))
-                    .collect()
-            })
-            .unwrap_or_default();
-        if !note.is_empty() {
-            let mut hist: Vec<Value> = data
-                .get("history")
-                .and_then(Value::as_array)
-                .cloned()
+    /// The one way to change a stored request: read, change and write back in one step under the database lock, so
+    /// nothing that happened meanwhile (a decline, a blocked release, a delete) is undone by a snapshot taken before
+    /// minutes of network work. `change` sees the row as it is now – its status too – and answers with the new status
+    /// (None: as it is) and a history note ("" for none), or None to leave the row alone. It must not ask the network
+    /// or the database. Returns the changed request.
+    fn update(
+        &self,
+        app: &App,
+        rid: i64,
+        change: impl FnOnce(&mut Value) -> Option<(Option<&'static str>, String)>,
+    ) -> Option<Value> {
+        {
+            let c = app.db.lock();
+            let mut req = c
+                .query_row("SELECT * FROM requests WHERE id=?", [rid], |r| Self::row(app, r))
+                .optional()
+                .ok()
+                .flatten()?;
+            let before = text_of(&req["status"]);
+            let (status, note) = change(&mut req)?;
+            let status = status.map(str::to_string).unwrap_or_else(|| before.clone());
+            let mut data: Map<String, Value> = req
+                .as_object()
+                .map(|o| {
+                    o.iter()
+                        .filter(|(k, _)| !ROW_KEYS.contains(&k.as_str()) && *k != "_uid")
+                        .map(|(k, v)| (k.clone(), v.clone()))
+                        .collect()
+                })
                 .unwrap_or_default();
-            let skip = hist.len().saturating_sub(29);
-            hist.drain(..skip);
-            hist.push(json!({"time": now(), "text": note}));
-            data.insert("history".into(), json!(hist));
+            if !note.is_empty() {
+                let mut hist: Vec<Value> = data
+                    .get("history")
+                    .and_then(Value::as_array)
+                    .cloned()
+                    .unwrap_or_default();
+                let skip = hist.len().saturating_sub(29);
+                hist.drain(..skip);
+                hist.push(json!({"time": now(), "text": note}));
+                data.insert("history".into(), json!(hist));
+            }
+            // when the book arrived in the library (the request's "found" time; later changes keep it)
+            if status == "available" && before != "available" {
+                data.insert("done".into(), json!(now()));
+            }
+            let _ = c.execute(
+                "UPDATE requests SET status=?, updated=?, data=? WHERE id=?",
+                rusqlite::params![status, now(), compact(&Value::Object(data)), rid],
+            );
         }
-        // when the book arrived in the library (the request's "found" time; later saves keep it)
-        if status == "available" && req["status"] != "available" {
-            data.insert("done".into(), json!(now()));
-        }
-        let id = req["id"].as_i64().unwrap_or(0);
-        let _ = app.db.lock().execute(
-            "UPDATE requests SET status=?, updated=?, data=? WHERE id=?",
-            rusqlite::params![status, now(), compact(&Value::Object(data)), id],
-        );
-        self.get(app, id).unwrap_or(Value::Null)
+        self.get(app, rid)
+    }
+
+    /// Delete the request and return it as it was at that moment (a download sent meanwhile is in it).
+    fn take(&self, app: &App, rid: i64) -> Option<Value> {
+        let c = app.db.lock();
+        let req = c
+            .query_row("SELECT * FROM requests WHERE id=?", [rid], |r| Self::row(app, r))
+            .optional()
+            .ok()
+            .flatten()?;
+        let _ = c.execute("DELETE FROM requests WHERE id=?", [rid]);
+        Some(req)
     }
 
     // -- rights and quota -----------------------------------------------------------------------
@@ -316,18 +350,62 @@ impl Requests {
                 .and_then(|v| v.as_i64().or_else(|| v.as_f64().map(|f| f as i64)))
                 .unwrap_or(5)
         });
-        // the volumes of a series request count once
-        let used: i64 = app
-            .db
-            .lock()
-            .query_row(
-                "SELECT COUNT(DISTINCT COALESCE(json_extract(data, '$.group.id'), 'r' || id)) FROM requests \
+        // the volumes of a series request count once; what arrived and was taken off the list is in the ledger
+        let month = text::local_month_start(now());
+        let uid = user["id"].as_i64();
+        let mut counted: HashSet<String> = {
+            let c = app.db.lock();
+            c.prepare(
+                "SELECT COALESCE(json_extract(data, '$.group.id'), 'r' || id) FROM requests \
                  WHERE user_id=? AND created>=? AND status<>'declined'",
-                rusqlite::params![user["id"].as_i64(), text::local_month_start(now())],
-                |r| r.get(0),
             )
-            .unwrap_or(0);
+            .and_then(|mut st| {
+                st.query_map(rusqlite::params![uid, month], |r| r.get::<_, String>(0))
+                    .map(|it| it.filter_map(Result::ok).collect())
+            })
+            .unwrap_or_default()
+        };
+        counted.extend(Self::ledger(app, uid.unwrap_or(0), month));
+        let used = counted.len() as i64;
         json!({"limit": limit, "used": used, "left": (limit - used).max(0)})
+    }
+
+    /// What arrived this month and was deleted from the list since (kv, one entry per account and month).
+    fn ledger(app: &App, uid: i64, month: f64) -> Vec<String> {
+        let stored = app.db.get(&format!("quota_ledger:{uid}")).unwrap_or_default();
+        if stored["month"].as_f64() != Some(month) {
+            return Vec::new();
+        }
+        stored["counted"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(text_of)
+            .collect()
+    }
+
+    /// A deleted request whose book arrived still counts for the month it was asked in.
+    fn keep_counted(&self, app: &App, gone: &Value) {
+        let month = text::local_month_start(now());
+        let (Some(uid), Some(created)) = (gone["user_id"].as_i64(), gone["created"].as_f64()) else {
+            return;
+        };
+        if gone["status"] != "available" || created < month {
+            return;
+        }
+        let entry = match gone["group"]["id"].as_str() {
+            Some(g) => g.to_string(),
+            None => format!("r{}", gone["id"]),
+        };
+        let _g = self.lock.lock().unwrap_or_else(|p| p.into_inner());
+        let mut counted = Self::ledger(app, uid, month);
+        if !counted.contains(&entry) {
+            counted.push(entry);
+            let _ = app.db.put(
+                &format!("quota_ledger:{uid}"),
+                &json!({"month": month, "counted": counted}),
+            );
+        }
     }
 
     pub fn list(&self, app: &App, user: &Value, everyone: bool) -> Vec<Value> {
@@ -721,16 +799,16 @@ impl Requests {
         }
         let name = text_of(&admin["name"]);
         let mut ids = Vec::new();
-        for mut item in self.group(app, &req) {
-            if item["status"] == "pending" {
-                item["decided_by"] = json!(name);
-                self.save(
-                    app,
-                    &item,
-                    Some("searching"),
-                    &t("Freigegeben von {name}", &[("name", &name)]),
-                );
-                ids.push(item["id"].as_i64().unwrap_or(0));
+        for item in self.group(app, &req) {
+            let id = item["id"].as_i64().unwrap_or(0);
+            let approved = self.update(app, id, |r| {
+                (r["status"] == "pending").then(|| {
+                    r["decided_by"] = json!(name);
+                    (Some("searching"), t("Freigegeben von {name}", &[("name", &name)]))
+                })
+            });
+            if approved.is_some() {
+                ids.push(id);
             }
         }
         search_soon(app, ids);
@@ -739,8 +817,15 @@ impl Requests {
 
     pub fn decline(&self, app: &App, rid: i64, admin: &Value, reason: &str) -> Res<Value> {
         let req = self.need(app, rid)?;
+        self.decline_seen(app, &req, admin, reason)
+    }
+
+    /// `seen`: the request as it was read; it may have moved on since.
+    fn decline_seen(&self, app: &App, seen: &Value, admin: &Value, reason: &str) -> Res<Value> {
+        let running = || err(t("Die Anfrage läuft schon – erst zurückziehen", &[]), 409);
+        let (rid, req) = (seen["id"].as_i64().unwrap_or(0), seen);
         if !matches!(req["status"].as_str(), Some("pending" | "searching" | "failed")) {
-            return err(t("Die Anfrage läuft schon – erst zurückziehen", &[]), 409);
+            return running();
         }
         let reason = cut(reason.trim(), 300);
         let name = text_of(&admin["name"]);
@@ -748,15 +833,24 @@ impl Requests {
         if !reason.is_empty() {
             note = format!("{note}: {reason}");
         }
-        let group = self.group(app, &req);
-        for mut item in group.clone() {
-            if item["id"].as_i64() == Some(rid) || (item["status"] == "pending" && req["status"] == "pending") {
-                item["decided_by"] = json!(name);
-                item["reason"] = json!(reason);
-                self.save(app, &item, Some("declined"), &note);
-            }
+        let group = self.group(app, req);
+        for item in &group {
+            let id = item["id"].as_i64().unwrap_or(0);
+            let whole = req["status"] == "pending";
+            self.update(app, id, |r| {
+                let mine = id == rid && matches!(r["status"].as_str(), Some("pending" | "searching" | "failed"));
+                (mine || (whole && r["status"] == "pending")).then(|| {
+                    r["decided_by"] = json!(name);
+                    r["reason"] = json!(reason);
+                    (Some("declined"), note.clone())
+                })
+            });
         }
         let req = self.need(app, rid)?;
+        // a download was sent meanwhile: nothing was declined, so nobody hears that it was
+        if req["status"] != "declined" {
+            return running();
+        }
         let lbl = if group.len() == 1 {
             label(&req)
         } else {
@@ -775,11 +869,19 @@ impl Requests {
         Ok(req)
     }
 
-    /// Delete the request (with `whole_group`: every volume of its series that may be withdrawn).
-    /// Delete a request – one's own, or any as admin. A running download is stopped (SABnzbd deletes its files), a
-    /// running import is cancelled and its download deleted; with `files`, a book that arrived is deleted from the
-    /// library as well (only by whoever asked for it, or an admin).
-    pub fn withdraw(&self, app: &Arc<App>, rid: i64, user: &Value, whole_group: bool, files: bool) -> Res<usize> {
+    /// Delete a request – one's own, or any as admin; with `whole_group` every volume of its series that may be
+    /// withdrawn. A running download is stopped (SABnzbd deletes its files), a running import is cancelled and its
+    /// download deleted; with `files`, a book that arrived is deleted from the library as well (only by whoever asked
+    /// for it, or an admin).
+    /// Returns how many were deleted and, when SABnzbd could not be told to stop a download, what to say about it.
+    pub fn withdraw(
+        &self,
+        app: &Arc<App>,
+        rid: i64,
+        user: &Value,
+        whole_group: bool,
+        files: bool,
+    ) -> Res<(usize, Option<String>)> {
         let req = self.need(app, rid)?;
         let mut items = if whole_group {
             self.group(app, &req)
@@ -793,8 +895,17 @@ impl Requests {
             items.retain(|i| i["user_id"] == user["id"]);
         }
         let mut problems: Vec<String> = Vec::new();
+        let mut deleted = 0;
+        let mut later = false;
         for i in &items {
-            Self::stop_running(app, i, &mut problems);
+            // (gone already: somebody else deleted it)
+            let Some(i) = self.take(app, i["id"].as_i64().unwrap_or(0)) else {
+                continue;
+            };
+            self.keep_counted(app, &i);
+            let i = &i;
+            deleted += 1;
+            later |= self.stop_running(app, i, &mut problems);
             match i["status"].as_str().unwrap_or("") {
                 // without a recorded path the book is found by title: that may be a book somebody else added later –
                 // only an admin may remove what was not filed for this very request
@@ -811,26 +922,32 @@ impl Requests {
                 }
                 _ => {}
             }
-            let _ = app
-                .db
-                .lock()
-                .execute("DELETE FROM requests WHERE id=?", [i["id"].as_i64()]);
         }
         if let Some(p) = problems.first() {
             text::warn("Anfragen", &t("Anfrage gelöscht, aber: {error}", &[("error", p)]));
         }
-        Ok(items.len())
+        let warning = later.then(|| {
+            t(
+                "SABnzbd antwortet nicht – der Download wird abgebrochen, sobald es wieder erreichbar ist",
+                &[],
+            )
+        });
+        Ok((deleted, warning))
     }
 
     /// A request that is still under way stops: a running download is cancelled (SABnzbd deletes its files), a
     /// running import is cancelled and its download deleted.
-    fn stop_running(app: &Arc<App>, i: &Value, problems: &mut Vec<String>) {
+    /// True when a download could not be cancelled now (it is tried again with every round).
+    fn stop_running(&self, app: &Arc<App>, i: &Value, problems: &mut Vec<String>) -> bool {
         match i["status"].as_str().unwrap_or("") {
-            "downloading" => {
-                if let Err(e) = app.usenet.cancel_download(&text_of(&i["nzo_id"])) {
-                    problems.push(e.to_string());
+            "downloading" => match self.cancel_or_later(app, &text_of(&i["nzo_id"])) {
+                Ok(None) => {}
+                Ok(Some(refused)) => problems.push(refused),
+                Err(e) => {
+                    problems.push(e);
+                    return true;
                 }
-            }
+            },
             "processing" => {
                 let jid = text_of(&i["job_id"]);
                 if !jid.is_empty()
@@ -841,6 +958,43 @@ impl Requests {
                 }
             }
             _ => {}
+        }
+        false
+    }
+
+    /// Cancel a download at SABnzbd; without an answer the id is kept and tried again with every round (the error).
+    /// `Ok(Some(why))`: SABnzbd refused – nothing to wait for.
+    fn cancel_or_later(&self, app: &App, nzo_id: &str) -> Result<Option<String>, String> {
+        app.usenet.cancel_download(nzo_id).map_err(|e| {
+            let _g = self.lock.lock().unwrap_or_else(|p| p.into_inner());
+            let mut waiting = Self::to_cancel(app);
+            waiting.push(nzo_id.to_string());
+            let skip = waiting.len().saturating_sub(200);
+            waiting.drain(..skip);
+            let _ = app.db.put("sab_cancel", &json!(waiting));
+            e.to_string()
+        })
+    }
+
+    fn to_cancel(app: &App) -> Vec<String> {
+        let stored = app.db.get("sab_cancel").unwrap_or_default();
+        stored.as_array().into_iter().flatten().map(text_of).collect()
+    }
+
+    /// The downloads of deleted requests that SABnzbd has not been told about yet.
+    fn cancel_waiting(&self, app: &App) {
+        for nzo in Self::to_cancel(app) {
+            match app.usenet.cancel_download(&nzo) {
+                // no answer: the next round (the others would not get one either)
+                Err(_) => return,
+                // answered and refused: asking again changes nothing, and the others must not wait behind it
+                Ok(Some(why)) => text::warn("Anfragen", &why),
+                Ok(None) => {}
+            }
+            let _g = self.lock.lock().unwrap_or_else(|p| p.into_inner());
+            let mut waiting = Self::to_cancel(app);
+            waiting.retain(|w| *w != nzo);
+            let _ = app.db.put("sab_cancel", &json!(waiting));
         }
     }
 
@@ -909,11 +1063,9 @@ impl Requests {
     pub fn purge(&self, app: &Arc<App>, plan: &PurgePlan, files: bool) -> (usize, usize) {
         let mut problems: Vec<String> = Vec::new();
         for i in &plan.requests {
-            Self::stop_running(app, i, &mut problems);
-            let _ = app
-                .db
-                .lock()
-                .execute("DELETE FROM requests WHERE id=?", [i["id"].as_i64()]);
+            if let Some(i) = self.take(app, i["id"].as_i64().unwrap_or(0)) {
+                self.stop_running(app, &i, &mut problems);
+            }
         }
         let mut books = 0;
         if files {
@@ -931,15 +1083,19 @@ impl Requests {
     }
 
     pub fn retry(&self, app: &Arc<App>, rid: i64) -> Res<Value> {
-        let mut req = self.need(app, rid)?;
-        if !matches!(req["status"].as_str(), Some("failed" | "searching")) {
+        self.need(app, rid)?;
+        let retried = self.update(app, rid, |r| {
+            matches!(r["status"].as_str(), Some("failed" | "searching")).then(|| {
+                for k in ["error", "last_search"] {
+                    r[k] = Value::Null;
+                }
+                r["attempts"] = json!(0);
+                (Some("searching"), t("Neuer Versuch", &[]))
+            })
+        });
+        let Some(req) = retried else {
             return err(t("Die Anfrage läuft gerade", &[]), 409);
-        }
-        for k in ["error", "last_search"] {
-            req[k] = Value::Null;
-        }
-        req["attempts"] = json!(0);
-        let req = self.save(app, &req, Some("searching"), &t("Neuer Versuch", &[]));
+        };
         search_soon(app, vec![rid]);
         Ok(req)
     }
@@ -1019,6 +1175,33 @@ impl Requests {
         ranked
     }
 
+    /// The recordings found by `editions_of`, written to the request as it is now.
+    fn keep_editions(&self, app: &App, rid: i64, found: &Value) -> Res<Value> {
+        self.update(app, rid, |r| {
+            r["editions"] = found["editions"].clone();
+            r["editions_at"] = found["editions_at"].clone();
+            Some((None, String::new()))
+        })
+        .map_or_else(|| self.need(app, rid), Ok)
+    }
+
+    /// What a search found, written to the request as it is now – nothing when it no longer searches (declined,
+    /// deleted, loaded by hand meanwhile).
+    fn note_search(&self, app: &App, rid: i64, fields: &[(&str, Value)], note: String) -> Option<Value> {
+        self.update(app, rid, |r| {
+            (r["status"] == "searching").then(|| {
+                if let Some(o) = r.as_object_mut() {
+                    o.remove("waiting_noted");
+                }
+                for (k, v) in fields {
+                    r[*k] = v.clone();
+                }
+                (None, note)
+            })
+        })
+        .or_else(|| self.get(app, rid))
+    }
+
     /// (judged releases, queries asked, errors). A typed query is searched as it is (in all spellings);
     /// otherwise round by round – broader only while nothing fits.
     /// `direct`: the indexers are asked themselves (a new request, the release window). False for the repeated
@@ -1054,7 +1237,7 @@ impl Requests {
         let mut req = self.need(app, rid)?;
         if req["editions_at"].is_null() || now() - req["editions_at"].as_f64().unwrap_or(0.0) >= 7.0 * 86400.0 {
             self.editions_of(app, &mut req);
-            req = self.save(app, &req, None, "");
+            req = self.keep_editions(app, rid, &req)?;
         }
         if !app.usenet.has_indexers() {
             return err(t("Noch kein Indexer eingerichtet", &[]), 400);
@@ -1132,15 +1315,15 @@ impl Requests {
             return Some(req);
         }
         if req["upgrade"].is_null() && Self::owned(app, &req["book"]) {
-            return Some(self.save(app, &req, Some("available"), &t("Schon in der Bibliothek", &[])));
+            return self
+                .update(app, rid, |r| {
+                    (r["status"] == "searching").then(|| (Some("available"), t("Schon in der Bibliothek", &[])))
+                })
+                .or_else(|| self.get(app, rid));
         }
         if !app.usenet.is_on() {
             // downloads switched off: the request is a wish – it is fulfilled when the book reaches the inbox
-            let first = req["waiting_noted"] != true;
-            req["waiting_noted"] = json!(true);
-            req["last_search"] = json!(now());
-            req["error"] = Value::Null;
-            let note = if first {
+            let note = if req["waiting_noted"] != true {
                 t(
                     "Wartet auf das Hörbuch – sobald es im Eingang liegt, wird es zugeordnet",
                     &[],
@@ -1148,12 +1331,29 @@ impl Requests {
             } else {
                 String::new()
             };
-            return Some(self.save(app, &req, None, &note));
+            let waits = [
+                ("waiting_noted", json!(true)),
+                ("last_search", json!(now())),
+                ("error", Value::Null),
+            ];
+            return self.note_search(app, rid, &waits, note);
         }
+        // the first search of a request asks the indexers themselves (an older book is not in their newest releases),
+        // until the ones in feed mode have really answered; the repeated ones search their daily copy
+        // (a request that only waited while downloads were switched off counts as not searched yet)
+        let direct = req["last_search"].is_null() || req["waiting_noted"] == true || req["ask_direct"] == true;
         if !app.usenet.has_indexers() {
-            req["last_search"] = json!(now());
-            req["error"] = json!(t("Noch kein Indexer eingerichtet", &[]));
-            return Some(self.save(app, &req, None, ""));
+            let none = json!(t("Noch kein Indexer eingerichtet", &[]));
+            return self.note_search(
+                app,
+                rid,
+                &[
+                    ("last_search", json!(now())),
+                    ("error", none),
+                    ("ask_direct", json!(direct)),
+                ],
+                String::new(),
+            );
         }
         if let Some(carrier) = self.coming_with_pack(app, &req) {
             let release = text_of(&carrier["release"]);
@@ -1162,23 +1362,19 @@ impl Requests {
             } else {
                 t("Kommt mit dem Paket „{release}“", &[("release", &release)])
             };
-            req["last_search"] = json!(now());
-            req["error"] = Value::Null;
-            req["pack_noted"] = json!(release);
-            return Some(self.save(app, &req, None, &note));
+            let comes = [
+                ("last_search", json!(now())),
+                ("error", Value::Null),
+                ("pack_noted", json!(release)),
+                ("ask_direct", json!(direct)),
+            ];
+            return self.note_search(app, rid, &comes, note);
         }
         if req["editions_at"].is_null() || now() - req["editions_at"].as_f64().unwrap_or(0.0) >= 7.0 * 86400.0 {
             self.editions_of(app, &mut req);
-            req = self.save(app, &req, None, "");
+            req = self.keep_editions(app, rid, &req).ok()?;
         }
-        // the first search of a request asks the indexers themselves (an older book is not in their newest releases);
-        // the repeated ones search the daily copy of the indexers in feed mode
-        // (a request that only waited while downloads were switched off counts as not searched yet)
-        let direct = req["last_search"].is_null() || req["waiting_noted"] == true;
-        if let Some(o) = req.as_object_mut() {
-            o.remove("waiting_noted");
-        }
-        let (ranked, queries, errors, resting) = match Self::find(app, &req, None, direct) {
+        let (mut ranked, queries, errors, resting) = match Self::find(app, &req, None, direct) {
             Ok(x) => x,
             Err(e) => {
                 text::warn(
@@ -1188,10 +1384,30 @@ impl Requests {
                         text_of(&req["book"]["title"])
                     ),
                 );
-                req["last_search"] = json!(now());
-                req["error"] = json!(e.to_string());
-                return Some(self.save(app, &req, None, ""));
+                let failed = [
+                    ("last_search", json!(now())),
+                    ("error", json!(e.to_string())),
+                    ("ask_direct", json!(direct)),
+                ];
+                return self.note_search(app, rid, &failed, String::new());
             }
+        };
+        // a release blocked while the indexers were asked is not taken either
+        let blocked_now = self.get(app, rid)?["blocked"].clone();
+        for r in ranked.iter_mut() {
+            if is_blocked(&blocked_now, &text_of(&r["title"])) {
+                r["verdict"]["ok"] = json!(false);
+                r["verdict"]["reason"] = json!(t("gesperrt (Download oder Import ging schief)", &[]));
+            }
+        }
+        // a feed indexer that failed or rested has not been asked yet: its copy alone would never find an old book
+        let ask_direct = match direct {
+            true => app
+                .usenet
+                .feed_names()
+                .iter()
+                .any(|n| resting.contains(n) || errors.iter().any(|e| e.starts_with(n.as_str()))),
+            false => req["ask_direct"] == true,
         };
         let fits = ranked.iter().filter(|r| r["verdict"]["ok"] == true).count();
         let have = req["upgrade"]["have"].clone();
@@ -1200,20 +1416,25 @@ impl Requests {
             .iter()
             .filter(|r| r["verdict"]["ok"] == true && (have.is_null() || releases::better_than(r, &have)))
             .collect();
-        req["last_search"] = json!(now());
-        req["error"] = if errors.is_empty() {
+        let error = if errors.is_empty() {
             Value::Null
         } else {
             json!(errors.join("; "))
         };
-        req["resting"] = if resting.is_empty() {
+        let resting_value = if resting.is_empty() {
             Value::Null
         } else {
             json!(resting)
         };
-        req["found"] = json!(good.len());
-        req["seen"] = json!(ranked.len());
-        req["queries"] = json!(queries);
+        let seen = [
+            ("last_search", json!(now())),
+            ("error", error),
+            ("resting", resting_value),
+            ("found", json!(good.len())),
+            ("seen", json!(ranked.len())),
+            ("queries", json!(queries)),
+            ("ask_direct", json!(ask_direct)),
+        ];
         if good.is_empty() && fits > 0 && !have.is_null() {
             let note = t(
                 "{n} passende Releases, keins besser als das vorhandene ({have}) – neuer Versuch in {h} h",
@@ -1223,7 +1444,7 @@ impl Requests {
                     ("h", &interval_hours(app).to_string()),
                 ],
             );
-            return Some(self.save(app, &req, None, &note));
+            return self.note_search(app, rid, &seen, note);
         }
         if good.is_empty() {
             // what the search saw, for the log: who failed or rested, and why the best releases were turned down
@@ -1256,16 +1477,17 @@ impl Requests {
                     ("h", &interval_hours(app).to_string()),
                 ],
             );
-            return Some(self.save(app, &req, None, &note));
+            return self.note_search(app, rid, &seen, note);
         }
         if !app.usenet.has_sab() {
-            req["error"] = json!(t("SABnzbd ist nicht eingerichtet", &[]));
             let note = if good.len() == 1 {
                 t("1 passendes Release gefunden", &[])
             } else {
                 t("{n} passende Releases gefunden", &[("n", &good.len().to_string())])
             };
-            return Some(self.save(app, &req, None, &note));
+            let mut seen = seen.to_vec();
+            seen.push(("error", json!(t("SABnzbd ist nicht eingerichtet", &[]))));
+            return self.note_search(app, rid, &seen, note);
         }
         // a short title and more in the release name ("Odyssee op Kölsch"), no author, an open language: maybe
         // another work – a person chooses
@@ -1283,11 +1505,14 @@ impl Requests {
                     &[("n", &good.len().to_string()), ("why", &why)],
                 )
             };
-            return Some(self.save(app, &req, None, &note));
+            return self.note_search(app, rid, &seen, note);
         }
         let best = sure[0].clone();
         // what the search found is kept (found/seen/queries) before the grab reads the request again
-        self.save(app, &req, None, "");
+        let now_req = self.note_search(app, rid, &seen, String::new())?;
+        if now_req["status"] != "searching" {
+            return Some(now_req);
+        }
         match self.grab(app, rid, best["id"].as_str().unwrap_or(""), None, Some(&best)) {
             Ok(r) => Some(r),
             Err(e) => {
@@ -1351,9 +1576,29 @@ impl Requests {
         uploaded: bool,
         send: impl FnOnce(&Value) -> crate::usenet::Result<Value>,
     ) -> Res<Value> {
-        let mut req = self.need(app, rid)?;
+        // claimed until the row says "downloading": two clicks, or a click and the search, send only one download
+        let running = || err(t("Für diese Anfrage läuft schon ein Download", &[]), 409);
+        if !self.sending.lock().unwrap_or_else(|p| p.into_inner()).insert(rid) {
+            return running();
+        }
+        let _claim = Claim(&self.sending, rid);
+        let req = self.need(app, rid)?;
         if matches!(req["status"].as_str(), Some("downloading" | "processing" | "available")) {
-            return err(t("Für diese Anfrage läuft schon ein Download", &[]), 409);
+            return running();
+        }
+        let before = text_of(&req["status"]);
+        // who asks does not decide: a family account loads nothing for a request that waits or was declined
+        if by.is_some_and(|u| !is_admin(u)) {
+            if before == "pending" {
+                return err(t("Die Anfrage wartet noch auf die Freigabe", &[]), 403);
+            }
+            if before == "declined" {
+                return err(t("Die Anfrage wurde abgelehnt", &[]), 403);
+            }
+        }
+        // only the automatic search takes a release without a person: it must still be searching
+        if by.is_none() && before != "searching" {
+            return running();
         }
         let book = req["book"].clone();
         let authors = book["authors"]
@@ -1367,7 +1612,7 @@ impl Requests {
         } else {
             crate::packs::pack_info(name)
         };
-        req["pack_volumes"] = Value::Null;
+        let mut pack_volumes = Value::Null;
         if let (Some(p), Some(v)) = (&pack, vol) {
             // a pack: keep this volume – and the other volumes of the same series request that are still sought
             let in_pack: Vec<i64> = p["volumes"]
@@ -1387,31 +1632,47 @@ impl Requests {
                 }
             }
             hints["volumes"] = json!(wanted);
-            req["pack_volumes"] = json!(wanted);
+            pack_volumes = json!(wanted);
         }
+        let sent_at = now();
         let sent = send(&hints).map_err(|e| RequestError {
             message: e.to_string(),
             status: 400,
         })?;
         let title = text_of(&sent["title"]);
-        req["release"] = json!(title);
-        req["nzo_id"] = sent["nzo_id"].clone();
-        req["sent_at"] = json!(now());
-        req["done_at"] = Value::Null; // a manual grab starts the clock anew
-        req["review_noted"] = Value::Null;
-        req["error"] = Value::Null;
-        req["attempts"] = json!(req["attempts"].as_i64().unwrap_or(0) + 1);
         let who = match by {
             Some(u) if uploaded => t(" (NZB hochgeladen: {name})", &[("name", &text_of(&u["name"]))]),
             Some(u) => t(" (von Hand: {name})", &[("name", &text_of(&u["name"]))]),
             None => String::new(),
         };
-        let req = self.save(
-            app,
-            &req,
-            Some("downloading"),
-            &format!("{}{who}", t("Lädt: {release}", &[("release", &title)])),
-        );
+        let note = format!("{}{who}", t("Lädt: {release}", &[("release", &title)]));
+        let written = self.update(app, rid, |r| {
+            (r["status"] == before.as_str() || r["status"] == "searching").then(|| {
+                r["unapproved"] = Value::Null;
+                r["release"] = json!(title);
+                r["nzo_id"] = sent["nzo_id"].clone();
+                r["sent_at"] = json!(sent_at);
+                r["done_at"] = Value::Null; // a manual grab starts the clock anew
+                r["review_noted"] = Value::Null;
+                r["error"] = Value::Null;
+                r["pack_volumes"] = pack_volumes;
+                r["attempts"] = json!(r["attempts"].as_i64().unwrap_or(0) + 1);
+                (Some("downloading"), note)
+            })
+        });
+        let Some(req) = written else {
+            // declined or deleted while the download was sent: nobody wants it any more
+            if let Err(e) | Ok(Some(e)) = self.cancel_or_later(app, &text_of(&sent["nzo_id"])) {
+                text::warn("Anfragen", &e);
+            }
+            return err(
+                t(
+                    "Die Anfrage wurde inzwischen geändert – der Download ist abgebrochen",
+                    &[],
+                ),
+                409,
+            );
+        };
         text::info(
             "Anfragen",
             &t(
@@ -1423,76 +1684,77 @@ impl Requests {
     }
 
     pub fn block(&self, app: &App, rid: i64, release_title: &str) -> Res<Value> {
-        let mut req = self.need(app, rid)?;
-        let mut blocked: Vec<Value> = req["blocked"].as_array().cloned().unwrap_or_default();
-        if !release_title.is_empty() && !blocked.iter().any(|b| b.as_str() == Some(release_title)) {
-            blocked.push(json!(cut(release_title, 300)));
-            let skip = blocked.len().saturating_sub(50);
-            blocked.drain(..skip);
-            req["blocked"] = json!(blocked);
-        }
-        Ok(self.save(
-            app,
-            &req,
-            None,
-            &t("Release gesperrt: {release}", &[("release", release_title)]),
-        ))
+        self.update(app, rid, |r| {
+            block_release(r, release_title);
+            Some((None, t("Release gesperrt: {release}", &[("release", release_title)])))
+        })
+        .map_or_else(|| self.need(app, rid), Ok)
     }
 
-    /// Download or import went wrong: block that release and try the next one (or give up).
-    fn failed_release(&self, app: &Arc<App>, mut req: Value, why: &str) -> Value {
-        if let Some(rel) = req["release"].as_str().filter(|r| !r.is_empty()) {
-            let mut blocked: Vec<Value> = req["blocked"].as_array().cloned().unwrap_or_default();
-            blocked.push(json!(rel));
-            let skip = blocked.len().saturating_sub(50);
-            blocked.drain(..skip);
-            req["blocked"] = json!(blocked);
-        }
-        // a fresh start for the next release: its review gets noted again, its download timed anew
-        for k in [
-            "nzo_id",
-            "job_id",
-            "last_search",
-            "pack_volumes",
-            "review_noted",
-            "done_at",
-        ] {
-            req[k] = Value::Null;
-        }
-        let attempts = req["attempts"].as_i64().unwrap_or(0);
-        if attempts >= MAX_ATTEMPTS {
-            req["error"] = json!(why);
-            let req = self.save(
-                app,
-                &req,
-                Some("failed"),
-                &t(
+    /// Download or import of `release` went wrong: block it and try the next one (or give up). `seen`: the request as
+    /// it was when the failure was noticed – nothing happens when it moved on meanwhile (another download, declined).
+    fn failed_release(&self, app: &Arc<App>, seen: &Value, release: &str, why: &str) {
+        let rid = seen["id"].as_i64().unwrap_or(0);
+        let written = self.update(app, rid, |r| {
+            if ["status", "release", "nzo_id"].iter().any(|k| r[*k] != seen[*k]) {
+                return None;
+            }
+            if r["status"] == "available" {
+                r["path"] = Value::Null; // the wrong recording was filed
+            }
+            if !release.is_empty() {
+                r["release"] = json!(release);
+                block_release(r, release);
+            }
+            // a fresh start for the next release: its review gets noted again, its download timed anew
+            for k in [
+                "nzo_id",
+                "job_id",
+                "last_search",
+                "pack_volumes",
+                "review_noted",
+                "done_at",
+            ] {
+                r[k] = Value::Null;
+            }
+            if r["status"] == "pending" || r["unapproved"] == true {
+                r["unapproved"] = Value::Null;
+                return Some((
+                    Some("pending"),
+                    t("{why} – wartet weiter auf Freigabe", &[("why", why)]),
+                ));
+            }
+            let attempts = r["attempts"].as_i64().unwrap_or(0);
+            if attempts >= MAX_ATTEMPTS {
+                r["error"] = json!(why);
+                let note = t(
                     "Aufgegeben nach {n} Versuchen: {why}",
                     &[("n", &attempts.to_string()), ("why", why)],
-                ),
-            );
-            app.notifier.send_about(
-                "request_failed",
-                &t("Buchanfrage fehlgeschlagen", &[]),
-                &format!(
-                    "{}\n{why}\n{}",
-                    label(&req),
-                    t("„Jetzt suchen“ bei der Anfrage startet die Suche neu.", &[])
-                ),
-                None,
-                About::request(req["id"].as_i64()),
-            );
-            self.tell(app, &req, &t("Anfrage fehlgeschlagen", &[]), &label(&req));
-            return req;
+                );
+                return Some((Some("failed"), note));
+            }
+            Some((Some("searching"), t("{why} – nächstes Release", &[("why", why)])))
+        });
+        let Some(req) = written else { return };
+        if req["status"] == "pending" {
+            return;
         }
-        let req = self.save(
-            app,
-            &req,
-            Some("searching"),
-            &t("{why} – nächstes Release", &[("why", why)]),
+        if req["status"] != "failed" {
+            search_soon(app, vec![rid]);
+            return;
+        }
+        app.notifier.send_about(
+            "request_failed",
+            &t("Buchanfrage fehlgeschlagen", &[]),
+            &format!(
+                "{}\n{why}\n{}",
+                label(&req),
+                t("„Jetzt suchen“ bei der Anfrage startet die Suche neu.", &[])
+            ),
+            None,
+            About::request(Some(rid)),
         );
-        search_soon(app, vec![req["id"].as_i64().unwrap_or(0)]);
-        req
+        self.tell(app, &req, &t("Anfrage fehlgeschlagen", &[]), &label(&req));
     }
 
     /// The inbox found that a download for this request is another book: block it, search on.
@@ -1507,51 +1769,44 @@ impl Requests {
 
     /// The download of an open request is not wanted: its release is blocked and the request searches on.
     pub fn reject_download(&self, app: &Arc<App>, rid: i64, release_name: &str, why: &str) {
-        let Some(mut req) = self.get(app, rid) else { return };
+        let Some(req) = self.get(app, rid) else { return };
         if !OPEN.contains(&req["status"].as_str().unwrap_or("")) {
             return;
         }
         let current = text_of(&req["release"]);
         if !current.is_empty() && !release_name.is_empty() && release_name != current {
             // an old download turned up again: block it, but leave the current download alone
-            let mut blocked: Vec<Value> = req["blocked"].as_array().cloned().unwrap_or_default();
-            if !blocked.iter().any(|b| b.as_str() == Some(release_name)) {
-                blocked.push(json!(cut(release_name, 300)));
-                let skip = blocked.len().saturating_sub(50);
-                blocked.drain(..skip);
-                req["blocked"] = json!(blocked);
-                self.save(
-                    app,
-                    &req,
-                    None,
-                    &t(
+            self.update(app, rid, |r| {
+                block_release(r, release_name).then(|| {
+                    let note = t(
                         "{why} – Release gesperrt: {release}",
                         &[("why", why), ("release", release_name)],
-                    ),
-                );
-            }
+                    );
+                    (None, note)
+                })
+            });
             return;
         }
-        req["release"] = json!(if current.is_empty() {
+        let release = if current.is_empty() {
             release_name.to_string()
         } else {
             current
-        });
-        self.failed_release(app, req, why);
+        };
+        self.failed_release(app, &req, &release, why);
     }
 
     /// A filed book was the wrong recording (marked by hand): also an available request blocks the release
     /// and searches again.
     pub fn wrong_edition(&self, app: &Arc<App>, rid: i64, release_name: &str, why: &str) {
-        let Some(mut req) = self.get(app, rid) else { return };
+        let Some(req) = self.get(app, rid) else { return };
         if !OPEN.contains(&req["status"].as_str().unwrap_or("")) && req["status"] != "available" {
             return;
         }
-        if text_of(&req["release"]).is_empty() {
-            req["release"] = json!(cut(release_name, 300));
+        let mut release = text_of(&req["release"]);
+        if release.is_empty() {
+            release = cut(release_name, 300);
         }
-        req["path"] = Value::Null;
-        self.failed_release(app, req, why);
+        self.failed_release(app, &req, &release, why);
     }
 
     // -- following the download -------------------------------------------------------------------
@@ -1578,6 +1833,7 @@ impl Requests {
 
     /// Every few minutes: search again when due, follow downloads and imports, notice arrivals. Blocking.
     pub fn tick(&self, app: &Arc<App>) {
+        self.cancel_waiting(app);
         let ids: Vec<i64> = {
             let c = app.db.lock();
             let Ok(mut st) = c.prepare("SELECT id FROM requests WHERE status IN (?,?,?,?)") else {
@@ -1643,7 +1899,8 @@ impl Requests {
                 }
                 Some("processing") => {
                     // a download that failed in SABnzbd after it looked finished (repair, unpacking): the next release
-                    let watch = app.job_for_request(rid).is_none() && !text_of(&req["nzo_id"]).is_empty();
+                    let watch =
+                        app.job_for_request(rid, sent_at(&req)).is_none() && !text_of(&req["nzo_id"]).is_empty();
                     let failed = if !watch {
                         None
                     } else {
@@ -1667,7 +1924,8 @@ impl Requests {
                                 .filter(|e| !e.is_empty())
                                 .unwrap_or("SABnzbd")
                                 .to_string();
-                            self.failed_release(app, req, &t("Download fehlgeschlagen: {error}", &[("error", &e)]));
+                            let why = t("Download fehlgeschlagen: {error}", &[("error", &e)]);
+                            self.failed_release(app, &req, &text_of(&req["release"]), &why);
                         }
                         _ => self.follow_job(app, req, None),
                     }
@@ -1696,7 +1954,24 @@ impl Requests {
         let item = items
             .iter()
             .find(|i| i["id"].as_str().is_some_and(|x| !x.is_empty()) && i["id"] == req["nzo_id"]);
-        match item {
+        let release = text_of(&req["release"]);
+        let overdue = now() - sent_at(&req) > DOWNLOAD_TIMEOUT;
+        let mut found = item.cloned();
+        if found.is_none() && overdue {
+            // the list shows only a part: ask for this download itself before calling it gone, and take it out of
+            // SABnzbd before its release is blocked. No answer: no decision.
+            let nzo = text_of(&req["nzo_id"]);
+            found = match app.usenet.download(&nzo) {
+                Ok(Some(i)) => Some(i),
+                Ok(None) if app.usenet.cancel_download(&nzo).is_ok() => {
+                    let why = t("Download nach 2 Tagen nicht in SABnzbd zu finden", &[]);
+                    self.failed_release(app, &req, &release, &why);
+                    return;
+                }
+                _ => return self.follow_job(app, req, None),
+            };
+        }
+        match found {
             Some(i) if i["done"] == true => {
                 if i["status"] == "Failed" {
                     let e = i["error"]
@@ -1704,28 +1979,24 @@ impl Requests {
                         .filter(|e| !e.is_empty())
                         .unwrap_or("SABnzbd")
                         .to_string();
-                    self.failed_release(app, req, &t("Download fehlgeschlagen: {error}", &[("error", &e)]));
+                    let why = t("Download fehlgeschlagen: {error}", &[("error", &e)]);
+                    self.failed_release(app, &req, &release, &why);
                 } else {
-                    let mut req = req;
-                    req["done_at"] = json!(now());
-                    self.save(
-                        app,
-                        &req,
-                        Some("processing"),
-                        &t("Download fertig – wird verarbeitet", &[]),
-                    );
+                    self.update(app, req["id"].as_i64().unwrap_or(0), |r| {
+                        (r["status"] == "downloading" && r["nzo_id"] == req["nzo_id"]).then(|| {
+                            r["done_at"] = json!(now());
+                            (Some("processing"), t("Download fertig – wird verarbeitet", &[]))
+                        })
+                    });
                 }
-            }
-            None if now() - req["sent_at"].as_f64().unwrap_or(0.0) > DOWNLOAD_TIMEOUT => {
-                self.failed_release(app, req, &t("Download nach 2 Tagen nicht in SABnzbd zu finden", &[]));
             }
             _ => self.follow_job(app, req, None), // the inbox may be quicker than SABnzbd's history
         }
     }
 
     /// The pipeline job of this request: done → available, failed → next release, review → note it.
-    pub fn follow_job(&self, app: &Arc<App>, mut req: Value, job: Option<Value>) {
-        let Some(job) = job.or_else(|| app.job_for_request(req["id"].as_i64().unwrap_or(0))) else {
+    pub fn follow_job(&self, app: &Arc<App>, req: Value, job: Option<Value>) {
+        let Some(job) = job.or_else(|| app.job_for_request(req["id"].as_i64().unwrap_or(0), sent_at(&req))) else {
             // finished in SABnzbd, but no import shows up: in the library already (a pack, an import whose entry
             // was removed)? Otherwise it never reached the inbox – after a while the next release is tried.
             if req["status"] != "processing" {
@@ -1737,43 +2008,40 @@ impl Requests {
             }
             let since = req["done_at"].as_f64().or(req["sent_at"].as_f64()).unwrap_or(0.0);
             if since > 0.0 && now() - since > INBOX_TIMEOUT {
-                self.failed_release(
-                    app,
-                    req,
-                    &t(
-                        "Download kam nicht im Eingang an (Zielordner der Kategorie in SABnzbd prüfen)",
-                        &[],
-                    ),
+                let why = t(
+                    "Download kam nicht im Eingang an (Zielordner der Kategorie in SABnzbd prüfen)",
+                    &[],
                 );
+                self.failed_release(app, &req, &text_of(&req["release"]), &why);
             }
             return;
         };
+        let rid = req["id"].as_i64().unwrap_or(0);
+        let running = |r: &Value| matches!(r["status"].as_str(), Some("downloading" | "processing"));
         match job["status"].as_str() {
             Some("done") => self.arrived(app, req, job["dest"].as_str().unwrap_or("")),
             Some("failed") => {
                 let e = text_of(&job["error"]);
-                self.failed_release(app, req, &t("Import fehlgeschlagen: {error}", &[("error", &e)]));
+                let why = t("Import fehlgeschlagen: {error}", &[("error", &e)]);
+                self.failed_release(app, &req, &text_of(&req["release"]), &why);
             }
             // the import was stopped by hand: this release is off, the request looks for another one
             Some("cancelled") => {
-                self.failed_release(app, req, &t("Import abgebrochen", &[]));
+                self.failed_release(app, &req, &text_of(&req["release"]), &t("Import abgebrochen", &[]));
             }
             Some("review") if req["review_noted"] != true => {
-                req["review_noted"] = json!(true);
-                self.save(
-                    app,
-                    &req,
-                    Some("processing"),
-                    &t("Wartet auf Prüfung durch einen Admin", &[]),
-                );
+                self.update(app, rid, |r| {
+                    (running(r) && r["review_noted"] != true).then(|| {
+                        r["review_noted"] = json!(true);
+                        (Some("processing"), t("Wartet auf Prüfung durch einen Admin", &[]))
+                    })
+                });
             }
             _ if req["status"] == "downloading" => {
-                self.save(
-                    app,
-                    &req,
-                    Some("processing"),
-                    &t("Download fertig – wird verarbeitet", &[]),
-                );
+                self.update(app, rid, |r| {
+                    (r["status"] == "downloading")
+                        .then(|| (Some("processing"), t("Download fertig – wird verarbeitet", &[])))
+                });
             }
             _ => {}
         }
@@ -1788,17 +2056,29 @@ impl Requests {
         if !OPEN.contains(&req["status"].as_str().unwrap_or("")) {
             return;
         }
+        // a job of an earlier try says nothing about the current download – unless the book arrived with it
+        if job["status"] != "done" && job["created"].as_f64().unwrap_or(f64::MAX) < sent_at(&req) {
+            return;
+        }
         let found = t(
             "Im Eingang gefunden: {name}",
             &[("name", job["name"].as_str().unwrap_or(""))],
         );
+        if req["status"] != "processing" {
+            let taken = self.update(app, rid, |r| {
+                (OPEN.contains(&r["status"].as_str().unwrap_or("")) && r["status"] != "processing").then(|| {
+                    // a book in the inbox is not an approval: if its import fails, the request waits for one again
+                    if r["status"] == "pending" {
+                        r["unapproved"] = json!(true);
+                    }
+                    (Some("processing"), found)
+                })
+            });
+            let Some(taken) = taken else { return };
+            req = taken;
+        }
         if matches!(job["status"].as_str(), Some("done" | "failed" | "review" | "cancelled")) {
-            if req["status"] != "processing" {
-                req = self.save(app, &req, Some("processing"), &found);
-            }
             self.follow_job(app, req, Some(job.clone()));
-        } else if req["status"] != "processing" {
-            self.save(app, &req, Some("processing"), &found);
         }
     }
 
@@ -1814,9 +2094,14 @@ impl Requests {
         .collect()
     }
 
-    fn arrived(&self, app: &App, mut req: Value, dest: &str) {
-        req["path"] = json!(dest);
-        let req = self.save(app, &req, Some("available"), &t("Verfügbar in der Bibliothek", &[]));
+    fn arrived(&self, app: &App, req: Value, dest: &str) {
+        let written = self.update(app, req["id"].as_i64().unwrap_or(0), |r| {
+            OPEN.contains(&r["status"].as_str().unwrap_or("")).then(|| {
+                r["path"] = json!(dest);
+                (Some("available"), t("Verfügbar in der Bibliothek", &[]))
+            })
+        });
+        let Some(req) = written else { return };
         text::info(
             "Anfragen",
             &t(
@@ -1868,6 +2153,34 @@ impl Requests {
         let _ = app.db.lock().execute("DELETE FROM kv WHERE key='wanted'", []);
         n
     }
+}
+
+/// Frees the claim on a request when the send is over, however it ended.
+struct Claim<'a>(&'a Mutex<HashSet<i64>>, i64);
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).remove(&self.1);
+    }
+}
+
+/// Is `release` on the request's list of releases that went wrong?
+fn is_blocked(blocked: &Value, release: &str) -> bool {
+    let list = blocked.as_array().into_iter().flatten().filter_map(Value::as_str);
+    releases::same_download(list, release)
+}
+
+/// Put a release on the request's block list (the newest 50 stay). False when there was nothing to add.
+fn block_release(req: &mut Value, release: &str) -> bool {
+    if release.is_empty() || is_blocked(&req["blocked"], release) {
+        return false;
+    }
+    let mut blocked: Vec<Value> = req["blocked"].as_array().cloned().unwrap_or_default();
+    blocked.push(json!(cut(release, 300)));
+    let skip = blocked.len().saturating_sub(50);
+    blocked.drain(..skip);
+    req["blocked"] = json!(blocked);
+    true
 }
 
 /// Old requests searched on a fresh daily copy of the indexers per round (the rest follows in the next rounds).
@@ -1929,6 +2242,11 @@ pub fn search_soon(app: &Arc<App>, ids: Vec<i64>) {
     });
 }
 
+/// When the current download was sent to SABnzbd (0: nothing was).
+pub fn sent_at(req: &Value) -> f64 {
+    req["sent_at"].as_f64().unwrap_or(0.0)
+}
+
 /// What the browser gets: no blocked-release internals for family accounts.
 pub fn summary(req: &Value, user: &Value, sees_all: bool) -> Value {
     let keys = [
@@ -1967,10 +2285,522 @@ pub fn summary(req: &Value, user: &Value, sees_all: bool) -> Value {
                 .cloned()
                 .unwrap_or(json!([])),
         );
+    } else {
+        // where books lie on the server is for admins
+        out.insert("path".into(), Value::Null);
+        if let Some(upgrade) = out.get_mut("upgrade").and_then(Value::as_object_mut) {
+            upgrade.remove("path");
+        }
     }
     json!(out)
 }
 
 fn s_or(v: &Value, k: &str, d: &str) -> String {
     v[k].as_str().filter(|x| !x.is_empty()).unwrap_or(d).to_string()
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::config::Config;
+    use crate::db::Db;
+    use crate::usenet::Usenet;
+
+    /// What the stand-in indexer and SABnzbd answer, and what they were asked.
+    #[derive(Default)]
+    struct Fake {
+        releases: Vec<String>,
+        /// SABnzbd's queue and history slots
+        queue: Vec<Value>,
+        history: Vec<Value>,
+        sab_down: bool,
+        indexer_down: bool,
+        caps_down: bool,
+        calls: Vec<String>,
+        /// runs once, while the indexer answers a search (what happens meanwhile)
+        during_search: Option<Box<dyn FnOnce() + Send>>,
+        /// the same while SABnzbd takes a new download
+        during_add: Option<Box<dyn FnOnce() + Send>>,
+    }
+
+    pub(crate) struct Env {
+        pub(crate) app: Arc<App>,
+        fake: Arc<Mutex<Fake>>,
+        dir: std::path::PathBuf,
+    }
+
+    impl Drop for Env {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn param(url: &str, key: &str) -> String {
+        let query = url.split_once('?').map(|x| x.1).unwrap_or("");
+        let found = query.split('&').filter_map(|p| p.split_once('=')).find(|p| p.0 == key);
+        found.map(|p| p.1.replace('+', " ")).unwrap_or_default()
+    }
+
+    fn answer(fake: &Mutex<Fake>, url: &str) -> crate::usenet::Result<Vec<u8>> {
+        let mode = param(url, "mode");
+        let hook = {
+            let mut f = fake.lock().unwrap();
+            f.calls.push(url.to_string());
+            match (mode.as_str(), param(url, "t").as_str()) {
+                ("addurl", _) => f.during_add.take(),
+                (_, "search") => f.during_search.take(),
+                _ => None,
+            }
+        };
+        if let Some(h) = hook {
+            h();
+        }
+        let f = fake.lock().unwrap();
+        let down = |m: &str| Err(UsenetError::Failed(m.to_string()));
+        if mode.is_empty() {
+            if param(url, "t") == "caps" {
+                return if f.caps_down {
+                    down("connection refused")
+                } else {
+                    Ok(b"<caps><categories><category id=\"3000\" name=\"Audio\"><subcat id=\"3030\" name=\"Audiobook\"/>\
+                         </category></categories></caps>"
+                        .to_vec())
+                };
+            }
+            if f.indexer_down {
+                return down("connection refused");
+            }
+            let items: String = f
+                .releases
+                .iter()
+                .enumerate()
+                .map(|(i, r)| {
+                    format!("<item><title>{r}</title><link>http://indexer.test/nzb/{i}</link><newznab:attr name=\"size\" value=\"288000000\"/></item>")
+                })
+                .collect();
+            return Ok(format!("<rss xmlns:newznab=\"http://www.newznab.com/DTD/2010/feeds/attributes/\"><channel>{items}</channel></rss>").into_bytes());
+        }
+        if f.sab_down {
+            return down("connection refused");
+        }
+        let wanted = param(url, "nzo_ids");
+        let slots = |all: &[Value]| -> Vec<Value> {
+            all.iter()
+                .filter(|s| wanted.is_empty() || s["nzo_id"] == wanted.as_str())
+                .take(if wanted.is_empty() { 50 } else { usize::MAX })
+                .cloned()
+                .collect()
+        };
+        let out = match (mode.as_str(), param(url, "name").as_str()) {
+            (_, "delete") if param(url, "value") == "bad" => json!({"status": false, "error": "no such job"}),
+            (_, "delete") => json!({"status": true}),
+            ("addurl", _) => json!({"status": true, "nzo_ids": [format!("nzo_{}", f.calls.len())]}),
+            ("queue", _) => json!({"queue": {"slots": slots(&f.queue)}}),
+            ("history", _) => json!({"history": {"slots": slots(&f.history)}}),
+            _ => json!({"status": false, "error": "unknown mode"}),
+        };
+        Ok(out.to_string().into_bytes())
+    }
+
+    /// An app with a stand-in indexer and SABnzbd. `tag` keeps the folders apart.
+    pub(crate) fn env(tag: &str, feed: bool) -> Env {
+        let dir = std::env::temp_dir().join(format!("hw-requests-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let vars: std::collections::BTreeMap<String, String> = [
+            ("CONFIG_DIR", dir.join("config")),
+            ("LIBRARY_DIR", dir.join("lib")),
+            ("INBOX_DIR", dir.join("in")),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v.display().to_string()))
+        .collect();
+        let cfg = Config::from_map(vars).unwrap();
+        let db = Db::open(&cfg.config_dir.join("hoerwerk.db")).unwrap();
+        let fake = Arc::new(Mutex::new(Fake::default()));
+        let mut app = App::new(cfg, db.clone());
+        let f = fake.clone();
+        app.usenet = Usenet::with_getter(db, Box::new(move |url| answer(&f, url)));
+        app.usenet.update_config(&json!({"on": true,
+            "indexers": [{"name": format!("Fake-{tag}"), "url": format!("http://indexer-{tag}.test"), "apikey": "key", "feed": feed}],
+            "sab": {"url": "http://sab.test", "apikey": "key", "category": "hoerbuecher"}}));
+        // id 1: the admin, id 2: a family account
+        for (name, role) in [("admin", "admin"), ("Eva", "user")] {
+            app.accounts
+                .create(
+                    &app.db,
+                    name,
+                    "Kaffee Garten Hund Fahrrad",
+                    role,
+                    &json!({"interactive_search": true}),
+                    &Value::Null,
+                )
+                .unwrap();
+        }
+        Env {
+            app: Arc::new(app),
+            fake,
+            dir,
+        }
+    }
+
+    const NAME: &str = "Anna.Autorin-Der.Vertrag.German.M4B";
+
+    impl Env {
+        /// A request written straight to the database: no search runs by itself.
+        fn request(&self, status: &str, data: Value) -> i64 {
+            let book = json!({"title": "Der Vertrag", "authors": ["Anna Autorin"], "language": "german"});
+            self.request_for(status, &book, data)
+        }
+
+        fn request_for(&self, status: &str, book: &Value, data: Value) -> i64 {
+            let c = self.app.db.lock();
+            c.execute(
+                "INSERT INTO requests(user_id, book_key, book, status, created, updated, data) VALUES(?,?,?,?,?,?,?)",
+                rusqlite::params![1, book_key(book), compact(book), status, now(), now(), compact(&data)],
+            )
+            .unwrap();
+            c.last_insert_rowid()
+        }
+
+        fn get(&self, rid: i64) -> Value {
+            self.app.requests.get(&self.app, rid).unwrap()
+        }
+
+        fn calls(&self, what: &str) -> usize {
+            self.fake
+                .lock()
+                .unwrap()
+                .calls
+                .iter()
+                .filter(|c| c.contains(what))
+                .count()
+        }
+
+        fn job(&self, rid: i64, status: &str, name: &str, created: f64) {
+            self.app.pipeline.put_test_job(
+                json!({"id": format!("j{created}"), "source": format!("/inbox/{name}"), "name": name,
+                "status": status, "error": "kaputt", "created": created, "hints": {"request_id": rid}}),
+            );
+        }
+    }
+
+    #[test]
+    fn an_old_failed_job_does_not_stop_the_next_release() {
+        let e = env("oldjob", false);
+        let sent = now();
+        let rid = e.request(
+            "downloading",
+            json!({"release": NAME, "nzo_id": "nzo_2", "sent_at": sent, "attempts": 2}),
+        );
+        e.job(rid, "failed", "Anna.Autorin-Der.Vertrag.German.MP3", sent - 3600.0);
+        e.fake.lock().unwrap().queue =
+            vec![json!({"nzo_id": "nzo_2", "filename": NAME, "status": "Downloading", "cat": "hoerbuecher"})];
+        e.app.requests.tick(&e.app);
+        let r = e.get(rid);
+        assert_eq!(
+            (r["status"].as_str(), r["release"].as_str()),
+            (Some("downloading"), Some(NAME)),
+            "{}",
+            r["history"]
+        );
+        assert!(r["blocked"].is_null());
+        // the old job fails once more (retried by hand): still not this download
+        e.app.requests.on_job(
+            &e.app,
+            &json!({"status": "failed", "error": "kaputt", "created": sent - 3600.0,
+            "name": "Anna.Autorin-Der.Vertrag.German.MP3", "hints": {"request_id": rid}}),
+        );
+        assert_eq!(e.get(rid)["status"], "downloading");
+        // this download's own job does count
+        e.job(rid, "failed", NAME, sent + 1.0);
+        e.app.requests.tick(&e.app);
+        assert_eq!(e.get(rid)["blocked"], json!([NAME]));
+    }
+
+    fn searching() -> Value {
+        json!({"blocked": [], "attempts": 0, "history": [], "editions_at": now(), "editions": []})
+    }
+
+    fn admin() -> Value {
+        json!({"id": 1, "name": "admin", "role": "admin", "perms": {}})
+    }
+
+    #[test]
+    fn a_search_undoes_nothing_that_happened_meanwhile() {
+        let e = env("stale", false);
+        e.fake.lock().unwrap().releases = vec![NAME.into()];
+        let rid = e.request("searching", searching());
+        let app = e.app.clone();
+        e.fake.lock().unwrap().during_search = Some(Box::new(move || {
+            app.requests.decline(&app, rid, &admin(), "doch nicht").unwrap();
+        }));
+        e.app.requests.search(&e.app, rid);
+        let r = e.get(rid);
+        assert_eq!(r["status"], "declined", "{}", r["history"]);
+        assert_eq!(e.calls("mode=addurl"), 0, "a declined request loads nothing");
+
+        // a release blocked while the indexers are asked stays blocked, and is not loaded
+        let rid = e.request_for(
+            "searching",
+            &json!({"title": "Der Vertrag", "authors": ["Anna Autorin"], "region": "de", "asin": "B0BLOCKNOW"}),
+            searching(),
+        );
+        let app = e.app.clone();
+        e.fake.lock().unwrap().during_search = Some(Box::new(move || {
+            app.requests.block(&app, rid, NAME).unwrap();
+        }));
+        e.app.requests.search(&e.app, rid);
+        let r = e.get(rid);
+        assert_eq!(
+            (r["status"].as_str(), &r["blocked"]),
+            (Some("searching"), &json!([NAME]))
+        );
+        assert_eq!(e.calls("mode=addurl"), 0);
+    }
+
+    #[test]
+    fn a_request_is_claimed_before_its_download_is_sent() {
+        let e = env("claim", false);
+        e.fake.lock().unwrap().releases = vec![NAME.into()];
+        let rid = e.request("searching", searching());
+        let found = e.app.requests.releases(&e.app, rid, "").unwrap();
+        let release = found["results"][0]["id"].as_str().unwrap().to_string();
+        let (app, again) = (e.app.clone(), release.clone());
+        let second = Arc::new(Mutex::new(None));
+        let out = second.clone();
+        e.fake.lock().unwrap().during_add = Some(Box::new(move || {
+            *out.lock().unwrap() = Some(app.requests.grab(&app, rid, &again, Some(&admin()), None));
+        }));
+        e.app
+            .requests
+            .grab(&e.app, rid, &release, Some(&admin()), None)
+            .unwrap();
+        let second = second.lock().unwrap().take().unwrap();
+        assert_eq!(second.err().map(|e| e.status), Some(409), "two clicks, two downloads");
+        assert_eq!(e.calls("mode=addurl"), 1);
+    }
+
+    #[test]
+    fn a_request_deleted_while_its_download_is_sent_takes_it_along() {
+        let e = env("gone", false);
+        e.fake.lock().unwrap().releases = vec![NAME.into()];
+        let rid = e.request("searching", searching());
+        let app = e.app.clone();
+        e.fake.lock().unwrap().during_add = Some(Box::new(move || {
+            app.requests.withdraw(&app, rid, &admin(), false, false).unwrap();
+        }));
+        e.app.requests.search(&e.app, rid);
+        assert!(e.app.requests.get(&e.app, rid).is_none());
+        assert_eq!(
+            e.calls("name=delete"),
+            2,
+            "the download is cancelled (queue and history)"
+        );
+    }
+
+    fn eva() -> Value {
+        json!({"id": 2, "name": "Eva", "role": "user", "perms": {"interactive_search": true}})
+    }
+
+    #[test]
+    fn a_family_account_loads_nothing_for_a_request_nobody_approved() {
+        let e = env("family", false);
+        e.fake.lock().unwrap().releases = vec![NAME.into()];
+        for status in ["pending", "declined"] {
+            let rid = e.request(status, searching());
+            let found = e.app.requests.releases(&e.app, rid, "").unwrap();
+            let release = found["results"][0]["id"].as_str().unwrap().to_string();
+            let out = e.app.requests.grab(&e.app, rid, &release, Some(&eva()), None);
+            assert_eq!(out.err().map(|e| e.status), Some(403), "{status}");
+            let nzb = e
+                .app
+                .requests
+                .grab_nzb(&e.app, rid, "x.nzb", b"<nzb><segment/></nzb>", Some(&eva()));
+            assert_eq!(nzb.err().map(|e| e.status), Some(403), "{status}");
+        }
+        assert_eq!(e.calls("mode=add"), 0);
+    }
+
+    #[test]
+    fn a_failing_import_does_not_approve_a_request() {
+        let e = env("unapproved", false);
+        let rid = e.request("pending", searching());
+        e.app.requests.on_job(
+            &e.app,
+            &json!({"status": "failed", "error": "kaputt", "created": now(), "name": NAME,
+            "hints": {"request_id": rid}}),
+        );
+        assert_eq!(e.get(rid)["status"], "pending", "{}", e.get(rid)["history"]);
+        // the same when the download waiting for a check is thrown out of the inbox
+        e.app.requests.reject_download(&e.app, rid, NAME, "gelöscht");
+        assert_eq!(e.get(rid)["status"], "pending", "{}", e.get(rid)["history"]);
+        assert_eq!(e.get(rid)["blocked"], json!([NAME]));
+        // approved, it searches like any other
+        e.app.requests.approve(&e.app, rid, &admin()).unwrap();
+        assert_eq!(e.get(rid)["status"], "searching");
+    }
+
+    #[test]
+    fn a_blocked_release_is_recognised_under_its_download_name() {
+        // SABnzbd gets the name without the characters a file name cannot have
+        let e = env("cleaned", false);
+        e.fake.lock().unwrap().releases = vec!["Anna Autorin: Der Vertrag? (German)".into()];
+        let rid = e.request("searching", searching());
+        e.app.requests.search(&e.app, rid);
+        let sent = e.get(rid)["release"].as_str().unwrap().to_string();
+        assert_eq!(sent, "Anna Autorin_ Der Vertrag_ (German)");
+        e.app.requests.reject_download(&e.app, rid, &sent, "kaputt");
+        e.app.requests.search(&e.app, rid);
+        assert_eq!(e.calls("mode=addurl"), 1, "{}", e.get(rid)["history"]);
+    }
+
+    #[test]
+    fn deleting_what_arrived_gives_no_quota_back() {
+        let e = env("quota", false);
+        let book = |n: i64| json!({"title": format!("Band {n}"), "authors": ["Anna Autorin"]});
+        let add = |n: i64, status: &str, data: Value| {
+            let rid = e.request_for(status, &book(n), data);
+            e.app
+                .db
+                .lock()
+                .execute("UPDATE requests SET user_id=2 WHERE id=?", [rid])
+                .unwrap();
+            rid
+        };
+        let one = add(1, "available", searching());
+        let group = json!({"group": {"id": "g1"}});
+        let (two, three) = (add(2, "available", group.clone()), add(3, "available", group));
+        let open = add(4, "searching", searching());
+        let user = json!({"id": 2, "name": "Eva", "role": "user", "perms": {}});
+        let used = || e.app.requests.quota(&e.app, &user)["used"].as_i64().unwrap();
+        assert_eq!(used(), 3);
+        for rid in [one, two, three] {
+            e.app.requests.withdraw(&e.app, rid, &user, false, false).unwrap();
+        }
+        assert_eq!(used(), 3, "what arrived this month counts, on the list or not");
+        e.app.requests.withdraw(&e.app, open, &user, false, false).unwrap();
+        assert_eq!(used(), 2, "a request taken back before anything arrived is free again");
+    }
+
+    fn downloading(sent: f64) -> Value {
+        json!({"release": NAME, "nzo_id": "nzo_1", "sent_at": sent, "attempts": 1, "blocked": []})
+    }
+
+    #[test]
+    fn a_silent_sabnzbd_or_a_long_queue_blocks_no_release() {
+        let e = env("outage", false);
+        let rid = e.request("downloading", downloading(now() - 3.0 * 86400.0));
+        e.fake.lock().unwrap().sab_down = true;
+        e.app.requests.tick(&e.app);
+        let r = e.get(rid);
+        assert_eq!(
+            (r["status"].as_str(), &r["blocked"]),
+            (Some("downloading"), &json!([])),
+            "no answer"
+        );
+
+        // behind 60 others: not in the part of the queue that the list shows
+        let mut f = e.fake.lock().unwrap();
+        f.sab_down = false;
+        f.queue = (0..60)
+            .map(|n| json!({"nzo_id": format!("other_{n}"), "filename": "x", "status": "Queued", "cat": "hoerbuecher"}))
+            .collect();
+        f.queue
+            .push(json!({"nzo_id": "nzo_1", "filename": NAME, "status": "Queued", "cat": "hoerbuecher"}));
+        drop(f);
+        e.app.requests.tick(&e.app);
+        let r = e.get(rid);
+        assert_eq!(
+            (r["status"].as_str(), &r["blocked"]),
+            (Some("downloading"), &json!([])),
+            "still queued"
+        );
+
+        // really gone: cancelled at SABnzbd first, then the next release
+        e.fake.lock().unwrap().queue.clear();
+        e.app.requests.tick(&e.app);
+        assert_eq!(e.get(rid)["blocked"], json!([NAME]));
+        assert_eq!(e.calls("name=delete"), 2);
+    }
+
+    #[test]
+    fn a_feed_indexer_is_asked_itself_until_it_answered() {
+        let e = env("feeddown", true);
+        e.fake.lock().unwrap().releases = vec![NAME.into()];
+        e.fake.lock().unwrap().indexer_down = true;
+        let rid = e.request("searching", searching());
+        e.app.requests.search(&e.app, rid);
+        assert!(e.get(rid)["error"].is_string());
+        // the daily copy of a book older than the newest releases never has it
+        e.fake.lock().unwrap().indexer_down = false;
+        e.fake.lock().unwrap().calls.clear();
+        e.app.requests.search(&e.app, rid);
+        assert!(e.calls("q=") > 0, "{:?}", e.fake.lock().unwrap().calls);
+    }
+
+    #[test]
+    fn an_answered_feed_indexer_is_then_read_from_its_copy() {
+        let e = env("feedup", true);
+        let rid = e.request("searching", searching());
+        e.app.requests.search(&e.app, rid);
+        assert!(e.calls("q=") > 0, "the first search asks the indexer itself");
+        e.app.requests.search(&e.app, rid);
+        e.fake.lock().unwrap().calls.clear();
+        e.app.requests.search(&e.app, rid);
+        assert_eq!(e.calls("q="), 0, "from then on the daily copy");
+    }
+
+    #[test]
+    fn a_download_that_could_not_be_cancelled_is_cancelled_later() {
+        let e = env("cancel", false);
+        let rid = e.request("downloading", downloading(now()));
+        e.fake.lock().unwrap().sab_down = true;
+        let (n, warning) = e.app.requests.withdraw(&e.app, rid, &admin(), false, false).unwrap();
+        assert_eq!(n, 1);
+        assert!(warning.is_some(), "it says that the download goes on");
+        e.app.requests.tick(&e.app);
+        e.fake.lock().unwrap().calls.clear();
+        e.fake.lock().unwrap().sab_down = false;
+        e.app.requests.tick(&e.app);
+        assert_eq!(e.calls("name=delete&value=nzo_1"), 2);
+        e.app.requests.tick(&e.app);
+        assert_eq!(e.calls("name=delete&value=nzo_1"), 2, "done once");
+    }
+
+    #[test]
+    fn family_accounts_receive_no_server_paths() {
+        let req = json!({"id": 1, "user_id": 2, "path": "/audiobooks/Anna Autorin/Der Vertrag",
+            "upgrade": {"path": "Anna Autorin/Der Vertrag", "have": {"kbps": 64}}});
+        let out = summary(&req, &eva(), false);
+        assert!(!out.to_string().contains("Anna Autorin"), "{out}");
+        assert_eq!(out["upgrade"]["have"]["kbps"], 64);
+        assert_eq!(
+            summary(&req, &admin(), true)["upgrade"]["path"],
+            "Anna Autorin/Der Vertrag"
+        );
+    }
+
+    #[test]
+    fn a_decline_that_comes_too_late_says_so() {
+        let e = env("late", false);
+        let rid = e.request("searching", searching());
+        let seen = e.get(rid);
+        e.app
+            .db
+            .lock()
+            .execute("UPDATE requests SET status='downloading' WHERE id=?", [rid])
+            .unwrap();
+        let out = e.app.requests.decline_seen(&e.app, &seen, &admin(), "");
+        assert_eq!(out.err().map(|e| e.status), Some(409));
+        assert_eq!(e.get(rid)["status"], "downloading");
+    }
+
+    #[test]
+    fn a_refused_cancel_does_not_keep_the_others_waiting() {
+        let e = env("refused", false);
+        e.app.db.put("sab_cancel", &json!(["bad", "nzo_1"])).unwrap();
+        e.app.requests.tick(&e.app);
+        assert_eq!(e.calls("name=delete&value=nzo_1"), 2);
+        assert_eq!(e.app.db.get("sab_cancel"), Some(json!([])));
+    }
 }

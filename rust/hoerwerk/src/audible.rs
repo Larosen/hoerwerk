@@ -898,18 +898,16 @@ impl Client {
     }
 
     /// What the library check wants to know of a title, in one small request: the listeners' rating (average and
-    /// number of ratings) and the runtime in minutes.
-    pub fn basics(&self, asin: &str, region: &str) -> Result<Basics> {
+    /// number of ratings) and the runtime in minutes. None: the shop does not know the title (no failure – and a
+    /// message would be in the page's language, nothing to tell it by).
+    pub fn basics(&self, asin: &str, region: &str) -> Result<Option<Basics>> {
         let data = self.cached(&format!(
             "{}/1.0/catalog/products/{asin}?response_groups=rating,product_attrs",
             api_host(region)
         ))?;
         let p = &data["product"];
         if p.is_null() {
-            return err(t(
-                "ASIN {asin} im Audible-Shop ({region}) nicht gefunden",
-                &[("asin", asin), ("region", region)],
-            ));
+            return Ok(None);
         }
         let num = |v: &Value| {
             v.as_f64()
@@ -925,11 +923,11 @@ impl Client {
                 .map(|e| e.iter().map(|x| x.1).sum())
                 .unwrap_or(0);
         }
-        Ok(Basics {
+        Ok(Some(Basics {
             rating: num(&r["display_average_rating"]),
             ratings: num(&r["num_ratings"]) as i64,
             runtime_min,
-        })
+        }))
     }
 
     pub fn product(&self, asin: &str, region: &str) -> Result<Value> {

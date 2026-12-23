@@ -110,7 +110,7 @@ async fn live(app: &Arc<App>, reqs: &[Value], admin: bool) -> HashMap<i64, Value
             }
             Some("processing") => {
                 // no job yet: SABnzbd is done, the folder is not (yet) picked up from the inbox
-                let job = app.job_for_request(id);
+                let job = app.job_for_request(id, crate::requests::sent_at(r));
                 let (state, progress) = job.as_ref().map_or((json!("inbox"), json!(0)), |j| {
                     (j["status"].clone(), j["progress"].clone())
                 });
@@ -209,7 +209,7 @@ pub async fn withdraw(app: Arc<App>, req: Req, p: Params) -> Reply {
     let res = tokio::task::spawn_blocking(move || a.requests.withdraw(&a, id, &u, whole, files))
         .await
         .expect("worker thread");
-    let n = call!(res);
+    let (n, warning) = call!(res);
     if files {
         let a = app.clone();
         tokio::task::spawn_blocking(move || {
@@ -225,7 +225,7 @@ pub async fn withdraw(app: Arc<App>, req: Req, p: Params) -> Reply {
             &format!("{} {}{more}", item["id"], item["book"]["title"].as_str().unwrap_or("")),
         );
     }
-    json_reply(json!({"ok": true, "deleted": n}))
+    json_reply(json!({"ok": true, "deleted": n, "warning": warning}))
 }
 
 pub async fn approve(app: Arc<App>, req: Req, p: Params) -> Reply {

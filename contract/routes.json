@@ -183,6 +183,12 @@
   },
   {
    "method": "POST",
+   "path": "/api/auth/prefs/hidden",
+   "access": "user",
+   "raw_body": false
+  },
+  {
+   "method": "POST",
    "path": "/api/auth/prefs/test",
    "access": "user",
    "raw_body": false

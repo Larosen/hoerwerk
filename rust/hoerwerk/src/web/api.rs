@@ -46,6 +46,7 @@ fn handler_for(method: &str, path: &str) -> Handler {
         ("POST", "/api/auth/sessions/end") => h!(sessions_end),
         ("GET", "/api/auth/prefs") => h!(prefs_get),
         ("PUT", "/api/auth/prefs") => h!(prefs_put),
+        ("POST", "/api/auth/prefs/hidden") => h!(prefs_hidden),
         ("GET", "/api/users") => h!(users_list),
         ("POST", "/api/users") => h!(users_create),
         ("PUT", "/api/users/{uid}") => h!(users_update),
@@ -933,6 +934,25 @@ const THEMES: [&str; 5] = ["auto", "auto-oled", "light", "dark", "oled"];
 /// The paper of the light colours: warm (yellowed, the default) or linen (whiter).
 const PAPERS: [&str; 2] = ["warm", "linen"];
 
+/// Read, change and write an account's prefs under one lock: handlers run side by side, and a change must not undo
+/// another one made meanwhile.
+pub fn update_prefs(app: &App, uid: i64, change: impl FnOnce(&mut Map<String, Value>)) -> Map<String, Value> {
+    let db = app.db.lock();
+    let stored: Option<String> = db
+        .query_row("SELECT prefs FROM users WHERE id=?", [uid], |r| r.get(0))
+        .ok();
+    let mut p = stored
+        .and_then(|p| serde_json::from_str::<Value>(&p).ok())
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    change(&mut p);
+    let _ = db.execute(
+        "UPDATE users SET prefs=? WHERE id=?",
+        rusqlite::params![crate::db::compact(&Value::Object(p.clone())), uid],
+    );
+    p
+}
+
 async fn prefs_get(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
     let p = prefs(&app, req.user_id());
     json_reply(json!({
@@ -971,7 +991,8 @@ pub fn paper_of(p: &Map<String, Value>) -> &'static str {
 /// Saves what was sent: the ntfy topic, the Telegram chat, the colour scheme and paper, hidden suggestions, the "Erste Schritte" card folded away
 /// – a key that is missing stays as it is.
 async fn prefs_put(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
-    let mut p = prefs(&app, req.user_id());
+    // only what was sent: written on top of what is stored at that moment
+    let mut set = Map::new();
     if !req.get("ntfy_topic").is_null() {
         let topic = req.str("ntfy_topic").trim().to_string();
         if !topic.is_empty()
@@ -979,55 +1000,72 @@ async fn prefs_put(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply
         {
             return error(400, t("Topic: nur Buchstaben, Ziffern, - und _ (max. 64 Zeichen)", &[]));
         }
-        p.insert("ntfy_topic".into(), json!(topic));
+        set.insert("ntfy_topic".into(), json!(topic));
     }
     if !req.get("telegram_chat").is_null() {
         let chat = req.str("telegram_chat").trim().to_string();
         if !chat.is_empty() && !crate::telegram::valid_chat(&chat) {
             return error(400, crate::notify::bad_chat());
         }
-        p.insert("telegram_chat".into(), json!(chat));
+        set.insert("telegram_chat".into(), json!(chat));
     }
     if let Some(list) = req.get("hidden").as_array() {
         let mut keep: Vec<String> = Vec::new();
-        for v in list {
-            let asin = v.as_str().unwrap_or("").trim().to_uppercase();
-            if (8..=12).contains(&asin.len())
-                && asin.chars().all(|c| c.is_ascii_alphanumeric())
-                && !keep.contains(&asin)
-            {
+        for asin in list.iter().filter_map(hidden_asin) {
+            if !keep.contains(&asin) {
                 keep.push(asin);
             }
         }
         let skip = keep.len().saturating_sub(HIDDEN_MAX);
-        p.insert("hidden".into(), json!(keep.split_off(skip)));
+        set.insert("hidden".into(), json!(keep.split_off(skip)));
     }
     if let Some(hide) = req.get("setup_hidden").as_bool() {
-        p.insert("setup_hidden".into(), json!(hide));
+        set.insert("setup_hidden".into(), json!(hide));
     }
     if !req.get("theme").is_null() {
         let theme = req.str("theme");
         if !THEMES.contains(&theme.as_str()) {
             return error(400, t("Unbekannte Farbwelt", &[]));
         }
-        p.insert("theme".into(), json!(theme));
+        set.insert("theme".into(), json!(theme));
     }
     if !req.get("paper").is_null() {
         let paper = req.str("paper");
         if !PAPERS.contains(&paper.as_str()) {
             return error(400, t("Unbekannter Papierton", &[]));
         }
-        p.insert("paper".into(), json!(paper));
+        set.insert("paper".into(), json!(paper));
     }
-    let _ = app.db.lock().execute(
-        "UPDATE users SET prefs=? WHERE id=?",
-        rusqlite::params![Value::Object(p.clone()).to_string(), req.user_id()],
-    );
+    let p = update_prefs(&app, req.user_id(), |p| p.extend(set));
     json_reply(
         json!({"ok": true, "ntfy_topic": p.get("ntfy_topic").cloned().unwrap_or(json!("")),
                "telegram_chat": p.get("telegram_chat").cloned().unwrap_or(json!("")), "theme": theme_of(&p),
                "paper": paper_of(&p), "hidden": hidden_of(&p)}),
     )
+}
+
+/// A suggestion's ASIN as it is stored, None for anything else.
+fn hidden_asin(v: &Value) -> Option<String> {
+    let asin = v.as_str()?.trim().to_uppercase();
+    ((8..=12).contains(&asin.len()) && asin.chars().all(|c| c.is_ascii_alphanumeric())).then_some(asin)
+}
+
+/// One suggestion hidden ("Nicht interessiert") or shown again: the server changes its list, so two clicks in a row
+/// both count.
+async fn prefs_hidden(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
+    let (Some(asin), Some(hide)) = (hidden_asin(req.get("asin")), req.get("hidden").as_bool()) else {
+        return error(400, t("Ungültige Daten", &[]));
+    };
+    let p = update_prefs(&app, req.user_id(), |p| {
+        let mut list = hidden_of(p);
+        list.retain(|a| *a != asin);
+        if hide {
+            list.push(asin);
+        }
+        let skip = list.len().saturating_sub(HIDDEN_MAX);
+        p.insert("hidden".into(), json!(list.split_off(skip)));
+    });
+    json_reply(json!({"hidden": hidden_of(&p)}))
 }
 
 async fn users_list(app: Arc<App>, _: Req, _: HashMap<String, String>) -> Reply {

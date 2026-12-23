@@ -18,6 +18,9 @@ const discover = {
   genres: [] as Genre[],
   nonfiction: new Set<string>(),    // ids of non-fiction genres and their subcategories
   timer: undefined as number | undefined,
+  seq: 0,                           // which load is the newest one
+  polling: "",                      // the list that was still being put together at the last answer
+  wait: 0,                          // until the next look at it (ms); grows while looking fails
   length: "",                       // "", short, mid, long
   year: "",                         // "", 2, 5, old
   last: null as DiscoverAnswer | null,
@@ -47,14 +50,19 @@ function productionTag(b: Suggestion): HTMLElement | null {
 /** "Nicht interessiert": the book is not suggested to this account again (kept with the account, not the browser). */
 async function hideSuggestion(b: Suggestion): Promise<void> {
   if (!b.asin || typeof ME === "undefined" || !ME) return;
-  const list = [...(ME.hidden || []), b.asin.toUpperCase()];
+  const asin = b.asin.toUpperCase();
+  // gone at once, and only this one entry is sent: a second click right after cannot undo the first
+  ME.hidden = [...(ME.hidden || []), asin];
+  if (detail.current?.asin?.toUpperCase() === asin) closeDetail();   // the column does not keep it
+  if (discover.last) renderDiscover(discover.last);
   try {
-    const res = await api<{ hidden: string[] }>("PUT", "/api/auth/prefs", { hidden: list });
-    ME.hidden = res.hidden;
-    if (detail.current?.asin && detail.current.asin.toUpperCase() === b.asin.toUpperCase()) closeDetail();   // the column does not keep it
-    if (discover.last) renderDiscover(discover.last);
+    await api("POST", "/api/auth/prefs/hidden", { asin, hidden: true }, { button: false });
     toast(t("Wird dir nicht mehr vorgeschlagen"));
-  } catch (e) { toast(errMsg(e), true); }
+  } catch (e) {
+    ME.hidden = (ME.hidden || []).filter((x) => x !== asin);
+    if (discover.last) renderDiscover(discover.last);
+    toast(errMsg(e), true);
+  }
 }
 
 function suggestionCard(b: Suggestion): HTMLLIElement {
@@ -134,12 +142,14 @@ function renderDiscover(res: DiscoverAnswer): void {
     ? t("Hier gibt es gerade keine passenden Hörbücher, die du noch nicht hast.")
     : t("Keine Vorschläge, die alle Qualitätsregeln erfüllen.");
   if (res.running) text = t("Vorschläge werden zusammengestellt – das dauert beim ersten Mal etwas.");
+  else if (res.error) text = t("Die Vorschläge konnten gerade nicht geladen werden.");
   else if (discover.section === "foryou" && !res.updated) text = t("Noch keine Hörbücher mit ASIN in der Bibliothek.");
   list.replaceChildren(el("li", { class: "empty" }, text));
 }
 
 async function loadDiscover(): Promise<void> {
   clearTimeout(discover.timer);
+  const seq = ++discover.seq;
   for (const b of document.querySelectorAll<HTMLElement>("#discoverSections button")) {
     b.setAttribute("aria-selected", String(b.dataset.section === discover.section));
   }
@@ -163,13 +173,18 @@ async function loadDiscover(): Promise<void> {
     $("#discoverState").textContent = "";
     $("#discoverPersonal").hidden = true;
   }
-  await loadList(list, async () => {
+  const ok = await loadList(list, async () => {
     const res = await api<DiscoverAnswer>("GET", `/api/discover?${params}`, undefined, { key: "discover" });
     if (discover.section !== section) throw new SupersededError();      // another tab by now ("Gefolgt")
     renderDiscover(res);
     list.dataset.shows = params.toString();
-    if (res.running && !$("#viewDiscover").hidden) discover.timer = setTimeout(loadDiscover, 3000);
+    discover.polling = res.running ? params.toString() : "";
+    discover.wait = 3000;
   }, { count: 8, kind: "card", fresh, quiet: !fresh });
+  // a list still being put together is looked at again – also after a failed look, then less and less often
+  if (seq !== discover.seq || $("#viewDiscover").hidden || discover.polling !== params.toString()) return;
+  if (!ok) discover.wait = Math.min(discover.wait * 2, 60_000);
+  discover.timer = setTimeout(loadDiscover, discover.wait);
 }
 
 async function loadGenres(): Promise<void> {
