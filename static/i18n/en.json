@@ -2400,5 +2400,14 @@
  "„{title}“ ansehen": "View “{title}”",
  "Bitte prüfen: der Treffer nennt keine Reihe, das Hörbuch gehört bisher zu „{series}“": "Please check: the hit names no series, so far the audiobook belongs to “{series}”",
  "Nicht übernommen: {list}": "Not taken over: {list}",
- "Ausschalten oder einen neuen Schlüssel einrichten geht nur mit dem aktuellen Code.": "Switching it off or setting up a new key only needs the current code."
+ "Ausschalten oder einen neuen Schlüssel einrichten geht nur mit dem aktuellen Code.": "Switching it off or setting up a new key only needs the current code.",
+ "Der Bibliotheksordner ist nicht lesbar ({error}) – ist der Speicher eingebunden? Nichts wurde geändert.": "The library folder cannot be read ({error}) – is the storage mounted? Nothing was changed.",
+ "Die Bibliothek ist plötzlich leer (vorher {n} Hörbücher) – ist der Speicher eingebunden? Nichts wurde geändert. Soll sie wirklich leer sein: zweimal „Jetzt einlesen“ anklicken.": "The library is suddenly empty (it had {n} audiobooks) – is the storage mounted? Nothing was changed. If it really is meant to be empty: click “Scan now” twice.",
+ "während des Einlesens verschwunden": "it disappeared during the scan",
+ "Nicht alles war lesbar ({n} Ordner) – die Hörbücher dort bleiben, wie sie waren.": "Not everything could be read ({n} folders) – the audiobooks there stay as they were.",
+ "1 Ordner war nicht lesbar – seine Hörbücher bleiben, wie sie waren.": "1 folder could not be read – its audiobooks stay as they were.",
+ "{n} Ordner waren nicht lesbar – die Hörbücher dort bleiben, wie sie waren.": "{n} folders could not be read – the audiobooks there stay as they were.",
+ "{error} – gezeigt wird der Stand vom {date}": "{error} – showing what was known on {date}",
+ "wird noch gezählt": "still being counted",
+ "Größe wird noch gezählt": "size still being counted"
 }

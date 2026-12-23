@@ -884,6 +884,11 @@ function renderLibraryStats(st: LibraryStats): void {
     el("div", { class: "kv" }, el("span", {}, t("Hörbücher")),
       el("span", {}, st.scanning ? t("Wird eingelesen …") : `${st.books}` + (st.other ? " " + t("(davon {n} als MP3 & Co.)", { n: st.other }) : "")), el("span", {})),
     el("div", { class: "kv" }, el("span", {}, t("Eingelesen")), el("span", {}, fmtAgo(st.last_scan)), el("span", {})),
+    // the last scan changed nothing, or could not read everything: say so where the scan is started
+    st.error ? el("div", { class: "load-error", role: "alert" }, st.error) : "",
+    !st.error && st.unreadable ? el("div", { class: "load-error", role: "status" }, plural(st.unreadable,
+      t("1 Ordner war nicht lesbar – seine Hörbücher bleiben, wie sie waren."),
+      t("{n} Ordner waren nicht lesbar – die Hörbücher dort bleiben, wie sie waren.", { n: st.unreadable }))) : "",
     el("div", { class: "muted small" }, t("Neue Funde werden mit der Bibliothek abgeglichen – in der Suche und vor dem Ablegen.")));
 }
 

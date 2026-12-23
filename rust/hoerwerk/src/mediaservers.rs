@@ -760,7 +760,7 @@ fn plex_send(method: &str, url: &str, token: &str, body: Option<(&str, Vec<u8>)>
         .send()
         .map_err(|e| MediaError {
             message: t("Plex nicht erreichbar: {reason}", &[("reason", &e)]),
-            timeout: false,
+            timeout: e == http::timeout_text(),
         })?;
     match r.status {
         401 | 403 => fail(t("Plex: Token ungültig", &[])),
@@ -1285,7 +1285,8 @@ impl Plex {
     }
 
     /// Seconds per track (rating key); remembered, since a track's length does not change.
-    pub fn durations(&self, keys: &[String], limit: usize) -> HashMap<String, f64> {
+    /// Err: Plex does not answer (what was read so far is kept).
+    pub fn durations(&self, keys: &[String], limit: usize) -> Res<HashMap<String, f64>> {
         let mut known: Map<String, Value> = self
             .db
             .get("plex_durations")
@@ -1298,17 +1299,21 @@ impl Plex {
             }
         }
         missing.truncate(limit);
+        let gone = format!("Plex: {}", http::status_text(404));
+        let mut silent = None;
         for k in &missing {
-            let d = self
-                .get(&format!("/library/metadata/{}", quote(k)))
-                .ok()
-                .and_then(|data| {
-                    data["MediaContainer"]["Metadata"]
-                        .as_array()
-                        .and_then(|a| a.first())
-                        .map(|m| m["duration"].as_f64().unwrap_or(0.0))
-                })
-                .unwrap_or(0.0);
+            // only a real answer is remembered: a length that could not be read is asked for again
+            let d = match self.get(&format!("/library/metadata/{}", quote(k))) {
+                Ok(data) if data["MediaContainer"].is_object() => data["MediaContainer"]["Metadata"][0]["duration"]
+                    .as_f64()
+                    .unwrap_or(0.0),
+                Err(e) if e.message == gone => 0.0,
+                Err(e) if e.timeout => {
+                    silent = Some(e);
+                    break;
+                }
+                _ => continue,
+            };
             known.insert((*k).clone(), json!((d / 1000.0 * 10.0).round_ties_even() / 10.0));
         }
         if !missing.is_empty() {
@@ -1318,9 +1323,13 @@ impl Plex {
             }
             let _ = self.db.put("plex_durations", &Value::Object(known.clone()));
         }
-        keys.iter()
+        if let Some(e) = silent {
+            return Err(e);
+        }
+        Ok(keys
+            .iter()
             .map(|k| (k.clone(), known.get(k).and_then(Value::as_f64).unwrap_or(0.0)))
-            .collect()
+            .collect())
     }
 }
 

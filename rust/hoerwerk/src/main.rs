@@ -166,6 +166,7 @@ async fn library_rescanner(app: Arc<App>) {
     app.mover.resume(&app);
     app.health.start_if_new(&app); // a library seen for the first time is looked at in the background
     app.ratings.start(&app); // Audible's data of the books that have none yet (slowly, in the background)
+    web::thumbs::warm(&app); // small covers before somebody looks
     // only now: books are checked against the library for duplicates
     app.pipeline.note(crate::pipeline::ScanNote::None);
     app.engine.start();
@@ -253,6 +254,7 @@ async fn library_rescanner(app: Arc<App>) {
             Ok(Ok(_)) => {
                 app.health.start(&app);
                 app.ratings.start(&app);
+                web::thumbs::warm(&app);
             }
             Err(_) => {}
         }
