@@ -30,6 +30,7 @@ const server = spawn("rust/target/release/hoerwerk", [], {
     MATCH_MODE: "off", METADATA_FALLBACK: "false", LIBRARY_AUTOFIX: "false", AUTH_USER: "admin", AUTH_PASS: "E2E-Admin-Kaffee-1",
   },
 });
+process.on("exit", () => server.kill());           // also when a picture fails
 for (let i = 0; i < 60; i++) {
   try { if ((await fetch(`${BASE}/api/health`)).ok) break; } catch { /* starting */ }
   await new Promise((r) => setTimeout(r, 500));
@@ -147,7 +148,7 @@ function audiobooks(lang, job) {
 // the tidy-up tiles of the library: what the check found (the demo library is in good shape)
 const N = BOOKS.length;
 const CHECK = { running: false, done: N, total: N, checked: N, books: N,
-  tiles: [{ key: "chapters", count: 3 }, { key: "details", count: 1 }, { key: "match", count: 2 }, { key: "lowrated", count: 0 }, { key: "duplicates", count: 0 }],
+  tiles: [{ key: "chapters", count: 3 }, { key: "details", count: 1 }, { key: "match", count: 2 }, { key: "folders", count: 2 }, { key: "lowrated", count: 0 }, { key: "duplicates", count: 0 }],
   autofix: { running: false, done: 0, total: 0, settled: 0 } };
 
 // -- one browser page with all mocks -----------------------------------------
@@ -165,6 +166,7 @@ async function openPage(lang, viewport, scale, theme = "light") {
   const res = await page.request.post(`${BASE}/api/auth/login`, { headers: OWN, data: { name: "admin", password: "E2E-Admin-Kaffee-1", remember: false } });
   if (!res.ok()) throw new Error("login");
   await page.request.put(`${BASE}/api/settings`, { headers: OWN, data: { language: lang } });
+  await page.request.put(`${BASE}/api/auth/prefs`, { headers: OWN, data: { setup_hidden: true } });      // suggestions, not the first steps
   await page.request.post(`${BASE}/api/audiobooks/scan`, { headers: OWN });          // status texts in the new language
   // the shelf with its tidy-up tiles, but without the selection boxes on every cover
   await page.addInitScript(() => addEventListener("DOMContentLoaded", () => {
@@ -175,6 +177,11 @@ async function openPage(lang, viewport, scale, theme = "light") {
   await page.route("**/api/events*", (r) => r.abort());                  // no live updates over the mocked lists
   await page.route(/\/api\/audiobooks(\?.*)?$/, (r) => r.fulfill({ json: audiobooks(lang, state.job) }));
   await page.route("**/api/library/check", (r) => r.fulfill({ json: CHECK }));
+  await page.route("**/api/library", async (r) => {                      // the number on the tab: the demo library, all of it M4B
+    const res = await r.fetch();
+    await r.fulfill({ response: res, json: { ...await res.json(), books: DEMO[lang].library.length, other: 0 } });
+  });
+  await page.route("**/api/library/unconverted", (r) => r.fulfill({ json: { books: [] } }));
   await page.route("**/api/library/ratings", (r) => r.fulfill({ json: { running: false, done: 0, total: 0, with_asin: 0, rated: 0 } }));
   const d = DEMO[lang];
   const png = (r, id) => r.fulfill({ contentType: "image/png", body: d.covers.get(id) });
@@ -262,7 +269,7 @@ async function animation(lang, dir) {
   await settle(page, 200);
   await shot(page, 1);
   state.job = { status: "done", progress: 1 };
-  await page.locator("#bookFilter button").filter({ hasText: /Done|Fertig/ }).click();
+  await page.locator("#bookFilter button").filter({ hasText: /Jobs|Aufträge/ }).click();
   await refresh(page);
   await covered(page);
   await shot(page, 2.2);

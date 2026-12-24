@@ -46,7 +46,8 @@ Filed the wrong book? **Correct** takes it back out of the library into the revi
 
 ### Upload (e.g. from CD)
 
-A ripper such as Exact Audio Copy, fre:ac, XLD, whipper or abcde turns each CD into a folder of tracks (`CD1`,
+A ripper such as [Exact Audio Copy](https://www.exactaudiocopy.de/), [fre:ac](https://www.freac.org/),
+[XLD](https://tmkk.undo.jp/xld/index_e.html), [whipper](https://github.com/whipper-team/whipper) or [abcde](https://abcde.einval.com/) turns each CD into a folder of tracks (`CD1`,
 `CD2` …, often named `Track 01`); a purchased MP3 download usually arrives as a ZIP with dozens of files. Both are
 what the inbox is made for: put the folder in as it is.
 
