@@ -323,22 +323,27 @@ fn has_cover_file(folder: &Path) -> bool {
 /// More books than this with the same key are no copies of each other but the same wrong tags (see `duplicates`).
 const MAX_COPIES: usize = 50;
 
-fn path_key(p: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut digits = false;
-    for c in p.chars() {
-        if c.is_ascii_digit() != digits {
-            out.push(std::mem::take(&mut cur).to_lowercase());
-            digits = c.is_ascii_digit();
+/// A name in the order of a list: "Folge 99" before "Folge 100", "Özlem" beside "Olga".
+fn name_key(name: &str) -> Vec<crate::words::Part> {
+    crate::words::natural_key(&crate::discover::fold(name))
+}
+
+/// The place of a book in the order by author: its folders part by part (author, series, volume). Where the first one
+/// is no author (a heap like "Div", a Windows short name, a book right in the library's folder), the tags say who.
+fn shelf_key(e: &Value) -> Vec<Vec<crate::words::Part>> {
+    let path = s(e, "path");
+    let mut key: Vec<_> = path.split('/').map(name_key).collect();
+    let first = path.split('/').next().unwrap_or("");
+    let loose = !path.contains('/');
+    if (loose || is_catch_all(first) || crate::folders::is_short_name(first))
+        && let Some(author) = strs(&e["authors"]).iter().find(|a| !is_catch_all(a))
+    {
+        if !loose {
+            key.remove(0);
         }
-        cur.push(c);
+        key.insert(0, name_key(author));
     }
-    out.push(cur.to_lowercase());
-    if digits {
-        out.push(String::new());
-    }
-    out
+    key
 }
 
 impl LibraryIndex {
@@ -1036,6 +1041,11 @@ impl LibraryIndex {
         self.changed();
     }
 
+    /// The library's folder is there, with books in it as far as one can tell.
+    pub fn reachable(&self) -> bool {
+        self.root.is_dir() && !self.looks_away()
+    }
+
     /// The share seems not to be mounted: many books are known, none of a handful of them is there, and hardly anything
     /// else is. Whatever is filed now would land beside the library, not in it.
     pub fn looks_away(&self) -> bool {
@@ -1416,7 +1426,7 @@ impl LibraryIndex {
                     .is_some_and(|(_, found)| crate::health::in_group(found, issue))
             });
         }
-        entries.sort_by_cached_key(|e| path_key(s(e, "path")));
+        entries.sort_by_cached_key(shelf_key);
         // a "-" in front reverses the order ("-title" is Z→A, "-health" the best condition first)
         let (reverse, sort) = match sort.strip_prefix('-') {
             Some(base) => (true, base),
@@ -1461,7 +1471,7 @@ impl LibraryIndex {
             }),
             other => {
                 match other {
-                    "title" => entries.sort_by_cached_key(|e| crate::words::natural_key(s(e, "title"))),
+                    "title" => entries.sort_by_cached_key(|e| name_key(s(e, "title"))),
                     "new" => {
                         entries.sort_by(|a, b| mtime(b).partial_cmp(&mtime(a)).unwrap_or(std::cmp::Ordering::Equal))
                     }
@@ -2382,6 +2392,49 @@ mod tests {
             true => Err(std::io::Error::other("share gone")),
             false => Ok(()),
         }
+    }
+
+    #[test]
+    fn the_order_by_author_and_by_title() {
+        let (dir, index) = shelf("order", &["A/Eins"]);
+        index.scan().unwrap();
+        let book = |path: &str, title: &str, author: &str| {
+            let file = dir.join("lib").join(path).join("b.m4b");
+            index.add(&file, &json!({"title": title, "authors": [author]}));
+        };
+        book("Div/Heft", "Heft", "Bea Autorin");
+        book("Cora/Reihe/99 - Neun", "Neun", "Cora");
+        book("Cora/Reihe/100 - Hundert", "Hundert", "Cora");
+        book("Özlem/Übermut", "Übermut", "Özlem");
+        book("Paul/Vier", "Vier", "Paul");
+        let extra = super::Extra {
+            health: &HashMap::new(),
+            ratings: &HashMap::new(),
+            folders: &Default::default(),
+            settled: &Default::default(),
+            chapters_settled: &Default::default(),
+            folders_settled: &Default::default(),
+            issue: "",
+            admin: true,
+        };
+        let order = |sort: &str| -> Vec<String> {
+            let found = index.books("", 0, 50, sort, &extra);
+            let books = found["books"].as_array().unwrap();
+            books.iter().map(|b| s(b, "path").to_string()).collect()
+        };
+        assert_eq!(
+            order("author"),
+            [
+                "A/Eins",
+                "Div/Heft",
+                "Cora/Reihe/99 - Neun",
+                "Cora/Reihe/100 - Hundert",
+                "Özlem/Übermut",
+                "Paul/Vier"
+            ]
+        );
+        assert_eq!(order("title")[4..], ["Özlem/Übermut", "Paul/Vier"]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

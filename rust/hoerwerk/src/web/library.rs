@@ -218,6 +218,10 @@ pub async fn folders_move(app: Arc<App>, req: Req, _: HashMap<String, String>) -
     let Some(wanted) = wanted.filter(|w| !w.is_empty()) else {
         return error(400, t("Kein Hörbuch angegeben", &[]));
     };
+    let a = app.clone();
+    if !blocking(move || a.library.reachable()).await {
+        return error(503, t("Die Bibliothek ist gerade nicht erreichbar", &[]));
+    }
     let by = crate::batch::By {
         user: req.user_name(),
         ip: req.ip.clone(),

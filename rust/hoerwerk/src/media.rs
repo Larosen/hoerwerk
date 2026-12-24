@@ -874,6 +874,16 @@ pub fn probe_cached(path: &Path) -> Value {
     v
 }
 
+/// As if `path` had been looked at already (for tests that need lengths, not sound).
+#[cfg(test)]
+pub fn put_test_probe(path: &Path, v: Value) {
+    let at = stamp(path).expect("a file");
+    CACHE
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(path.to_path_buf(), (at, v));
+}
+
 /// The tags of an M4B as a book (tagger.read_book).
 pub fn read_book(path: &Path) -> Value {
     hw_tags::read_book(path)
