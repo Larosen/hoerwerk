@@ -505,9 +505,10 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Version of this build (rust/hoerwerk/Cargo.toml)
+      - name: Version of this build, and whether the image may carry its name (a released version stays as it was)
         id: ver
-        run: echo "version=$(sed -n 's/^version = "\(.*\)"/\1/p' rust/hoerwerk/Cargo.toml | head -1)" >> "$GITHUB_OUTPUT"
+        shell: bash            # (with pipefail: an error of the script must not vanish behind tee)
+        run: .github/scripts/release-version.sh | tee -a "$GITHUB_OUTPUT"
       - name: Image names (lower case, as the registry stores them)
         id: names
         run: |
@@ -527,7 +528,7 @@ jobs:
             ghcr.io/${{ github.repository }}
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
-            type=raw,value=${{ steps.ver.outputs.version }},enable={{is_default_branch}}
+            type=raw,value=${{ steps.ver.outputs.version }},enable=${{ github.ref == 'refs/heads/main' && steps.ver.outputs.own == 'true' }}
             type=semver,pattern={{version}}
             type=sha,format=short
       - name: One multi-arch image from the two digests

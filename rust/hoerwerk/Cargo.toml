@@ -1,6 +1,6 @@
 [package]
 name = "hoerwerk"
-version = "1.4.0"
+version = "1.4.1"
 description = "Hörwerk server – the API of contract/, the database, the web UI"
 edition.workspace = true
 license.workspace = true
@@ -44,7 +44,7 @@ roxmltree = "0.21"
 yaml-rust2 = "0.13"
 # covers made small for lists and shelf (web/thumbs.rs); JPEG and PNG only, what a cover file can be
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
-hw-tags = { path = "../hw-tags", version = "1.4.0" }
+hw-tags = { path = "../hw-tags", version = "1.4.1" }
 
 [dev-dependencies]
 # the tests read the parts of their RSA test key
