@@ -48,7 +48,7 @@ impl Move {
 }
 
 /// A Windows/Samba short name ("NEBOA1~T"): the real name of the folder got lost on the way.
-fn is_short_name(name: &str) -> bool {
+pub(crate) fn is_short_name(name: &str) -> bool {
     static SHORT: std::sync::LazyLock<regex_lite::Regex> = std::sync::LazyLock::new(|| {
         regex_lite::Regex::new(r"^[^a-z\s~]{1,6}~[0-9A-Z](?:\.[^a-z\s]{1,3})?$").expect("valid regex")
     });
@@ -127,7 +127,8 @@ fn wanted(
     let known = !title.is_empty() && !authors.is_empty() && !authors.iter().any(|a| is_short_name(a));
     let short = parts.iter().any(|p| is_short_name(p));
     let whole = not_author_title(&parts, &authors).or_else(|| short.then_some("shortname"));
-    if let Some(why) = whole.filter(|_| known && !(short && title == last)) {
+    // (a title that is the short name itself says nothing either)
+    if let Some(why) = whole.filter(|_| known && !(is_short_name(last) && title == last)) {
         if swapped(title, &authors) {
             return Some((String::new(), vec![why]));
         }
@@ -699,6 +700,7 @@ mod tests {
             book("Diverse/Anthologie", "Anthologie", "Diverse"),
             book("Div/Ohne Autor", "Ohne Autor", "Div"),
             book("Anna Autorin/NOTAG~1", "NOTAG~1", "Anna Autorin"),
+            book("RITARE~1/Gut benannt", "Gut benannt", "Rita Regal"),
         ];
         for b in &books {
             std::fs::create_dir_all(root.join(s(b, "path"))).unwrap();
@@ -724,6 +726,7 @@ mod tests {
                     "separator"
                 ),
                 ("Div/Irgendwas", "Anna Autorin/Der Titel", "catchall"),
+                ("RITARE~1/Gut benannt", "Rita Regal/Gut benannt", "shortname"),
             ]
         );
         let _ = std::fs::remove_dir_all(&root);

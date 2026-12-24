@@ -939,27 +939,24 @@ impl Requests {
     /// running import is cancelled and its download deleted.
     /// True when a download could not be cancelled now (it is tried again with every round).
     fn stop_running(&self, app: &Arc<App>, i: &Value, problems: &mut Vec<String>) -> bool {
+        let mut later = false;
         match i["status"].as_str().unwrap_or("") {
             "downloading" => match self.cancel_or_later(app, &text_of(&i["nzo_id"])) {
                 Ok(None) => {}
                 Ok(Some(refused)) => problems.push(refused),
                 Err(e) => {
                     problems.push(e);
-                    return true;
+                    later = true;
                 }
             },
-            "processing" => {
-                let jid = text_of(&i["job_id"]);
-                if !jid.is_empty()
-                    && let Some(job) = app.pipeline.get(&jid)
-                {
-                    job.lock().hints["discard"] = json!(true);
-                    let _ = app.pipeline.cancel(app, &jid);
-                }
-            }
-            _ => {}
+            "processing" => {}
+            _ => return false,
         }
-        false
+        // (also for "downloading": the import may have begun since the last look at SABnzbd)
+        if let Some(rid) = i["id"].as_i64() {
+            app.pipeline.stop_for_request(app, rid, sent_at(i));
+        }
+        later
     }
 
     /// Cancel a download at SABnzbd; without an answer the id is kept and tried again with every round (the error).
