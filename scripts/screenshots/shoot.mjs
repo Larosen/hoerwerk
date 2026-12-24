@@ -147,7 +147,7 @@ function audiobooks(lang, job) {
 // the tidy-up tiles of the library: what the check found (the demo library is in good shape)
 const N = BOOKS.length;
 const CHECK = { running: false, done: N, total: N, checked: N, books: N,
-  tiles: [{ key: "chapters", count: 3 }, { key: "details", count: 1 }, { key: "match", count: 2 }, { key: "lowrated", count: 0 }, { key: "duplicates", count: 0 }],
+  tiles: [{ key: "chapters", count: 3 }, { key: "details", count: 1 }, { key: "match", count: 2 }, { key: "folders", count: 2 }, { key: "lowrated", count: 0 }, { key: "duplicates", count: 0 }],
   autofix: { running: false, done: 0, total: 0, settled: 0 } };
 
 // -- one browser page with all mocks -----------------------------------------
