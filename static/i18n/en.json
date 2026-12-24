@@ -226,7 +226,7 @@
  "Nur fehlende": "Missing only",
  "Nur http(s)-Adressen erlaubt": "Only http(s) addresses allowed",
  "OK": "OK",
- "Ohne Vorlage werden leere Felder aus den Tags der Dateien übernommen.": "Without a template, empty fields are taken from the files' tags.",
+ "Ohne Vorlage werden leere Felder aus den Tags der Dateien übernommen – nur eine Serie, die du löschst, bleibt weg.": "Without a template, empty fields are taken from the tags of the files – only a series you delete stays away.",
  "Ordner in der Bibliothek": "Folder in the library",
  "Ordner nicht in der Bibliothek gefunden": "Folder not found in the library",
  "Originale im Eingang danach": "Originals in the inbox afterwards",

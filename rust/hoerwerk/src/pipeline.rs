@@ -2299,20 +2299,14 @@ impl Pipeline {
                 )));
             }
         }
-        let (base, m4b, hints, name, had_series) = {
+        let (base, m4b, hints, name) = {
             let j = slot.lock();
             let base = if base_id.is_empty() {
                 None
             } else {
                 j.candidates.iter().find(|c| candidate_id(c) == base_id).cloned()
             };
-            (
-                base,
-                j.m4b.clone(),
-                j.hints.clone(),
-                j.name.clone(),
-                j.series_before.is_some(),
-            )
+            (base, j.m4b.clone(), j.hints.clone(), j.name.clone())
         };
         let mut book = match &base {
             Some(b) => {
@@ -2348,9 +2342,8 @@ impl Pipeline {
                         book[k] = v.clone();
                     }
                 }
-                // the form showed the book's series, and it was emptied: that is an answer, too
-                let emptied = |k: &str| d.get(k).is_some_and(|v| v == &json!("") || v.is_null());
-                if had_series && emptied("series") {
+                // null: the form showed the book's series, and it was emptied – that is an answer, too
+                if d.get("series").is_some_and(Value::is_null) {
                     book["series"] = Value::Null;
                     book["series_position"] = Value::Null;
                 }
@@ -5045,9 +5038,9 @@ impl Pipeline {
             book = b;
         } else if s(&book, "source") == "manual" {
             // typed in without a match: what was left empty is taken from the files, as the form says
+            let series = book.get("series").is_some(); // named by the person, or taken out (null)
             for (k, v) in Self::said_by_files(slot, &m4b_path) {
-                let answered = k.starts_with("series") && book.get("series").is_some();
-                if !answered && no_value(&book[&k]) {
+                if !(series && k.starts_with("series")) && no_value(&book[&k]) {
                     book[k] = v;
                 }
             }

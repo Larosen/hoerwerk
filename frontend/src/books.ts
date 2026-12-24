@@ -1389,6 +1389,7 @@ function fillManual(c: Book): void {
 function prefillSeries(j: AudiobookJob): void {
   const f = $<HTMLFormElement>("#manualForm");
   const before = j.series_before;
+  $("#manualDialog").dataset.series = before || field(f, "series").value ? "1" : "";
   if (!before || field(f, "series").value) return;
   field(f, "series").value = before.series;
   field(f, "series_position").value = before.series_position || "";
@@ -1451,6 +1452,7 @@ async function saveManual(): Promise<void> {
   delete data.link;
   data.base_id = d.dataset.baseId || "";
   const body: Record<string, unknown> = { ...data };
+  if (d.dataset.series && !String(data.series || "").trim()) body.series = null;   // shown and emptied: it belongs to none
   if (d.dataset.keepShown) body.keep_cover = $<HTMLInputElement>("#manualKeepCover").checked;
   note.hidden = true;
   btn.disabled = true;

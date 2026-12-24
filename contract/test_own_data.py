@@ -62,8 +62,14 @@ class OwnData(FilesTest):
     def test_what_is_typed_wins_and_an_emptied_series_stays_empty(self):
         self.scanned(2)
         self.assertEqual(self.correct(f"{AUTHOR}/Stücke", release_date="2020", genres="Drama")[1]["publishedYear"], "2020")
-        job, meta = self.correct(f"{AUTHOR}/Die Reihe/02 - Fertig", series="", series_position="")
+        job, meta = self.correct(f"{AUTHOR}/Die Reihe/02 - Fertig", series=None, series_position="")
         self.assertEqual((job["match"].get("series"), meta["series"]), (None, []), meta)
+
+    def test_a_series_field_left_empty_is_taken_from_the_tags(self):
+        self.scanned(2)
+        path = f"{AUTHOR}/Die Reihe/02 - Fertig"
+        self.correct(path, series="Die Reihe", series_position="2")
+        self.assertEqual(self.correct(path, series="", series_position="")[1]["series"], ["Die Reihe #2"])
 
 
 class Pictures(FilesTest):
