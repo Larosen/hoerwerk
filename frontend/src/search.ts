@@ -327,7 +327,8 @@ async function lookupFree(q: string): Promise<void> {
         try {
           const res = await api<{ title: string; files: number }>("POST", "/api/search/free/get", { id: b.id });
           state.textContent = t("Wird geladen …");
-          toast(t("„{title}“ wird geladen ({n} Dateien) und erscheint dann unter Hörbücher.", { title: res.title, n: res.files }));
+          toast(plural(res.files, t("„{title}“ wird geladen (1 Datei) und erscheint dann unter Hörbücher.", { title: res.title }),
+            t("„{title}“ wird geladen ({n} Dateien) und erscheint dann unter Hörbücher.", { title: res.title, n: res.files })));
         } catch (err) { card.disabled = false; toast(errMsg(err), true); }
       } },
         coverFor(b.cover_url, b.title, (b.authors || [])[0]),
@@ -401,7 +402,7 @@ async function runSearch(e?: Event, free = false, everywhere = false): Promise<v
     search.results = res.results;
     renderResults();
     const queries = res.queries || [];
-    $("#searchNote").textContent = (res.results.length ? t("{n} Treffer", { n: res.results.length })
+    $("#searchNote").textContent = (res.results.length ? plural(res.results.length, t("1 Treffer"), t("{n} Treffer", { n: res.results.length }))
       : t("Keine Releases gefunden. Suchbegriff oben ändern, z. B. nur Titel oder Nachname.")) +
       (queries.length > 1 ? " · " + t("gesucht als: {queries}", { queries: queries.map((x) => t("„{title}“", { title: x })).join(", ") }) : "") +
       (res.errors.length ? " · " + t("Fehler: {errors}", { errors: res.errors.join("; ") }) : "") +
@@ -491,7 +492,7 @@ function choosePackVolumes(r: Release): Promise<number[] | null> {
   const count = (): void => {
     const n = boxes.filter((b) => b.cb.checked).length;
     $<HTMLButtonElement>("#packOk").disabled = !n;
-    $("#packOk").textContent = t("{n} Bände herunterladen", { n });
+    $("#packOk").textContent = plural(n, t("1 Band herunterladen"), t("{n} Bände herunterladen", { n }));
   };
   boxes.forEach((b) => b.cb.addEventListener("change", count));
   $("#packAll").onclick = () => { boxes.forEach((b) => (b.cb.checked = true)); count(); };

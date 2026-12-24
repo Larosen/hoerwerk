@@ -154,27 +154,29 @@ test("Eigenes Cover: nach dem Hochladen zeigt die Bibliothek das neue Bild, nich
   expect(errors).toEqual([]);
 });
 
-test("„Alle auswählen“ verspricht Löschen nur, wo es danach auch angeboten wird", async ({ page }) => {
+test("„Alle auswählen“: nach (fast) der ganzen Bibliothek gibt es kein Löschen, nach einem Teil davon schon", async ({ page }) => {
   await open(page);
   const list = Array.from({ length: 30 }, (_, i) => ({ path: `A/Buch ${i}`, title: `Buch ${i}`, authors: ["A"], series: null, series_position: null,
     asin: null, format: "m4b", files: 1 }));
   let total = 30;
-  await page.route(/\/api\/library\/books\?/, (r) => r.fulfill({ json: { total, books: list.slice(0, 2) } }));
+  await page.route(/\/api\/library\/books\?/, (r) => r.fulfill({ json: new URL(r.request().url()).searchParams.get("ids") === "1"
+    ? { total, paths: list.slice(0, total).map((b) => b.path) } : { total, books: list.slice(0, 2) } }));
   await page.route("**/api/events*", (r) => r.abort());
   await page.goto("/books");
   await page.locator("#bookFilter").getByRole("button", { name: /Bibliothek/ }).click();
   await page.locator("#libRows .lib-check input").first().check();
-  // all 30 of 30: "Löschen" is locked for that – the question must not offer it
+  // all 30 of 30: "Löschen" is locked for that
   await page.locator("#libBar").getByRole("button", { name: "Alle 30 auswählen" }).click();
-  await expect(page.locator("#confirmText")).toHaveText("Alle 30 Treffer auswählen?");
-  await page.locator("#confirmDialog").getByRole("button", { name: "Abbrechen" }).click();
-  // a part of a larger library (a search): deleting them all at once is possible, and it says so
+  await expect(page.locator("#libBar .sel-n")).toHaveText("30");
+  await expect(page.locator("#libBar").getByRole("button", { name: "Löschen" })).toHaveCount(0);
+  // a part of a larger library (a search): deleting them all at once is possible
   total = 3;
   await page.getByRole("searchbox", { name: "Bibliothek durchsuchen" }).fill("Buch");
   await expect(page.locator("#libRows .lib-check input").first()).not.toBeChecked();
   await page.locator("#libRows .lib-check input").first().check();
   await page.locator("#libBar").getByRole("button", { name: "Alle 3 auswählen" }).click();
-  await expect(page.locator("#confirmText")).toHaveText("Alle 3 Treffer auswählen? Damit lassen sich danach alle auf einmal löschen.");
+  await expect(page.locator("#libBar .sel-n")).toHaveText("3");
+  await expect(page.locator("#libBar").getByRole("button", { name: "Löschen" })).toBeVisible();
 });
 
 test("Für dich: die Liste nennt ihr Datum – und sagt während des Neuzusammenstellens, dass noch die alte dasteht", async ({ page }) => {

@@ -345,11 +345,11 @@ impl Uploads {
         self.check_session(uid, owner)?;
         let mut parts = clean_path(rel)?;
         self.keep_apart(uid, rel, &mut parts);
-        if length == 0 || length > MAX_FILE {
-            return err(t(
-                "Datei zu groß oder leer: {name}",
-                &[("name", &parts[parts.len() - 1])],
-            ));
+        if length == 0 {
+            return err(t("Datei ist leer: {name}", &[("name", &parts[parts.len() - 1])]));
+        }
+        if length > MAX_FILE {
+            return err(t("Datei ist zu groß (höchstens 4 GB)", &[]));
         }
         if free_space(&self.inbox) < length + RESERVE {
             return err(t("Zu wenig Platz im Eingang", &[]));

@@ -25,8 +25,8 @@ export default defineConfig({
   },
   projects: [
     { name: "chromium" },
-    // real WebKit (Safari's engine) for the phone flows – CI sets PW_WEBKIT=1 and installs it
-    ...(process.env.PW_WEBKIT ? [{ name: "webkit-iphone", testMatch: /mobile\.spec/, use: { ...devices["iPhone 13"] } }] : []),
+    // real WebKit (Safari's engine) for the phone flows and its "back" – CI sets PW_WEBKIT=1 and installs it
+    ...(process.env.PW_WEBKIT ? [{ name: "webkit-iphone", testMatch: /(mobile|back)\.spec/, use: { ...devices["iPhone 13"] } }] : []),
   ],
   webServer: EXTERNAL ? undefined : {
     command: `node e2e/setup.mjs && ${SERVER}`,

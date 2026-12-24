@@ -6321,6 +6321,8 @@ fn undecided(reason: Option<String>, ranked: &[Value]) -> String {
             "Nur Treffer außerhalb von Audible – bitte prüfen (ohne Laufzeit und Sprecher)",
             &[],
         )
+    } else if ranked.len() == 1 {
+        t("1 möglicher Treffer, aber nicht eindeutig", &[])
     } else if !ranked.is_empty() {
         t(
             "{n} mögliche Treffer, keiner eindeutig",

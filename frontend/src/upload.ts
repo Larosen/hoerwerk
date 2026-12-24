@@ -44,7 +44,7 @@ function setUploadItems(items: UploadItem[]): void {
   $("#uploadNameRow").hidden = !loose;
   renderUploadList();
   $("#uploadNote").textContent = skipped ? plural(skipped, t("1 Datei wird übersprungen (keine Audio- oder Cover-Datei)."),
-    t("{n} Dateien werden übersprungen (keine Audio- oder Cover-Dateien).", { n: skipped })) : "";
+    plural(skipped, t("1 Datei wird übersprungen (keine Audio- oder Cover-Datei)."), t("{n} Dateien werden übersprungen (keine Audio- oder Cover-Dateien).", { n: skipped }))) : "";
 }
 
 function renderUploadList(): void {
@@ -98,7 +98,21 @@ function setUploadProgress(share: number): void {
   (bar.firstElementChild as HTMLElement).style.width = `${Math.min(100, Math.round(share * 100))}%`;
 }
 
-async function startUpload(): Promise<boolean> {
+/** The server takes no empty file and then none at all: they are named before anything is sent, and the person
+ *  decides. null: nothing is to be sent. */
+async function withoutEmpty(items: UploadItem[]): Promise<UploadItem[] | null> {
+  const empty = items.filter((i) => !i.file.size);
+  if (!empty.length) return items;
+  const names = empty.slice(0, 3).map((i) => i.file.name).join(", ") + (empty.length > 3 ? " …" : "");
+  const what = plural(empty.length, t("{names} ist leer.", { names }), t("{n} Dateien sind leer: {names}.", { n: empty.length, names }));
+  const rest = items.filter((i) => i.file.size);
+  const ask = plural(empty.length, t("Ohne diese Datei hochladen?"), t("Ohne diese Dateien hochladen?"));
+  if (rest.length && await confirmBox(`${what} ${ask}`, t("Ohne sie hochladen"))) return rest;
+  $("#uploadNote").textContent = `${what} ${t("Nichts wurde hochgeladen.")}`;
+  return null;
+}
+
+async function startUpload(items: UploadItem[]): Promise<boolean> {
   // (what a share cannot hold is replaced by the server; only a slash would make folders here)
   const name = $<HTMLInputElement>("#uploadName").value.replace(/[\\/]/g, " ").trim();
   if (upload.items.some((i) => !i.path.includes("/")) && !name) {
@@ -110,15 +124,15 @@ async function startUpload(): Promise<boolean> {
   upload.cancelled = false;
   upload.phase = "creating";
   renderUploadList();
-  const total = upload.items.reduce((n, i) => n + i.file.size, 0) || 1;
+  const total = items.reduce((n, i) => n + i.file.size, 0) || 1;
   let done = 0;
   try {
     upload.id = (await api<{ id: string }>("POST", "/api/upload")).id;
     throwIfCancelled();
     upload.phase = "sending";
-    for (const [n, item] of upload.items.entries()) {
+    for (const [n, item] of items.entries()) {
       throwIfCancelled();
-      $("#uploadNote").textContent = t("Datei {n} von {total}: {name}", { n: n + 1, total: upload.items.length, name: item.path.split("/").pop() || "" });
+      $("#uploadNote").textContent = t("Datei {n} von {total}: {name}", { n: n + 1, total: items.length, name: item.path.split("/").pop() || "" });
       await sendFile({ ...item, path: item.path.includes("/") ? item.path : `${name}/${item.path}` }, done, total);
       throwIfCancelled();
       done += item.file.size;
@@ -133,7 +147,8 @@ async function startUpload(): Promise<boolean> {
     return true;
   } catch (e) {
     toast(errMsg(e), !upload.cancelled);
-    $("#uploadNote").textContent = errMsg(e);
+    // all or nothing: what was sent is thrown away with it
+    $("#uploadNote").textContent = upload.cancelled || upload.phase === "finishing" ? errMsg(e) : `${errMsg(e)} · ${t("Nichts wurde hochgeladen.")}`;
     if (upload.id) api("DELETE", `/api/upload/${upload.id}`).catch(() => { /* gone anyway */ });
     upload.id = "";
     return false;
@@ -178,9 +193,10 @@ function initUpload(): void {
     setUploadItems(out);
   });
   // the whole upload is one action of this button: spinner and "Lädt hoch …" until the last file is in
-  $("#uploadGo").addEventListener("click", () => {
+  $("#uploadGo").addEventListener("click", async () => {
     const go = $("#uploadGo");
-    trackButton(go, startUpload().then((ok) => (ok ? undefined : Promise.reject(new Error("upload")))), t("Lädt hoch …"));
+    const items = await withoutEmpty(upload.items);          // asked first: nothing is loading yet
+    if (items) trackButton(go, startUpload(items).then((ok) => (ok ? undefined : Promise.reject(new Error("upload")))), t("Lädt hoch …"));
   });
   $("#uploadCancel").addEventListener("click", cancelUpload);
   // Escape is a cancel as well – it must not close the dialog while files are still on their way

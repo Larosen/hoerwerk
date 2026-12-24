@@ -17,7 +17,8 @@ without importing the application. Written against Hörwerk 7.13 (then in Python
 ```sh
 (cd rust && cargo build --release)
 pip install -r requirements-dev.txt
-cd contract && python3 -m unittest discover -s .          # against rust/target/release/hoerwerk
+python3 contract/run.py                                   # against rust/target/release/hoerwerk, four classes at a time
+python3 contract/run.py last_copy Settings                # only classes with such a name
 HW_SERVER_CMD=/path/to/hoerwerk python3 -m unittest discover -s .
 ```
 

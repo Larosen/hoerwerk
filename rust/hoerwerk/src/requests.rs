@@ -478,7 +478,10 @@ impl Requests {
             && q["left"].as_i64().unwrap_or(0) <= 0
         {
             return err(
-                t("Monatslimit erreicht ({n} Anfragen)", &[("n", &limit.to_string())]),
+                match limit {
+                    1 => t("Monatslimit erreicht (1 Anfrage)", &[]),
+                    n => t("Monatslimit erreicht ({n} Anfragen)", &[("n", &n.to_string())]),
+                },
                 429,
             );
         }
@@ -1467,7 +1470,7 @@ impl Requests {
                 ),
             );
             let note = t(
-                "Nichts Passendes gefunden ({n} Releases geprüft, {q} Suchbegriffe) – neuer Versuch in {h} h",
+                "Nichts Passendes gefunden (geprüfte Releases: {n}, Suchbegriffe: {q}) – neuer Versuch in {h} h",
                 &[
                     ("n", &ranked.len().to_string()),
                     ("q", &queries.len().to_string()),

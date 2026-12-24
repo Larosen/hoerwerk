@@ -10,7 +10,7 @@ tags). The UI is TypeScript (`frontend/src`), compiled to `static/`.
 npm ci && npm run build                         # TypeScript (frontend/src) -> static/*.js
 (cd rust && cargo test)                         # unit tests, also against the golden files in contract/golden
 pip install -r requirements-dev.txt             # test tools (mutagen, ruff)
-python3 -m unittest discover -s contract        # API contract against the server (needs ffmpeg, no network)
+python3 contract/run.py                         # API contract against the server (needs ffmpeg, no network)
 python3 -m unittest discover -s tests           # every text translated
 npm run check                                   # type check
 npx playwright install chromium && npx playwright test   # click-through tests against a real server

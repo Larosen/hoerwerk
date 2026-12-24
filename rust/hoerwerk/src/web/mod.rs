@@ -942,13 +942,13 @@ fn check(app: &App, peer: SocketAddr, parts: &Parts) -> Checked {
         _ => MAX_BODY,
     };
     if length > limit {
-        return json_response(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            &json!({"error": t("Anfrage zu groß", &[])}),
-            &[],
-            true,
-        )
-        .into();
+        // (a file of an upload is the one big body there is: the page puts its name in front)
+        let why = if route.raw_body {
+            t("Datei ist zu groß (höchstens 4 GB)", &[])
+        } else {
+            t("Anfrage zu groß", &[])
+        };
+        return json_response(StatusCode::PAYLOAD_TOO_LARGE, &json!({"error": why}), &[], true).into();
     }
     if route.raw_body && header_str(h, "content-length").is_empty() {
         return simple(411, &t("Ungültige Länge", &[])).into();

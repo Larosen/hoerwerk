@@ -19,14 +19,76 @@ const VIEW_TITLES: Record<string, () => string> = {
   settings: () => t("Einstellungen"), account: () => t("Konto"), stats: () => t("Statistik"), more: () => t("Mehr"),
 };
 
+/** What the router notes on a history entry: `at` counts the pages, `layer` the pop-ups open over this one. */
+interface HistoryState { at?: number; layer?: number }
+
 /** `at` counts the history entries (to step back to the page on show); `guard` answers for a page with unsaved
  *  input with the question to ask before it is left (null: nothing to lose). */
 const router = {
-  current: null as Route | null, ready: false, at: (history.state as { at?: number } | null)?.at ?? 0,
+  current: null as Route | null, ready: false, at: (history.state as HistoryState | null)?.at ?? 0,
   guard: (_next: Route): (() => Promise<boolean>) | null => null,
   asking: false,                        // the question is open: nothing else moves meanwhile
   undone: null as (() => void) | null,  // to do once the address is back at the page on show
 };
+
+// -- what lies over the page -------------------------------------------------
+// The book sheet and every dialog get a history step of their own (same address): "back" (the phone's back gesture)
+// closes the top one and stays on the page, and closing by button or Escape takes that step out again.
+const layers = {
+  open: [] as HTMLElement[],                                     // bottom to top
+  depth: (history.state as HistoryState | null)?.layer ?? 0,     // the steps of this kind behind the current entry
+  moving: 0,                                                     // a step back of our own is under way (its timer)
+  waiting: [] as (() => void)[],
+};
+
+function syncLayers(): void {
+  const now = openPopups();
+  layers.open = [...layers.open.filter((x) => now.includes(x)), ...now.filter((x) => !layers.open.includes(x))];
+  if (!router.ready || layers.moving) return;
+  const want = layers.open.length;
+  if (want > layers.depth) {
+    // the list behind stays where it is (the scroll lock keeps it): the browser must not restore an older position
+    history.scrollRestoration = "manual";
+    while (layers.depth < want) history.pushState({ at: router.at, layer: ++layers.depth }, "", location.href);
+  } else if (want < layers.depth) {
+    stepBack(layers.depth - want);
+  }
+}
+
+function stepBack(steps: number): void {
+  // (a browser that has no such step left says nothing at all: then on without it, the page must not wait for ever)
+  layers.moving = window.setTimeout(steppedBack, 1500);
+  layers.depth -= steps;
+  history.go(-steps);
+}
+
+function steppedBack(): void {
+  clearTimeout(layers.moving);
+  layers.moving = 0;
+  if (!layers.depth) history.scrollRestoration = "auto";
+  for (const then of layers.waiting.splice(0)) then();
+  syncLayers();
+}
+
+/** Run once the history matches what is on screen: a step back takes a moment, and what is pushed before would be lost. */
+function whenStill(then: () => void): void {
+  syncLayers();
+  if (layers.moving) layers.waiting.push(then); else then();
+}
+
+/** "back" or "forward" among the steps of the page on show. */
+function layerMoved(layer: number): void {
+  layers.depth = layer;
+  if (!layer) history.scrollRestoration = "auto";
+  for (const top of layers.open.slice(layer).reverse()) {
+    if (top instanceof HTMLDialogElement) dismiss(top); else closeDetail();
+  }
+  // a step with nothing to show (forward, a reload) is left again; a window that stayed open gets its step back
+  syncLayers();
+}
+
+new MutationObserver(syncLayers).observe(document.body, { subtree: true, attributes: true, attributeFilter: ["open", "hidden"] });
+window.addEventListener("resize", syncLayers);
 
 function settingsSections(): string[] {
   return [...document.querySelectorAll<HTMLElement>("#settingsNav [data-section]")].map((a) => a.dataset.section || "");
@@ -58,9 +120,12 @@ function routePath(r: Route): string {
 function showRoute(r: Route, push: boolean): void {
   const path = routePath(r);
   if (location.pathname !== path) {
-    if (push) history.pushState({ at: ++router.at }, "", path);
-    else history.replaceState({ at: router.at }, "", path);
-  } else if ((history.state as { at?: number } | null)?.at === undefined) {
+    // left from a pop-up: the new page takes the place of its step
+    if (push && !layers.depth) history.pushState({ at: ++router.at }, "", path);
+    else history.replaceState({ at: push ? ++router.at : router.at }, "", path);
+    layers.depth = 0;
+    history.scrollRestoration = "auto";
+  } else if ((history.state as HistoryState | null)?.at === undefined) {
     history.replaceState({ at: router.at }, "");
   }
   const previous = router.current;
@@ -85,10 +150,12 @@ function showRoute(r: Route, push: boolean): void {
 
 function navigate(path: string, push = true): void {
   if (router.asking) return;
-  const next = parseRoute(path);
-  const ask = router.guard(next);
-  if (!ask) { showRoute(next, push); return; }
-  void asked(ask).then((ok) => { if (ok) showRoute(next, push); });
+  whenStill(() => {
+    const next = parseRoute(path);
+    const ask = router.guard(next);
+    if (!ask) { showRoute(next, push); return; }
+    void asked(ask).then((ok) => { if (ok) whenStill(() => showRoute(next, push)); });
+  });
 }
 
 async function asked(ask: () => Promise<boolean>): Promise<boolean> {
@@ -100,14 +167,30 @@ async function asked(ask: () => Promise<boolean>): Promise<boolean> {
  *  ask there, and only then go where the browser wanted to. */
 function historyMoved(): void {
   if (!router.ready) return;
+  const state = history.state as HistoryState | null;
+  if (layers.moving) { steppedBack(); return; }    // our own step back arrived
   const then = router.undone;
   if (then) { router.undone = null; then(); return; }
-  const at = (history.state as { at?: number } | null)?.at ?? router.at - 1;
+  syncLayers();
+  if (state?.at === router.at && router.current && location.pathname === routePath(router.current)) {
+    layerMoved(state.layer ?? 0);
+    return;
+  }
+  // another page: nothing stays open over it
+  layers.depth = state?.layer ?? 0;
+  for (const top of [...layers.open].reverse()) {
+    if (top instanceof HTMLDialogElement) dismiss(top); else closeDetail();
+  }
+  const at = state?.at ?? router.at - 1;
   const next = parseRoute(location.pathname);
   const ask = router.asking ? null : router.guard(next);
   if (!ask && !router.asking) { router.at = at; showRoute(next, false); return; }
   const delta = at - router.at || -1;
-  router.undone = () => { if (ask) void asked(ask).then((ok) => { if (ok) history.go(delta); }); };
+  router.undone = () => {
+    if (!ask) return;
+    // (the question's own step ends the way forward, so "forward" is opened anew)
+    void asked(ask).then((ok) => { if (ok) whenStill(() => { if (delta < 0) history.go(delta); else showRoute(next, true); }); });
+  };
   history.go(-delta);
 }
 
@@ -148,6 +231,7 @@ function initRouter(): void {
   // after every script registered its listeners
   document.addEventListener("DOMContentLoaded", () => {
     router.ready = true;
+    if (layers.depth) stepBack(layers.depth);       // reloaded with a pop-up open: its step goes
     navigate(location.pathname === "/" ? "/" + defaultView() : location.pathname, false);
   });
 }

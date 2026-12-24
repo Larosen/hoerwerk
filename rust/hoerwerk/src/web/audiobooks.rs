@@ -260,6 +260,7 @@ pub async fn tidy_chapters(app: Arc<App>, req: Req, _: Params) -> Reply {
         .find(|e| e["path"].as_str() == Some(rel.as_str()))
         .unwrap_or_else(|| json!({}));
     let a = app.clone();
+    let title = book["title"].clone();
     let name = folder
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -289,7 +290,7 @@ pub async fn tidy_chapters(app: Arc<App>, req: Req, _: Params) -> Reply {
             })
             .collect();
         let changed: usize = plans.iter().map(|p| p.changed()).sum();
-        return json_reply(json!({"changed": changed, "total": rows.len(), "rows": rows}));
+        return json_reply(json!({"title": title, "changed": changed, "total": rows.len(), "rows": rows}));
     }
     let (a, r) = (app.clone(), rel.clone());
     match blocking(move || crate::renamer::rename(&a, &r, &folder, true)).await {
