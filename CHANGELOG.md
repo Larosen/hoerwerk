@@ -33,6 +33,25 @@ What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`)
 - **The list of audiobook jobs is small:** it was sent whole with every change and every percent of a conversion – about 2 MB with 200 finished jobs, on a phone too. It now holds what is open and the 25 finished last (*Show more* brings the others), without the hits and files only an opened job shows; a running conversion sends just its numbers. In a test with 200 finished books that is 27 KB instead of 1.7 MB. All longer answers of the server are sent compressed as well. What is open now stands above what is finished.
 
 ### Fixed
+- **A download recognised by the lengths of its tracks no longer stops the whole server** – and again after every restart.
+- **The last copy of a book stays:** a restart while a corrected book is being filed, two converted copies that name each
+  other as the one to keep, a share that drops while tags are written, and corrections begun under 1.4.0 no longer cost a
+  book. A book that is put back waits until another one is filed at its place.
+- **"Try again" after a book could not be put back** asks what it is instead of filing it as "Unbekannt/Unbenannt".
+- **"Wrong release" on a book taken back from the library** no longer deletes a new download of the same name; the request
+  searches on, and the new download gets a job of its own.
+- **Deleting a request really stops its import** and removes the download, as the question says.
+- **"Replace" finds a book whose folder was moved meanwhile,** and a filing that fails no longer takes the old book out of
+  the list until the next scan.
+- **"Fine as it is" stays with the book it was said about,** also when another book is filed at its old place.
+- **Year, genre and publisher of the files are kept** when a book is entered by hand or filed by its tags.
+- **The task "Folders" also finds a Windows short name on the author's folder.**
+- **Sorted by author** also where the first folder is no author ("Div"), volume 99 comes before 100, and "Ö" stands
+  beside "O".
+- **While the library is away, moving and deleting say so** instead of calling the books gone.
+- **Finished and cancelled jobs keep their cover.**
+- **A job that locks itself or runs into a bug fails with a word in the log** instead of standing still and taking the
+  server along.
 - **A storage hiccup no longer empties the library:** a missing or unreadable library folder changes nothing, books in folders that cannot be read stay as they were (with the date they were added), and a library of ten or more books of which hardly any is left is taken for "not mounted". The settings say so; if it really is meant to be like that, press "Scan now" twice. A book that is ready meanwhile waits until the library is back, instead of being filed into the empty mount point.
 - **Statistics with a media server that does not answer:** waited for once instead of once per account, left alone for a moment afterwards, and the last known history is shown with its date. Family members are told about their own server too.
 - **Plex listening time:** a track length that could not be read is asked for again instead of counting as nothing for good.
