@@ -431,6 +431,44 @@ fn rounded(progress: f64) -> f64 {
     (progress * 10000.0).round_ties_even() / 10000.0
 }
 
+thread_local! {
+    /// The jobs this thread holds locked right now (see `Slot::lock`).
+    static LOCKED: std::cell::RefCell<Vec<usize>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// A locked job. Note that one within an expression lives until the end of the whole statement: `f(&slot.lock().id)`
+/// calls `f` with the job locked.
+pub struct Locked<'a> {
+    job: MutexGuard<'a, Job>,
+    at: usize,
+}
+
+impl std::ops::Deref for Locked<'_> {
+    type Target = Job;
+    fn deref(&self) -> &Job {
+        &self.job
+    }
+}
+
+impl std::ops::DerefMut for Locked<'_> {
+    fn deref_mut(&mut self) -> &mut Job {
+        &mut self.job
+    }
+}
+
+impl Drop for Locked<'_> {
+    fn drop(&mut self) {
+        LOCKED.with_borrow_mut(|held| held.retain(|x| *x != self.at));
+    }
+}
+
+/// The order of the locks: the files, the list of the jobs, a single job. Whoever waits for one of the first two with a
+/// job locked can wait for ever – found by any test that comes by here.
+#[track_caller]
+fn no_job_locked() {
+    debug_assert!(LOCKED.with_borrow(Vec::is_empty), "waits with a job locked");
+}
+
 /// A job and what belongs to it at runtime only.
 pub struct Slot {
     job: Mutex<Job>,
@@ -453,8 +491,16 @@ impl Slot {
         })
     }
 
-    pub fn lock(&self) -> MutexGuard<'_, Job> {
-        self.job.lock().unwrap_or_else(|p| p.into_inner())
+    /// Locked a second time by the same thread, the job would wait for itself, for ever – and soon every page with it.
+    /// Then this panics instead: one step or one request fails and the log says where.
+    #[track_caller]
+    pub fn lock(&self) -> Locked<'_> {
+        let at = std::ptr::from_ref(self) as usize;
+        let twice = LOCKED.with_borrow(|held| held.contains(&at));
+        assert!(!twice, "{}: job locked twice by one thread", self.label);
+        let job = self.job.lock().unwrap_or_else(|p| p.into_inner());
+        LOCKED.with_borrow_mut(|held| held.push(at));
+        Locked { job, at }
     }
 
     fn id(&self) -> String {
@@ -1245,10 +1291,13 @@ impl Pipeline {
         }
     }
 
+    #[track_caller]
     fn list(&self) -> MutexGuard<'_, Vec<JobRef>> {
+        no_job_locked();
         self.jobs.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    #[track_caller]
     pub fn all(&self) -> Vec<JobRef> {
         self.list().clone()
     }
@@ -1352,9 +1401,11 @@ impl Pipeline {
             "Zur Korrektur aus der Bibliothek geholt",
             "Taken out of the library for correction",
         ];
+        // (tried again, the older version began anew with a source that is long gone)
+        let begun = job.stage == "finish" || !Path::new(&job.source).exists();
         if job.taken.is_some()
             || job.filing.is_some()
-            || job.stage != "finish"
+            || !begun
             || !job.log.iter().any(|l| after(l, taken_out).is_some())
             || !m4b.is_file()
         {
@@ -1379,6 +1430,8 @@ impl Pipeline {
         if std::fs::write(work.join(ONLY_COPY), dest.display().to_string()).is_err() {
             return; // (the disk is full or away: looked at again after the next start)
         }
+        job.stage = "finish".into();
+        job.m4b = Some(m4b.display().to_string());
         job.taken = Some(Taken {
             dest: dest.display().to_string(),
             ..Taken::default()
@@ -2645,7 +2698,8 @@ impl Pipeline {
         if action == "discard" {
             // the one in the library may be gone meanwhile – then this is the last copy. Two copies of one book can also
             // name each other: looked at and deleted in one step
-            let _g = (slot.lock().origin == "library").then(|| self.file_guard());
+            let of_library = slot.lock().origin == "library";
+            let _g = of_library.then(|| self.file_guard());
             if !app.library.reachable() {
                 return Err(PipeError::Refused(t("Die Bibliothek ist gerade nicht erreichbar", &[])));
             }
@@ -3248,7 +3302,8 @@ impl Pipeline {
         self.save(app);
         let started = std::time::Instant::now();
         text::debug(&slot.label, &format!("Schritt „{stage}“ beginnt"));
-        let result: Res<()> = match stage.as_str() {
+        // (a bug that panics fails this job, with a word in the log – it does not leave it "running" for ever)
+        let run = || match stage.as_str() {
             "prepare" => (|| {
                 self.prepare(app, slot)?;
                 if let Some(why) = self.manual_doubt(app, slot) {
@@ -3314,6 +3369,12 @@ impl Pipeline {
                 self.finish(app, slot)
             }
         };
+        let result: Res<()> = std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or_else(|_| {
+            Err(PipeError::Failed(t(
+                "Interner Fehler – Einzelheiten stehen im Protokoll",
+                &[],
+            )))
+        });
         let stopping = self.stopping.load(Ordering::SeqCst) && !slot.cancel.load(Ordering::SeqCst);
         // "Abbrechen" while a stage ran that cannot be interrupted: it ends, but nothing comes after it
         let result = match result {
@@ -4259,7 +4320,9 @@ impl Pipeline {
     }
 
     /// Held while files of the library are changed by hand, so two changes never cross.
-    pub fn file_guard(&self) -> std::sync::MutexGuard<'_, ()> {
+    #[track_caller]
+    pub fn file_guard(&self) -> MutexGuard<'_, ()> {
+        no_job_locked();
         self.file_lock.lock().unwrap_or_else(|p| p.into_inner())
     }
 
@@ -4850,14 +4913,14 @@ impl Pipeline {
     fn said_by_files(slot: &JobRef, m4b: &Path) -> Map<String, Value> {
         let mut book = tagger::read_book(m4b).as_object().cloned().unwrap_or_default();
         book.retain(|k, v| !k.starts_with('_') && !no_value(v));
-        let first = {
+        let (source, file, taken) = {
             let j = slot.lock();
-            let source = PathBuf::from(&j.source);
-            match j.files.first() {
-                _ if j.taken.is_some() => return book, // what lies at its source now is somebody else's
-                Some(f) if source.is_dir() => source.join(f),
-                _ => source,
-            }
+            (PathBuf::from(&j.source), j.files.first().cloned(), j.taken.is_some())
+        };
+        let first = match file {
+            _ if taken => return book, // what lies at its source now is somebody else's
+            Some(f) if source.is_dir() => source.join(f),
+            _ => source,
         };
         let probed = probe_cached(&first);
         let tag = |names: &[&str]| {
@@ -6394,6 +6457,22 @@ mod tests {
         assert_eq!(j.matched.as_ref().map(|m| s(m, "asin")), Some("B0TRACKS01"));
         drop(j);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_job_locked_twice_fails_instead_of_hanging() {
+        let job = |name: &str| Slot::new(serde_json::from_value(json!({"source": "/x", "name": name})).unwrap());
+        let (one, two) = (job("eins"), job("zwei"));
+        let caught = |f: &dyn Fn()| std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).is_err();
+        assert!(caught(&|| one.say(&one.lock().name.clone())));
+        assert!(!caught(&|| one.say(&two.lock().name.clone())));
+        assert_eq!(one.lock().message, "zwei"); // free again
+        let p = Pipeline::new(Path::new("/in"), Path::new("/lib"), Path::new("/work"));
+        assert!(caught(&|| {
+            let _job = one.lock();
+            let _files = p.file_guard();
+        }));
+        drop(p.file_guard());
     }
 
     #[test]

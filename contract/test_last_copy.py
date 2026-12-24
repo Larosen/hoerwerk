@@ -118,7 +118,7 @@ class StoppedWhileFilingAgain(Case):
 class FromAnOlderVersion(Case):
     """Version 1.4.0 took books out of the library without a note that the job holds the only copy."""
 
-    def older(self, forget: str = "") -> None:
+    def older(self, forget: str = "", **state) -> None:
         job = self.filed("Buch")
         shutil.rmtree(os.path.join(self.s.inbox, "_fertig"))
         kept = digest(job["dest"])
@@ -127,6 +127,7 @@ class FromAnOlderVersion(Case):
 
         def change(data):
             data.pop("taken")
+            data.update(state)
             if forget:
                 data["log"] = [line for line in data["log"] if forget not in line]
         self.edit_job(job["id"], change)
@@ -142,6 +143,10 @@ class FromAnOlderVersion(Case):
 
     def test_goes_where_its_tags_say_when_the_log_no_longer_knows(self):
         self.older("Abgelegt")
+
+    def test_goes_back_also_when_it_was_begun_anew(self):
+        """"Try again" read the source again there, and that was long gone."""
+        self.older(status="failed", stage="prepare", m4b=None)
 
 
 class TwoCopies(Case):

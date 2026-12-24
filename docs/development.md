@@ -89,6 +89,9 @@ must never reach a release.
 
 - **Nothing that may wait runs on the async workers.** Handlers already run on the blocking pool (`web/mod.rs`); whatever
   they start for a disk, a lock or another server goes through `web::blocking`.
+- **A lock within an expression lives until the end of the statement.** `slot.say(&slot.lock().name)` locks the job twice
+  and stood the server still. Take the value first. The order is files, list of jobs, one job; `Slot::lock` and
+  `no_job_locked` (`pipeline.rs`) turn a violation into an error a test can see.
 - **Never write back what was read before a network call.** Decisions were undone that way: read, change and write in
   one step under the database lock (`Requests::update`, `update_prefs`).
 - **An error is not an empty answer.** "Could not be read" and "is not there" lead to different things: a failed look at a
