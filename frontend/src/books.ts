@@ -670,7 +670,7 @@ function libraryRow(b: LibraryBook): HTMLLIElement {
       el("div", { class: "lib-title" }, el("button", { type: "button", class: "lib-open", title: t("Details"), onclick: () => showDetail(libraryAsBook(b)) }, b.title || b.path),
         b.series ? el("span", { class: "muted" }, ` · ${b.series}${b.series_position ? " " + b.series_position : ""}`) : null),
       el("div", { class: "book-sub" }, author || t("Autor unbekannt"),
- b.rating ? el("span", { class: "rating", title: t("Bewertung bei Audible: {n} Stimmen", { n: b.ratings || 0 }) },
+ b.rating ? el("span", { class: "rating", title: plural(b.ratings || 0, t("Bewertung bei Audible: 1 Stimme"), t("Bewertung bei Audible: {n} Stimmen", { n: b.ratings || 0 })) },
           `★ ${fmtNum(b.rating, 1)} (${fmtCount(b.ratings || 0)})`) : null,
         other.length ? el("span", { class: "faint", title: t("Weitere Namen aus Tags und Ordnern – zählen beim Abgleich mit") },
           " · " + other.slice(0, 4).join(" / ")) : null),
@@ -950,9 +950,9 @@ function renderInbox(d: AudiobooksStatus): void {
   box.replaceChildren(...parts);
 }
 
-/** An error to look at: failed, or stopped by hand – not a double that was dropped on purpose. */
+/** An error to look at. One stopped by hand is none. */
 function isTrouble(j: AudiobookJob): boolean {
-  return j.status === "failed" || (j.status === "cancelled" && !j.duplicate);
+  return j.status === "failed";
 }
 
 function renderFilter(d: AudiobooksStatus): void {
@@ -1013,6 +1013,13 @@ function inDoubt(j: AudiobookJob): boolean { return j.status === "review" && !!j
 /** The runtime of a hit is off by more than this share of its own: not the one to suggest (releases.rs RUNTIME_DOUBT). */
 const RUNTIME_DOUBT = 0.08;
 
+/** The line under the title. A cancelled job says so on its badge already: here, what became of the book. */
+function jobMessage(j: AudiobookJob): string {
+  const text = recorded(j.status === "failed" ? j.error || j.message : j.message);
+  if (j.status !== "cancelled" || text !== statusText(j)) return text;
+  return j.origin === "library" && !j.taken ? t("Das Buch liegt unverändert in der Bibliothek.") : "";
+}
+
 function bookCard(j: AudiobookJob): HTMLLIElement {
   const isOpen = books.open.has(j.id) || j.status === "review";
   const li = el("li", { class: "book " + j.status, "data-job": j.id });
@@ -1020,10 +1027,13 @@ function bookCard(j: AudiobookJob): HTMLLIElement {
   const own = j.status === "review" || !m?.cover_url ? ownCoverUrl(j) : null;
   // corrected in bulk and right already: nothing was filed and no match kept – title and cover are the book's own
   const kept = !m && j.status === "done" && j.origin === "library" && !j.dest;
-  const title = m?.title || (kept && (j.hints?.title || j.name)) || j.rel;
+  // a book of the library is called by its title or folder – "Author/Series/3 - Title" stands below
+  const ofLibrary = j.origin === "library";
+  const title = m?.title || (ofLibrary && (j.hints?.title || j.rel.split("/").pop())) || j.rel;
+  const cover = (): [string, string] => ofLibrary && !m?.title ? [title, j.hints?.author || ""] : jobCoverText(j);
   const head = el("div", { class: "book-head" },
     kept ? libraryCover(j.rel, title, j.hints?.author || "")
-      : own ? coverFor(own, ...jobCoverText(j)) : m?.cover_url ? coverFor(m.cover_url, ...jobCoverText(j)) : coverArt(...jobCoverText(j)),
+      : own ? coverFor(own, ...cover()) : m?.cover_url ? coverFor(m.cover_url, ...cover()) : coverArt(...cover()),
     el("div", { class: "book-main" },
       el("div", { class: "book-title" },
         el("span", { class: "name", title: j.source }, title),
@@ -1034,13 +1044,13 @@ function bookCard(j: AudiobookJob): HTMLLIElement {
         m.narrators?.length ? t("gelesen von {names}", { names: m.narrators.join(", ") }) : "",
       ].filter(Boolean).join(" · ")) : null,
       el("div", { class: "book-msg" + (inDoubt(j) ? " doubt" : "") }, inDoubt(j) ? icon("alert") : null,
-        recorded(j.status === "failed" ? j.error || j.message : j.message)),
+        jobMessage(j)),
       isActive(j.status) ? el("div", { class: "bar" }, el("i", { style: `width:${percent(j)}%` })) : null,
       // where it went – unless the message says so already ("Abgelegt: Autor/Titel/Titel.m4b")
       j.status === "done" && j.dest && !(j.message || "").includes(j.dest.split("/").pop() || j.dest)
         ? el("div", { class: "book-dest" }, "→ ", el("code", {}, j.dest)) : null,
       j.status === "failed" && j.dest ? el("div", { class: "book-dest" }, t("Originale:"), " ", el("code", {}, j.dest)) : null,
-      kept ? el("div", { class: "book-dest" }, el("code", {}, j.rel)) : null,
+      kept || (ofLibrary && j.status !== "done" && title !== j.rel) ? el("div", { class: "book-dest" }, el("code", {}, j.rel)) : null,
     ),
   );
   li.append(head);
@@ -1055,7 +1065,8 @@ function bookCard(j: AudiobookJob): HTMLLIElement {
   } else if ((isActive(j.status) || j.status === "review") && !forRequest) {
     tools.append(el("button", { class: "btn small ghost", onclick: () => bookAction(j, "cancel") }, t("Abbrechen")));
   }
-  if (isTrouble(j)) {
+  // stopped by hand can be started again (not a double that was dropped on purpose)
+  if (isTrouble(j) || (j.status === "cancelled" && !j.duplicate)) {
     tools.append(el("button", { class: "btn small", onclick: () => bookAction(j, "retry") }, t("Erneut versuchen")));
   }
   if (j.alert && j.status === "review") {
@@ -1123,7 +1134,10 @@ function bookDetails(j: AudiobookJob): HTMLDivElement {
     [t("Quelle"), j.source], [t("Dateien"), String(j.file_count ?? j.files?.length ?? 0)], [t("Laufzeit"), fmtDuration(j.duration)],
     [t("Suchbegriff"), j.hints?.query || "–"],
   ];
-  if (j.converted_info?.bitrate) facts.push([t("Konvertierung"), t("{bitrate}, {n} Kapitel", { bitrate: j.converted_info.bitrate, n: j.converted_info.chapters ?? 0 })]);
+  if (j.converted_info?.bitrate) {
+    const { bitrate, chapters: n = 0 } = j.converted_info;
+    facts.push([t("Konvertierung"), plural(n, t("{bitrate}, 1 Kapitel", { bitrate }), t("{bitrate}, {n} Kapitel", { bitrate, n }))]);
+  }
   box.append(el("dl", { class: "facts" }, facts.flatMap(([k, v]) => [el("dt", {}, k), el("dd", {}, v)])));
   if (j.status === "review" && j.duplicate) box.append(duplicateBox(j, j.duplicate));
 
@@ -1515,12 +1529,12 @@ async function loadCheck(): Promise<void> {
     books.check = await api<LibraryCheck>("GET", "/api/library/check", undefined, { key: "libcheck" });
     const ch = books.check.chapters;
     if (renaming && ch && !ch.running) {
-      toast(t("{n} Kapitelnamen umbenannt", { n: ch.changed }));
+      toast(plural(ch.changed, t("1 Kapitelname umbenannt"), t("{n} Kapitelnamen umbenannt", { n: ch.changed })));
       if (ch.failed) toast(plural(ch.failed, t("1 Hörbuch ließ sich nicht umbenennen – Details im Protokoll"), t("{n} Hörbücher ließen sich nicht umbenennen – Details im Protokoll", { n: ch.failed })), true);
     }
     const en = books.check.enrich;
     if (enriching && en && !en.running) {
-      toast(t("{n} Angaben ergänzt", { n: en.changed }));
+      toast(plural(en.changed, t("1 Angabe ergänzt"), t("{n} Angaben ergänzt", { n: en.changed })));
       if (en.failed) toast(plural(en.failed, t("1 Hörbuch ließ sich nicht ergänzen – Details im Protokoll"), t("{n} Hörbücher ließen sich nicht ergänzen – Details im Protokoll", { n: en.failed })), true);
     }
     const run = books.check.folders;
@@ -1639,12 +1653,6 @@ function updateLibBar(): void {
   };
   // everything that matches the search and the filter – not only the books loaded so far
   const all = el("button", { type: "button", class: "btn small ghost", onclick: async () => {
-    // "delete them all" only where the bar then offers it (not in every tidy-up task, not for nearly the whole library)
-    const task = books.libIssue;
-    const deletable = (!task || task === "duplicates" || task === "lowrated") && !nearlyAll(books.libMatch);
-    const question = deletable ? t("Alle {n} Treffer auswählen? Damit lassen sich danach alle auf einmal löschen.", { n: books.libMatch })
-      : t("Alle {n} Treffer auswählen?", { n: books.libMatch });
-    if (!(await confirmBox(question, t("Alle auswählen")))) return;
     try {
       const res = await api<{ paths: string[] }>("GET", libraryUrl({ ids: true }));
       for (const p of res.paths) books.libPicked.add(p);
@@ -1962,7 +1970,7 @@ interface EnrichProposal { id: string; title: string; authors?: string[]; narrat
   runtime_min?: number; release_date?: string | null; cover_url?: string | null; duration_fit?: number | null }
 interface EnrichCurrent { authors?: string[]; narrators?: string[]; year?: string; runtime_min?: number }
 interface EnrichPlan { status: string; match?: { title: string; source: string }; changes: EnrichChange[]; proposal?: EnrichProposal | null;
-  current?: EnrichCurrent; findings?: string[]; runtime?: { file: number; audible: number } | null; clash?: LibraryBook[] | null }
+  current?: EnrichCurrent; findings?: string[]; runtime?: { file: number; audible: number } | null; clash?: LibraryBook[] | null; title?: string }
 
 const SOURCE_LABEL: Record<string, string> = { audible: "Audible", audnexus: "Audnexus", apple: "Apple Books", applemusic: "Apple Music",
   dnb: "Deutsche Nationalbibliothek", openlibrary: "Open Library", musicbrainz: "MusicBrainz", bookbeat: "BookBeat", thalia: "Thalia", penguin: "Penguin",
@@ -2013,7 +2021,7 @@ async function previewEnrich(items: { path: string; title: string }[], matching 
     t("Was hier nichts zu ergänzen hat, bleibt in der Liste, bis du es „So belassen“ nimmst (Hörwerk schlägt dafür nichts mehr vor) oder über „⋯ → Neu zuordnen“ die richtige Fassung wählst."));
   body.append(hint);
   const note: Record<string, string> = {
-    complete: t("Nichts zu ergänzen"), unsure: t("Nicht sicher genug – Hörwerk ändert nichts. Über „Besser“ oder „Korrigieren“ prüfen oder so belassen"),
+    complete: t("Nichts zu ergänzen"), unsure: t("Nicht sicher genug – Hörwerk ändert nichts. Über „Besser suchen“ oder „Neu zuordnen“ prüfen oder so belassen"),
     no_m4b: t("Noch keine M4B") };
   for (const [i, it] of items.entries()) {
     if (cancelled) return;
@@ -2024,6 +2032,7 @@ async function previewEnrich(items: { path: string; title: string }[], matching 
     try {
       const plan = await api<EnrichPlan>("POST", "/api/library/enrich", { path: it.path, apply: false });
       if (cancelled) return;
+      if (plan.title) head.textContent = plan.title;
       if (plan.changes.length) {
         head.append(" ", el("span", { class: "muted small" }, t("Fassung: {title}", { title: plan.match?.title || "" })));
         detail = el("ul", { class: "enrich-list" }, plan.changes.map((c) => el("li", {},
@@ -2058,7 +2067,9 @@ async function previewEnrich(items: { path: string; title: string }[], matching 
       const why = plan.changes.length ? "" : whyInTile(plan.findings, plan.runtime, plan.clash);
       if (why) reason = el("p", { class: "muted small enrich-why" }, t("In der Liste, weil: {why}", { why }));
     } catch (e) { head.append(" ", el("span", { class: "muted small" }, errMsg(e))); }
-    list.append(el("section", { class: "chap-book" }, head, reason, detail));
+    // which of them it is, where several may carry the same title
+    const where = items.length > 1 ? el("p", { class: "muted small user-text chap-path" }, it.path) : null;
+    list.append(el("section", { class: "chap-book" }, head, where, reason, detail));
     refresh();
   }
   progress.textContent = items.length > 1 ? plural(items.length, t("1 Hörbuch geprüft."), t("{n} Hörbücher geprüft.", { n: items.length })) : "";
@@ -2086,7 +2097,7 @@ async function previewEnrich(items: { path: string; title: string }[], matching 
 }
 
 interface ChapterRow { from: string; to: string; why: string }
-interface ChapterPlan { changed: number; total: number; rows: ChapterRow[] }
+interface ChapterPlan { changed: number; total: number; rows: ChapterRow[]; title?: string }
 
 /** Chapter names of the chosen M4B books by the rules for new books: first "now → new" with the reason, then the
  *  user decides – nothing is written before "Umbenennung anwenden". */
@@ -2125,11 +2136,13 @@ async function previewChapters(items: { path: string; title: string }[]): Promis
     try {
       const plan = await api<ChapterPlan>("POST", "/api/library/chapters", { path: it.path, apply: false });
       if (stop) return;
+      const title = plan.title || it.title;
+      head.textContent = title;
       const changedRows = plan.rows.filter((r) => r.from !== r.to);
       if (changedRows.length) {
         // a book can be ticked off when its new names do not fit
         const box = el("input", { type: "checkbox", class: "chap-pick", title: t("Dieses Buch umbenennen"),
-          "aria-label": t("„{title}“ umbenennen", { title: it.title }) }) as HTMLInputElement;
+          "aria-label": t("„{title}“ umbenennen", { title }) }) as HTMLInputElement;
         box.checked = true;
         box.onchange = () => { if (box.checked) off.delete(it.path); else off.add(it.path); refresh(); };
         head.prepend(box, " ");
@@ -2201,6 +2214,9 @@ async function bookAction(j: AudiobookJob, action: "cancel" | "retry"): Promise<
     if (action === "retry") {
       follow(j.id, j.name);
       toast(t("Wieder eingereiht: {name} – startet, sobald ein Platz frei ist", { name: j.name }), "info");
+    } else if (j.taken) {
+      // the book was taken out of the library for this: it goes back
+      toast(t("„{title}“ kommt zurück in die Bibliothek", { title: j.match?.title || j.hints?.title || j.name }), "info");
     } else toast(t("Wird abgebrochen: {name}", { name: j.name }), "info");
     pollBooks(true);
   } catch (e) { toast(errMsg(e), true); }

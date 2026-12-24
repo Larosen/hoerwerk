@@ -1385,7 +1385,7 @@ async fn users_delete(app: Arc<App>, req: Req, params: HashMap<String, String>) 
             &req.ip,
             "user_purged",
             &t(
-                "Konto {name} gelöscht – mit {requests} Anfragen und {books} Hörbüchern",
+                "Konto {name} gelöscht – Anfragen: {requests}, Hörbücher: {books}",
                 &[
                     ("name", &name),
                     ("requests", &requests.to_string()),

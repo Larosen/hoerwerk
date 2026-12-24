@@ -160,7 +160,7 @@ function renderHealth(checks: HealthCheck[]): void {
 function healthSummary(checks: HealthCheck[]): { text: string; level: "ok" | "warn" | "error" } {
   const bad = checks.filter((c) => c.status === "error").length, warn = checks.filter((c) => c.status === "warn").length;
   const notes = warn === 1 ? t("1 Hinweis") : t("{w} Hinweise", { w: warn });
-  if (bad) return { text: `${t("{n} Fehler", { n: bad })}, ${notes}`, level: "error" };
+  if (bad) return { text: `${plural(bad, t("1 Fehler"), t("{n} Fehler", { n: bad }))}, ${notes}`, level: "error" };
   return warn ? { text: t("Alles läuft – {notes}", { notes }), level: "warn" } : { text: t("Alles in Ordnung"), level: "ok" };
 }
 
@@ -219,7 +219,7 @@ async function checkAbsOrphans(): Promise<void> {
   catch (e) { toast(errMsg(e), true); return; }
   const { orphans: list, unseen } = res;
   if (!list.length && !unseen.length && !res.note) {
-    toast(t("Audiobookshelf und Bibliothek stimmen überein ({n} Bücher)", { n: res.books }));
+    toast(plural(res.books, t("Audiobookshelf und Bibliothek stimmen überein (1 Buch)"), t("Audiobookshelf und Bibliothek stimmen überein ({n} Bücher)", { n: res.books })));
     return;
   }
   const boxes = new Map<string, HTMLInputElement>();
@@ -256,12 +256,14 @@ async function checkAbsOrphans(): Promise<void> {
     res.note ? el("p", { class: "abs-note" }, res.note) : "",
     list.length ? [
       el("h3", {}, t("Verwaiste Einträge")),
-      el("p", { class: "muted small" }, t("{n} Einträge, deren Ordner es nicht mehr gibt – {r} davon liegen fehlerfrei in einem anderen Ordner (in Audiobookshelf oder in der Bibliothek). Entfernt wird nur der Eintrag in Audiobookshelf.", { n: list.length, r: replaced })),
+      el("p", { class: "muted small" }, plural(list.length, t("1 Eintrag, dessen Ordner es nicht mehr gibt. Entfernt wird nur der Eintrag in Audiobookshelf."),
+        t("{n} Einträge, deren Ordner es nicht mehr gibt – {r} davon liegen fehlerfrei in einem anderen Ordner (in Audiobookshelf oder in der Bibliothek). Entfernt wird nur der Eintrag in Audiobookshelf.", { n: list.length, r: replaced }))),
       el("div", { class: "chap-preview" }, rows),
     ] : "",
     unseen.length ? [
       el("h3", {}, t("In Audiobookshelf nicht zu sehen")),
-      el("p", { class: "muted small" }, t("{n} Bücher liegen in der Bibliothek, aber Audiobookshelf zeigt sie nicht. Meist ist es noch nicht eingelesen; sonst fehlen Leserechte auf den Ordner, oder Audiobookshelf ignoriert ihn (z. B. eine .ignore-Datei).", { n: unseen.length })),
+      el("p", { class: "muted small" }, plural(unseen.length, t("1 Buch liegt in der Bibliothek, aber Audiobookshelf zeigt es nicht. Meist ist es noch nicht eingelesen; sonst fehlen Leserechte auf den Ordner, oder Audiobookshelf ignoriert ihn (z. B. eine .ignore-Datei)."),
+        t("{n} Bücher liegen in der Bibliothek, aber Audiobookshelf zeigt sie nicht. Meist ist es noch nicht eingelesen; sonst fehlen Leserechte auf den Ordner, oder Audiobookshelf ignoriert ihn (z. B. eine .ignore-Datei).", { n: unseen.length }))),
       el("div", { class: "chap-preview" }, unseen.map((u) => el("div", { class: "abs-orphan" },
         el("b", {}, u.title || u.path), " ", el("span", { class: "muted small" }, u.author),
         el("span", { class: "muted small sub" }, u.path)))),

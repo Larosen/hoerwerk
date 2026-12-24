@@ -690,6 +690,8 @@ pub async fn enrich(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Repl
                 v["findings"] = why["findings"].clone();
                 v["runtime"] = why["runtime"].clone();
                 v["clash"] = clash_books(&a, &why["clash"]);
+                // what the book is called, not what its folder is (a second copy, a loose book)
+                v["title"] = a.library.entry(&r).map_or(Value::Null, |e| e["title"].clone());
                 v
             })
         }

@@ -630,7 +630,9 @@ function renderRequestTools(people: string[], all: BookRequest[]): void {
 
 /** Remove finished requests from the list – the audiobooks stay. A series goes at once when all its volumes are there. */
 async function clearAvailable(done: BookRequest[]): Promise<void> {
-  if (!(await confirmBox(t("{n} fertige Anfragen aus der Liste löschen? Die Hörbücher bleiben.", { n: done.length }), t("Löschen")))) return;
+  const question = plural(done.length, t("1 fertige Anfrage aus der Liste löschen? Das Hörbuch bleibt."),
+    t("{n} fertige Anfragen aus der Liste löschen? Die Hörbücher bleiben.", { n: done.length }));
+  if (!(await confirmBox(question, t("Löschen")))) return;
   const all = requests.data?.items || [];
   const calls: string[] = [];
   const groups = new Set<string>();
@@ -646,7 +648,7 @@ async function clearAvailable(done: BookRequest[]): Promise<void> {
     const res = await Promise.allSettled(calls.slice(i, i + 4).map((u) => api("DELETE", u)));
     failed += res.filter((x) => x.status === "rejected").length;
   }
-  toast(failed ? t("{n} Anfragen nicht gelöscht", { n: failed }) : t("Liste geleert"), !!failed);
+  toast(failed ? plural(failed, t("1 Anfrage nicht gelöscht"), t("{n} Anfragen nicht gelöscht", { n: failed })) : t("Liste geleert"), !!failed);
   loadRequests();
 }
 
@@ -728,7 +730,8 @@ function renderReleases(): void {
   const r = requests.current;
   if (!r) return;
   const list = sortReleases(requests.releases);
-  $("#releasesNote").textContent = t("{n} Releases, davon {ok} passend", { n: list.length, ok: list.filter((x) => x.verdict.ok).length }) + requests.releasesAsked;
+  const ok = list.filter((x) => x.verdict.ok).length;
+  $("#releasesNote").textContent = plural(list.length, t("1 Release, davon {ok} passend", { ok }), t("{n} Releases, davon {ok} passend", { n: list.length, ok })) + requests.releasesAsked;
   $("#releasesRows").replaceChildren(...(list.length ? list.map((x) => releaseRow(r, x))
     : [el("tr", {}, el("td", { colspan: "6", class: "empty-row" }, t("Keine Releases – anderen Suchbegriff versuchen (z. B. nur Titel).")))]));
 }

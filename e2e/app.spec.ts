@@ -413,8 +413,6 @@ test("Bibliothek: alle auswählen (auch die noch nicht geladenen) – dann ist L
   await page.locator("#bookFilter").getByRole("button", { name: /Bibliothek/ }).click();
   await page.locator(".lib-row .lib-check input").first().check();                  // the bar comes with the first tick
   await page.locator("#libBar").getByRole("button", { name: "Alle 250 auswählen" }).click();      // all matches, not just the ones shown
-  await expect(page.locator("#confirmText")).toContainText("Alle 250 Treffer auswählen?");  // asked once before
-  await page.locator("#confirmOk").click();
   await expect(page.locator("#libBar .sel-n")).toHaveText("250");
   // the whole library: no delete button at all
   await expect(page.locator("#libBar").getByRole("button", { name: "Löschen" })).toHaveCount(0);
