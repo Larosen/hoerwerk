@@ -1039,7 +1039,7 @@ function bookCard(j: AudiobookJob): HTMLLIElement {
       // where it went – unless the message says so already ("Abgelegt: Autor/Titel/Titel.m4b")
       j.status === "done" && j.dest && !(j.message || "").includes(j.dest.split("/").pop() || j.dest)
         ? el("div", { class: "book-dest" }, "→ ", el("code", {}, j.dest)) : null,
-      j.status === "failed" && j.dest ? el("div", { class: "book-dest" }, "Originale: ", el("code", {}, j.dest)) : null,
+      j.status === "failed" && j.dest ? el("div", { class: "book-dest" }, t("Originale:"), " ", el("code", {}, j.dest)) : null,
       kept ? el("div", { class: "book-dest" }, el("code", {}, j.rel)) : null,
     ),
   );

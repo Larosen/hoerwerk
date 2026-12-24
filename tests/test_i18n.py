@@ -4,6 +4,8 @@ Collected like the app uses them:
 * Rust and TypeScript: string literals in ``t("…")`` (Rust test modules are left out)
 * index.html: text nodes (outside code/script/style) and placeholder/title/aria-label
 
+German words that reach the page without ``t()`` are looked for in the TypeScript (``untranslated_literals``).
+
 ``python3 tests/test_i18n.py --missing`` prints the missing texts as JSON (for translating).
 """
 import glob
@@ -52,6 +54,35 @@ def bad_calls() -> list:
             m = BAD_CALL.search(line)
             if m and "fn t(" not in line and "function t(" not in line:
                 out.append(f"{os.path.relpath(path, ROOT)}:{n}: {line.strip()}")
+    return out
+
+
+# what reads as German: an umlaut, a label with its colon, or one of the little words in a sentence
+GERMAN = re.compile(r"[äöüÄÖÜß]|^[A-ZÄÖÜ][a-zäöüß]+: ?$|(?<!\w)(der|die|das|und|nicht|kein|ist|für|mit|von|wird|werden|bitte)(?!\w).* |"
+                    r" .*(?<!\w)(der|die|das|und|nicht|kein|ist|für|mit|von|wird|werden|bitte)(?!\w)")
+# names and words that are the same in every language (or are only compared, never shown)
+SAME_EVERYWHERE = {"Der Audio Verlag", "Hörbuch Hamburg", "hörwerk", "hörbuch", "Audiobookshelf: ", "Plex: "}
+TS_TOKEN = re.compile(r'''//[^\n]*|/\*.*?\*/|(?<=[(=,:&|?!] )/(?:\\.|\[(?:\\.|[^\]])*\]|[^/\\\n])+/|(?<=[(=,:&|?!])/(?:\\.|\[(?:\\.|[^\]])*\]|[^/\\\n])+/|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|\$\{(?:[^{}`]|`[^`]*`|\{[^{}]*\})*\}|[^`\\])*`''', re.S)
+
+
+def untranslated_literals(text: str) -> list:
+    """(line, literal) of the German strings in a TypeScript source that are not handed to ``t()``. Object keys (the
+    names the server sends) are left alone."""
+    out = []
+    for m in TS_TOKEN.finditer(text):
+        token = m.group(0)
+        if token[0] not in "\"'`":
+            continue
+        word, inner = token[1:-1], 1
+        while inner:                             # ${…} is code (braces in it included), not text
+            word, inner = re.subn(r"\$?\{[^{}]*\}", "", word)
+        word = word.replace("Hörwerk", "")
+        before = text[:m.start()].rstrip()
+        if re.search(r"(?<![\w.])t\($", before) or word in SAME_EVERYWHERE or not GERMAN.search(word):
+            continue
+        if before.endswith(("{", ",")) and text[m.end():].startswith(":"):
+            continue
+        out.append((text.count("\n", 0, m.start()) + 1, token))
     return out
 
 
@@ -113,6 +144,17 @@ class I18nTest(unittest.TestCase):
         for de, en in catalog().items():
             self.assertEqual(sorted(re.findall(r"\{\w+\}", de)), sorted(re.findall(r"\{\w+\}", en)), de)
             self.assertTrue(en.strip(), de)
+
+    def test_no_german_text_without_t(self):
+        found = [f"{os.path.relpath(path, ROOT)}:{n}: {word}" for path, text in _sources() if path.endswith(".ts")
+                 for n, word in untranslated_literals(text)]
+        self.assertEqual(found, [], "deutscher Text ohne t() – er bliebe auf der englischen Seite deutsch")
+
+    def test_the_search_for_german_text_finds_and_leaves_alone(self):
+        source = """el("div", {}, "Originale: ", x); a = "Bitte warten und noch einmal"; b = `Über ${n}`;
+            t("Über"); const K = { "Hörbücher": () => 1, "Wächter": 2 }; // "Fehler: "
+            c = "Hörwerk"; d = ["und", "von"]; e = /[äöü]/; f = `${x} · Hörwerk`;"""
+        self.assertEqual([w for _, w in untranslated_literals(source)], ['"Originale: "', '"Bitte warten und noch einmal"', "`Über ${n}`"])
 
     def test_only_literal_texts_are_translated(self):
         self.assertEqual(bad_calls(), [], "t() braucht einen festen Text (Werte über {name}-Platzhalter)")

@@ -2410,5 +2410,6 @@
  "{error} – gezeigt wird der Stand vom {date}": "{error} – showing what was known on {date}",
  "wird noch gezählt": "still being counted",
  "Größe wird noch gezählt": "size still being counted",
- "In der Bibliothek liegen plötzlich nur noch {left} von {n} Hörbüchern – ist der Speicher eingebunden? Nichts wurde geändert. Soll es so sein: zweimal „Jetzt einlesen“ anklicken.": "The library suddenly holds only {left} of {n} audiobooks – is the storage mounted? Nothing was changed. If that is what you want, click “Scan now” twice."
+ "In der Bibliothek liegen plötzlich nur noch {left} von {n} Hörbüchern – ist der Speicher eingebunden? Nichts wurde geändert. Soll es so sein: zweimal „Jetzt einlesen“ anklicken.": "The library suddenly holds only {left} of {n} audiobooks – is the storage mounted? Nothing was changed. If that is what you want, click “Scan now” twice.",
+ "Originale:": "Originals:"
 }
