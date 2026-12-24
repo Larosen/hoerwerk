@@ -147,7 +147,9 @@ type BookStatus = "queued" | "matching" | "converting" | "review" | "tagging" | 
 interface AudiobookJob {
   id: string; source: string; rel: string; name: string; origin: string; status: BookStatus; stage: string;
   message: string; progress: number; duration: number; hints: Hints;
-  file_count?: number; candidate_count?: number;
+  file_count?: number; candidate_count?: number; taken?: unknown;
+  /** series and volume of the library book being matched anew */
+  series_before?: { series: string; series_position: string | null } | null;
   /** in the list only while a decision is waiting, otherwise only with the job itself (GET /api/audiobooks/{id}) */
   candidates?: Book[]; files?: string[];
   match: Book | null; region: string | null; dest: string | null; error: string | null;
@@ -626,9 +628,9 @@ class ApiError extends Error {
   status: number;
   /** the form field the answer is about (`{"error": …, "field": "client_id"}`), else "" */
   field: string;
-  /** "there is no such thing any more" (`{"error": …, "gone": true}`), unlike "not reachable just now" */
-  gone: boolean;
-  constructor(message: string, status: number, field = "", gone = false) { super(message); this.status = status; this.field = field; this.gone = gone; }
+  /** the whole answer: some refusals bring what the page shows instead */
+  data: Record<string, unknown>;
+  constructor(message: string, status: number, field = "", data: Record<string, unknown> = {}) { super(message); this.status = status; this.field = field; this.data = data; }
 }
 
 type FormField = HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement;
@@ -697,7 +699,7 @@ async function request<T>(method: string, url: string, body: unknown, opts: ApiO
         : t("Keine Verbindung zu Hörwerk – Netzwerk prüfen und noch einmal versuchen"), 0);
     }
     if (!current()) throw new SupersededError();          // a newer search answered meanwhile or is running
-    let data = {} as T & { error?: string; field?: string; login?: boolean; gone?: boolean };
+    let data = {} as T & { error?: string; field?: string; login?: boolean };
     // an empty answer to a read is no answer (a proxy that cut it off): the pages would fail on the missing data
     let parsed = !text && (write || res.status === 204);
     try { if (text) { data = JSON.parse(text) as typeof data; parsed = true; } } catch { /* not JSON: a proxy or the limit page */ }
@@ -712,7 +714,8 @@ async function request<T>(method: string, url: string, body: unknown, opts: ApiO
         : res.status === 421 ? cleanMessage(text)
         : res.status >= 500 ? t("Hörwerk hat einen Fehler gemeldet – bitte noch einmal versuchen")
         : t("Hörwerk hat die Anfrage nicht angenommen");
-      throw new ApiError(cleanMessage(data.error || "") || fallback, res.status, typeof data.field === "string" ? data.field : "", data.gone === true);
+      throw new ApiError(cleanMessage(data.error || "") || fallback, res.status, typeof data.field === "string" ? data.field : "",
+        data as Record<string, unknown>);
     }
     // a 200 whose body is cut off or no JSON is no success
     if (!parsed) throw new ApiError(t("Die Antwort von Hörwerk war unvollständig – bitte noch einmal versuchen"), res.status);

@@ -583,6 +583,7 @@ impl LibraryIndex {
         let mut stack = vec![self.root.clone()];
         while let Some(folder) = stack.pop() {
             let Ok(rd) = std::fs::read_dir(&folder) else { continue };
+            let mut renaming = false;
             let (mut dirs, mut audio) = (Vec::new(), Vec::new());
             for e in rd.flatten() {
                 let mut path = e.path();
@@ -602,6 +603,7 @@ impl LibraryIndex {
                     path = now;
                 }
                 let name = crate::charset::name(path.file_name().unwrap_or_default());
+                renaming |= name.starts_with(".rn");
                 if ft.is_dir() {
                     if !name.starts_with('_') && !crate::trash::system_folder(&name) {
                         dirs.push(name);
@@ -613,6 +615,11 @@ impl LibraryIndex {
                 {
                     audio.push(name);
                 }
+            }
+            // tracks hidden by a rename that never ended: back to their names, then the folder is read again
+            if renaming && crate::pipeline::restore_renames(&folder) > 0 {
+                stack.push(folder);
+                continue;
             }
             dirs.sort();
             for d in dirs.iter().rev() {
@@ -800,6 +807,35 @@ impl LibraryIndex {
         self.changed();
     }
 
+    /// The folder of a book also holds other books (a loose file beside book folders; the library's own folder with
+    /// loose files): whoever deletes, moves or converts "the book" may then only touch its own files. Asked of the
+    /// index and of the disk.
+    pub fn shares_folder(&self, folder: &Path) -> bool {
+        let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+        let (root, folder) = (real(&self.root), real(folder));
+        let rel = rel_of(&root, &folder);
+        if rel == "." {
+            return true;
+        }
+        let prefix = format!("{rel}/");
+        if self.lock().entries.keys().any(|k| k.starts_with(&prefix)) {
+            return true;
+        }
+        let own: BTreeSet<String> = own_only(&root, &folder).into_iter().collect();
+        every_audio(&folder, &|f| !own.contains(f))
+    }
+
+    /// The audio that belongs to the book in `folder` of the library: everything below it – unless other books are
+    /// there too.
+    pub fn book_audio(&self, folder: &Path) -> Vec<String> {
+        if self.shares_folder(folder) {
+            let real = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+            own_only(&real(&self.root), &real(folder))
+        } else {
+            media::collect_audio(folder)
+        }
+    }
+
     // -- lookups -------------------------------------------------------------------------------------
     pub fn entries(&self) -> Vec<Value> {
         self.lock().entries.values().cloned().collect()
@@ -933,7 +969,7 @@ impl LibraryIndex {
 
     /// Books that carry the ASIN of another one which is, by their numbers or volumes, not a copy of them ("… 2"):
     /// `duplicates` says nothing about those, but one of the two is linked to the wrong title.
-    pub fn asin_clashes(&self) -> std::collections::HashSet<String> {
+    pub fn asin_clashes(&self) -> HashMap<String, Vec<String>> {
         let st = self.lock();
         let mut keys = self.keys.lock().unwrap_or_else(|p| p.into_inner());
         let mut by_asin: HashMap<String, Vec<(&str, std::sync::Arc<Key>)>> = HashMap::new();
@@ -943,17 +979,18 @@ impl LibraryIndex {
                 by_asin.entry(k.asin.clone()).or_default().push((rel, k));
             }
         }
-        let mut out = std::collections::HashSet::new();
+        let mut out: HashMap<String, Vec<String>> = HashMap::new();
         for books in by_asin.values().filter(|b| b.len() > 1 && b.len() <= MAX_COPIES) {
             for (i, (a, ka)) in books.iter().enumerate() {
                 for (b, kb) in &books[i + 1..] {
                     if other_volume(ka, kb) {
-                        out.insert(a.to_string());
-                        out.insert(b.to_string());
+                        out.entry(a.to_string()).or_default().push(b.to_string());
+                        out.entry(b.to_string()).or_default().push(a.to_string());
                     }
                 }
             }
         }
+        out.values_mut().for_each(|v| v.sort());
         out
     }
 
@@ -1338,6 +1375,51 @@ pub fn own_audio(folder: &Path) -> Vec<String> {
     if own.is_empty() { all } else { own }
 }
 
+/// The files that are the book in `folder` itself, never those of a book in a folder below it: its own and those of its
+/// discs. The library's own folder has its loose files only (a "CD1" there is a book of its own).
+pub fn own_only(root: &Path, folder: &Path) -> Vec<String> {
+    let loose = rel_of(root, folder) == ".";
+    let mut files = media::collect_audio(folder);
+    files.retain(|f| match f.rsplit_once('/') {
+        None => true,
+        Some((dir, _)) => !loose && !dir.contains('/') && DISC.is_match(dir),
+    });
+    files
+}
+
+/// Any audio in or below `folder`, hidden and parked folders included – and also when it cannot be read: what
+/// cannot be seen may not be removed or taken for empty.
+pub fn has_audio(folder: &Path) -> bool {
+    every_audio(folder, &|_| true)
+}
+
+/// Whether there is audio below `folder` (relative path) that `wanted` picks; unreadable counts as yes.
+fn every_audio(folder: &Path, wanted: &dyn Fn(&str) -> bool) -> bool {
+    let mut stack = vec![(folder.to_path_buf(), String::new())];
+    while let Some((dir, rel)) = stack.pop() {
+        let rd = match std::fs::read_dir(&dir) {
+            Ok(rd) => rd,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => return true,
+        };
+        for e in rd {
+            let Ok(e) = e else { return true };
+            let name = e.file_name().to_string_lossy().into_owned();
+            let sub = if rel.is_empty() {
+                name.clone()
+            } else {
+                format!("{rel}/{name}")
+            };
+            if media::is_real_dir(&e.path()) {
+                stack.push((e.path(), sub));
+            } else if media::is_audio(&name) && media::is_regular(&e.path()) && wanted(&sub) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// The files of the book in `folder` that carry chapters: its M4B – or several, when it came in parts. An MP3 beside
 /// them (a bonus track, the old copy) is not one of them.
 pub fn chapter_files(folder: &Path) -> Vec<String> {
@@ -1550,6 +1632,20 @@ mod tests {
     }
 
     #[test]
+    fn tracks_left_hidden_by_a_rename_are_picked_up() {
+        let dir = std::env::temp_dir().join(format!("hw-rnscan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let book = dir.join("lib").join("Buch");
+        std::fs::create_dir_all(&book).unwrap();
+        std::fs::write(book.join(".rn~0~01.mp3"), b"a").unwrap();
+        std::fs::write(book.join(".rn-1-7.mp3"), b"b").unwrap();
+        let db = crate::db::Db::open(&dir.join("db.sqlite")).unwrap();
+        let index = super::LibraryIndex::new(&dir.join("lib"), db);
+        assert_eq!(index.walk()["Buch"], ["01.mp3", "rn-1-7.mp3"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn unabridged_is_a_field_and_real_words_in_brackets_stay() {
         for (title, shown, unabridged) in [
             ("Der Insasse (Ungekürzt)", "Der Insasse", true),
@@ -1585,9 +1681,11 @@ mod tests {
                 serde_json::json!({"path": rel, "title": title, "authors": ["A"], "asin": asin}),
             );
         }
-        let mut got: Vec<String> = idx.asin_clashes().into_iter().collect();
+        let found = idx.asin_clashes();
+        let mut got: Vec<&String> = found.keys().collect();
         got.sort();
         assert_eq!(got, ["A/True Crime Neuseeland", "A/True Crime Neuseeland 2"]);
+        assert_eq!(found["A/True Crime Neuseeland 2"], ["A/True Crime Neuseeland"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

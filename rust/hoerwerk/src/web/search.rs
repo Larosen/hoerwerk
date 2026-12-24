@@ -3,13 +3,14 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use axum::http::StatusCode;
 use serde_json::{Value, json};
 
 use super::{Reply, Req, blocking, error, json_reply};
 use crate::app::App;
 use crate::text::t;
 use crate::words::match_words;
-use crate::{audible, links, packs, releases, requests};
+use crate::{audible, links, media, packs, releases, requests, tagger};
 
 type Params = HashMap<String, String>;
 
@@ -364,11 +365,18 @@ pub async fn detail(app: Arc<App>, req: Req, _: Params) -> Reply {
     let (a, rg) = (app.clone(), region.clone());
     let asin_for_log = asin.clone();
     let res = blocking(move || {
-        let book = a.providers.client.product(&asin, &rg)?;
+        let Some(book) = a.providers.client.product_or_gone(&asin, &rg)? else {
+            return Ok(None);
+        };
         let similar = a.providers.client.similar(&asin, &rg, 16).unwrap_or_default();
-        Ok::<_, audible::AudibleError>((book, similar))
+        Ok::<_, audible::AudibleError>(Some((book, similar)))
     })
     .await;
+    let res = match res {
+        Ok(Some(found)) => Ok(found),
+        Ok(None) => Err((404, t("Audible führt dieses Buch nicht mehr", &[]))),
+        Err(e) => Err((502, e.0)),
+    };
     match res {
         Ok((book, similar)) => {
             let lang = book["language"].as_str().unwrap_or("").to_lowercase();
@@ -424,11 +432,73 @@ pub async fn detail(app: Arc<App>, req: Req, _: Params) -> Reply {
             );
             json_reply(json!({"book": item, "similar": for_browser(&app, &req, &similar), "region": region}))
         }
-        Err(e) => {
-            crate::text::warn("Details", &format!("Details {asin_for_log} ({region}): {}", e.0));
-            error(502, e.0)
+        Err((status, message)) => {
+            crate::text::warn("Details", &format!("Details {asin_for_log} ({region}): {message}"));
+            let mut body = json!({"error": message});
+            if status == 404 {
+                body["gone"] = json!(true);
+            }
+            // a book of the library: the page shows what its files know instead
+            let (a, path) = (app.clone(), req.query.get("path").cloned().unwrap_or_default());
+            if let Some(known) = blocking(move || from_files(&a, &path, &asin_for_log)).await {
+                body["book"] = known;
+            }
+            Reply::Json(
+                StatusCode::from_u16(status).unwrap_or(StatusCode::BAD_GATEWAY),
+                body,
+                vec![],
+            )
         }
     }
+}
+
+/// What the files of a library book (by its path, else its ASIN) know about it: metadata.json before the tags. No
+/// path or file name in it – family accounts get it too. Reads the disk.
+fn from_files(app: &App, path: &str, asin: &str) -> Option<Value> {
+    let entry = app.library.entry(path).or_else(|| {
+        let by_asin = app.library.find(&json!({"asin": asin})).into_iter().next()?;
+        app.library.entry(by_asin["path"].as_str()?)
+    })?;
+    let folder = app.library.root.join(entry["path"].as_str()?);
+    let audio = media::collect_audio(&folder);
+    let first = audio.first()?;
+    let m4b = audio.iter().find(|f| {
+        let f = f.to_lowercase();
+        f.ends_with(".m4b") || f.ends_with(".m4a")
+    });
+    let tags = m4b.map_or(Value::Null, |f| media::read_book(&folder.join(f)));
+    let manual = tagger::load_manual(&folder).ok().flatten().unwrap_or(Value::Null);
+    let known = |key: &str| {
+        [&manual[key], &tags[key]]
+            .into_iter()
+            .find(|v| v.as_str().is_some_and(|x| !x.is_empty()) || v.as_array().is_some_and(|x| !x.is_empty()))
+            .cloned()
+    };
+    let mut out = serde_json::Map::new();
+    if let Some(d) = known("description").as_ref().and_then(Value::as_str) {
+        out.insert("description".into(), json!(d.chars().take(1500).collect::<String>()));
+    }
+    // MP3 & co.: the library worked the narrators and the year out of the tags
+    let narrators = known("narrators").unwrap_or_else(|| entry["narrators"].clone());
+    if narrators.as_array().is_some_and(|n| !n.is_empty()) {
+        out.insert("narrators".into(), narrators);
+    }
+    if let Some(p) = known("publisher") {
+        out.insert("publisher".into(), p);
+    }
+    let date =
+        known("release_date").unwrap_or_else(|| media::probe_cached(&folder.join(first))["tags"]["date"].clone());
+    let year: String = date.as_str().unwrap_or("").chars().take(4).collect();
+    if year.len() == 4 && year.chars().all(|c| c.is_ascii_digit()) {
+        out.insert("release_date".into(), json!(year));
+    }
+    let seconds = crate::pipeline::Pipeline::quality_of(&folder)["duration"]
+        .as_f64()
+        .unwrap_or(0.0);
+    if seconds > 0.0 {
+        out.insert("runtime_min".into(), json!((seconds / 60.0).round().max(1.0) as i64));
+    }
+    (!out.is_empty()).then(|| Value::Object(out))
 }
 
 /// All released volumes of a series, in order – for a series request.

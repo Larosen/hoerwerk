@@ -594,6 +594,8 @@ pub fn probe(path: &Path) -> Value {
     .collect();
     let data = probe_json(&args, path, Duration::from_secs(60));
     let fmt = &data["format"];
+    // no answer at all is not "no sound": whoever builds a book from this file must know
+    let unreadable = !fmt.is_object();
     let mut tags: Map<String, Value> = fmt["tags"]
         .as_object()
         .map(|o| o.iter().map(|(k, v)| (k.to_lowercase(), v.clone())).collect())
@@ -631,7 +633,55 @@ pub fn probe(path: &Path) -> Value {
         }
     }
     info["tags"] = Value::Object(tags);
+    if unreadable {
+        info["unreadable"] = json!(true);
+    }
     info
+}
+
+/// Bytes an ID3v2 tag takes at the start of a file (0: none).
+fn id3_len(head: &[u8]) -> u64 {
+    if head.len() < 10 || &head[..3] != b"ID3" {
+        return 0;
+    }
+    let size = head[6..10].iter().fold(0u64, |n, b| n << 7 | u64::from(b & 0x7f));
+    10 + size + if head[5] & 0x10 != 0 { 10 } else { 0 }
+}
+
+/// The first bytes after `skip`, at most `n`.
+fn bytes_at(path: &Path, skip: u64, n: usize) -> Vec<u8> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut out = vec![0; n];
+    let read = std::fs::File::open(path).and_then(|mut f| {
+        f.seek(SeekFrom::Start(skip))?;
+        f.read(&mut out)
+    });
+    out.truncate(read.unwrap_or(0));
+    out
+}
+
+/// Nothing but tags: not one byte where sound could be (an empty "Opening Credits" of a split download). ffprobe
+/// cannot read such a file, but there is nothing in it to lose.
+pub fn tags_only(path: &Path) -> bool {
+    let tags = id3_len(&bytes_at(path, 0, 10));
+    let Ok(len) = std::fs::metadata(path).map(|m| m.len()) else {
+        return false;
+    };
+    tags > 0 && (len <= tags || (len == tags + 128 && bytes_at(path, tags, 3) == b"TAG"))
+}
+
+/// Whether the stated length is only a guess from the first frames: raw AAC, and MP3 without a Xing/VBRI header.
+pub fn length_is_a_guess(path: &Path) -> bool {
+    match ext_of(&path.display().to_string()).as_str() {
+        "aac" => true,
+        "mp3" => {
+            let head = bytes_at(path, id3_len(&bytes_at(path, 0, 10)), 4096);
+            ![b"Xing", b"Info", b"VBRI"]
+                .iter()
+                .any(|mark| head.windows(4).any(|w| w == *mark))
+        }
+        _ => false,
+    }
 }
 
 static CACHE: LazyLock<Mutex<HashMap<PathBuf, (Stamp, Value)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
@@ -813,6 +863,9 @@ pub fn probe_cached(path: &Path) -> Value {
         return v.clone();
     }
     let v = probe(path);
+    if v["unreadable"] == true {
+        return v; // the share may only have hiccuped: asked again next time
+    }
     let mut c = CACHE.lock().unwrap_or_else(|p| p.into_inner());
     if c.len() > 20000 {
         c.clear();

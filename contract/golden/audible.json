@@ -1246,6 +1246,7 @@
    [
     "https://api.audible.de/1.0/catalog/products?response_groups=contributors%2Cproduct_attrs%2Cproduct_desc%2Cproduct_extended_attrs%2Cseries%2Cmedia%2Ccategory_ladders%2Crating&image_sizes=500%2C1024&num_results=10&products_sort_by=Relevance&title=T&author=A",
     "https://api.audible.de/1.0/catalog/products?response_groups=contributors%2Cproduct_attrs%2Cproduct_desc%2Cproduct_extended_attrs%2Cseries%2Cmedia%2Ccategory_ladders%2Crating&image_sizes=500%2C1024&num_results=10&products_sort_by=Relevance&keywords=Nichts+da",
+    "https://api.audible.de/1.0/catalog/products?response_groups=contributors%2Cproduct_attrs%2Cproduct_desc%2Cproduct_extended_attrs%2Cseries%2Cmedia%2Ccategory_ladders%2Crating&image_sizes=500%2C1024&num_results=10&products_sort_by=Relevance&title=T",
     "https://api.audible.de/1.0/catalog/products?response_groups=contributors%2Cproduct_attrs%2Cproduct_desc%2Cproduct_extended_attrs%2Cseries%2Cmedia%2Ccategory_ladders%2Crating&image_sizes=500%2C1024&num_results=10&products_sort_by=Relevance&keywords=Kurz"
    ]
   ]
