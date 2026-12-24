@@ -30,6 +30,7 @@ What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`)
 - **The list of audiobook jobs is small:** it was sent whole with every change and every percent of a conversion – about 2 MB with 200 finished jobs, on a phone too. It now holds what is open and the 25 finished last (*Show more* brings the others), without the hits and files only an opened job shows; a running conversion sends just its numbers. In a test with 200 finished books that is 27 KB instead of 1.7 MB. All longer answers of the server are sent compressed as well. What is open now stands above what is finished.
 
 ### Fixed
+- **Leaving a page while it is still loading no longer causes a script error.**
 - **A match chosen by hand stays chosen:** the book no longer returns to the *Match* tile right after filing because of a missing ASIN, another length, year or narrator – also when a restart came in between.
 - **"Fine as it is" goes along:** matching a book anew no longer forgets it. A book deleted or replaced as a duplicate takes these decisions with it, so another book at the same place does not inherit them.
 - **A library check started while one is running** is no longer dropped: it looks once more at what came in between.
