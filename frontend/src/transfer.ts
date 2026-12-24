@@ -17,8 +17,11 @@ function initTransfer(): void {
     try { data = JSON.parse(await file.text()); } catch { toast(t("Das ist keine Hörwerk-Exportdatei"), true); return; }
     if (!(await confirmBox(t("Die Einstellungen und Quellen aus „{name}“ übernehmen? Gleiche Einstellungen werden überschrieben.", { name: file.name }), t("Importieren")))) return;
     try {
-      const res = await api<{ settings: number; indexers: number }>("POST", "/api/settings/import", data);
-      toast(t("Übernommen: {n} Einstellungen, {m} Indexer", { n: res.settings, m: res.indexers }));
+      const res = await api<{ settings: number; indexers: number; refused: { message: string }[] }>("POST", "/api/settings/import", data);
+      const taken = t("Übernommen: {n} Einstellungen, {m} Indexer", { n: res.settings, m: res.indexers });
+      // what this server cannot take stays on the screen until it was read
+      if (res.refused.length) await confirmBox(`${taken}. ${t("Nicht übernommen: {list}", { list: res.refused.map((r) => r.message).join(" · ") })}`);
+      else toast(taken);
       window.setTimeout(() => window.location.reload(), 1200);
     } catch (e) { toast(errMsg(e), true); }
   });

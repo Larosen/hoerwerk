@@ -52,7 +52,7 @@ what the inbox is made for: put the folder in as it is.
 
 Audiobooks you own – say ripped from CD – can be uploaded right in the browser: *Audiobooks → Inbox → **Upload***.
 Drag in or choose one folder per audiobook, ideally "Author – Title", sub-folders `CD1`, `CD2` … welcome; single files
-work too (then enter the name). Hörwerk takes audio files, covers, cue sheets and `chapters.txt`/`metadata.yml`;
+work too (then enter the name). Characters a Windows share cannot hold (`? : * " < > |`) are replaced in names. Hörwerk takes audio files, covers, cue sheets and `chapters.txt`/`metadata.yml`;
 everything else is skipped. The **content** is checked too: an `.exe`, a PDF, an archive or a script renamed to `.mp3`
 is refused.
 
@@ -141,6 +141,11 @@ cleanup of `desc.txt`/`reader.txt`) – including older MP3 folders, recognised
 by ASIN, tags or the folder structure. If a new book is already there (same ASIN, same author + title or same
 series + volume), you decide: **Discard**, **Replace old** (the old version moves to `_ersetzt` in the inbox) or
 **File additionally**. `DUPLICATES=skip` or `keep` decides automatically.
+
+A scan never forgets books because the storage is away for a moment: a library folder that is missing or cannot be read
+changes nothing, what lies in a folder that cannot be read stays as it was, and a library of ten or more books of which
+a tenth at most is left is taken for "not mounted". The settings say so; if it really is meant to be like that, press
+"Scan now" twice. A book that is ready meanwhile waits: it is filed as soon as the library is back.
 
 The check is tolerant on purpose: the narrator in the artist tag, "Author - Title" album tags, "Author - Title" folder
 names and release names without the author (for titles of two words or more) all still match. In **Search**, a

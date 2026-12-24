@@ -218,6 +218,10 @@ pub async fn folders_move(app: Arc<App>, req: Req, _: HashMap<String, String>) -
     let Some(wanted) = wanted.filter(|w| !w.is_empty()) else {
         return error(400, t("Kein Hörbuch angegeben", &[]));
     };
+    let a = app.clone();
+    if !blocking(move || a.library.reachable()).await {
+        return error(503, t("Die Bibliothek ist gerade nicht erreichbar", &[]));
+    }
     let by = crate::batch::By {
         user: req.user_name(),
         ip: req.ip.clone(),
@@ -269,13 +273,12 @@ pub async fn cover(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply
 }
 
 pub async fn scan(app: Arc<App>, _: Req, _: HashMap<String, String>) -> Reply {
-    tokio::task::spawn_blocking(move || {
-        if let Err(e) = app.library.scan() {
-            text::error(
-                "Bibliothek",
-                &t("Bibliothek konnte nicht eingelesen werden: {error}", &[("error", &e)]),
-            );
-        }
+    tokio::task::spawn_blocking(move || match app.library.scan_by_hand() {
+        Ok(_) => thumbs::warm(&app),
+        Err(e) => text::error(
+            "Bibliothek",
+            &t("Bibliothek konnte nicht eingelesen werden: {error}", &[("error", &e)]),
+        ),
     });
     json_reply(json!({"ok": true}))
 }

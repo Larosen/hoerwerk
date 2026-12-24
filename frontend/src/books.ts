@@ -884,6 +884,11 @@ function renderLibraryStats(st: LibraryStats): void {
     el("div", { class: "kv" }, el("span", {}, t("Hörbücher")),
       el("span", {}, st.scanning ? t("Wird eingelesen …") : `${st.books}` + (st.other ? " " + t("(davon {n} als MP3 & Co.)", { n: st.other }) : "")), el("span", {})),
     el("div", { class: "kv" }, el("span", {}, t("Eingelesen")), el("span", {}, fmtAgo(st.last_scan)), el("span", {})),
+    // the last scan changed nothing, or could not read everything: say so where the scan is started
+    st.error ? el("div", { class: "load-error", role: "alert" }, st.error) : "",
+    !st.error && st.unreadable ? el("div", { class: "load-error", role: "status" }, plural(st.unreadable,
+      t("1 Ordner war nicht lesbar – seine Hörbücher bleiben, wie sie waren."),
+      t("{n} Ordner waren nicht lesbar – die Hörbücher dort bleiben, wie sie waren.", { n: st.unreadable }))) : "",
     el("div", { class: "muted small" }, t("Neue Funde werden mit der Bibliothek abgeglichen – in der Suche und vor dem Ablegen.")));
 }
 
@@ -1068,7 +1073,10 @@ function bookCard(j: AudiobookJob): HTMLLIElement {
       el("div", { class: "row gap wrap" },
         el("button", { class: "btn small primary", onclick: () => decideConflict(j, "wrong-release") }, t("Verwerfen – löschen und sperren")),
         el("button", { class: "btn small", onclick: () => decideConflict(j, "keep") }, t("Behalten – als das Hörbuch einordnen, das es ist")))));
-  } else if (j.hints?.request_id && j.status !== "done" && j.origin === "inbox") {
+  } else if (j.hints?.request_id && j.taken && !isActive(j.status)) {
+    // filed for a request, taken back and found to be the wrong recording: the book stays here, the request looks further
+    tools.append(wrongEditionButton(j));
+  } else if (j.hints?.request_id && !j.taken && j.status !== "done" && j.origin === "inbox") {
     // downloaded for a request, but not the book that was asked for: away with it, the request looks further
     tools.append(el("button", {
       class: "btn small ghost danger", title: t("Nicht das angefragte Hörbuch: Import stoppen, Download löschen, die Anfrage sucht weiter"),
@@ -1083,11 +1091,7 @@ function bookCard(j: AudiobookJob): HTMLLIElement {
     tools.append(el("button", {
       class: "btn small", title: t("Falsch erkannt? Hörbuch aus der Bibliothek zurückholen und neu zuordnen"),
       onclick: () => reopenBook(j),
-    }, t("Korrigieren")),
-    el("button", {
-      class: "btn small ghost", title: t("Eine andere Aufnahme als gewünscht (anderer Sprecher, Lesung statt Hörspiel …): neu zuordnen, die Anfrage sucht weiter"),
-      onclick: () => wrongEdition(j),
-    }, t("Falsche Fassung")));
+    }, t("Korrigieren")), wrongEditionButton(j));
   }
   if (!isActive(j.status) && !j.taken) {
     if (forRequest && j.status === "review") {
@@ -1385,6 +1389,7 @@ function fillManual(c: Book): void {
 function prefillSeries(j: AudiobookJob): void {
   const f = $<HTMLFormElement>("#manualForm");
   const before = j.series_before;
+  $("#manualDialog").dataset.series = before || field(f, "series").value ? "1" : "";
   if (!before || field(f, "series").value) return;
   field(f, "series").value = before.series;
   field(f, "series_position").value = before.series_position || "";
@@ -1447,6 +1452,7 @@ async function saveManual(): Promise<void> {
   delete data.link;
   data.base_id = d.dataset.baseId || "";
   const body: Record<string, unknown> = { ...data };
+  if (d.dataset.series && !String(data.series || "").trim()) body.series = null;   // shown and emptied: it belongs to none
   if (d.dataset.keepShown) body.keep_cover = $<HTMLInputElement>("#manualKeepCover").checked;
   note.hidden = true;
   btn.disabled = true;
@@ -1470,6 +1476,13 @@ async function reopenBook(j: AudiobookJob): Promise<void> {
     books.filter = "review"; store.set("bookFilter", "review");
     pollBooks(true);
   } catch (e) { toast(errMsg(e), true); }
+}
+
+function wrongEditionButton(j: AudiobookJob): HTMLElement {
+  return el("button", {
+    class: "btn small ghost", title: t("Eine andere Aufnahme als gewünscht (anderer Sprecher, Lesung statt Hörspiel …): neu zuordnen, die Anfrage sucht weiter"),
+    onclick: () => wrongEdition(j),
+  }, t("Falsche Fassung"));
 }
 
 async function wrongEdition(j: AudiobookJob): Promise<void> {

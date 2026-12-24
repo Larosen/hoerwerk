@@ -19,6 +19,17 @@ class CiTest(unittest.TestCase):
         for path in sorted(WORKFLOWS.glob("*.yml")):
             self.assertNotIn("apt-get install", path.read_text(encoding="utf-8"), path.name)
 
+    def test_the_image_is_clicked_through_in_the_same_parts(self):
+        """The click-through tests run in parts, against the source and against the image: every part in both, and every
+        test in one of them."""
+        text = (WORKFLOWS / "docker.yml").read_text(encoding="utf-8")
+        parts = [m for m in re.findall(r"(?s)\n      matrix:\n(.*?)\n    steps:\n", text) if "- part:" in m]
+        self.assertEqual(len(parts), 2)
+        self.assertEqual(*parts)
+        tags = set(re.findall(r'tag: "(@\w+)"', (WORKFLOWS.parent.parent / "e2e" / "sweep.spec.ts").read_text(encoding="utf-8")))
+        rest = re.search(r'args: --grep-invert "([^"]+)"', parts[0])
+        self.assertEqual(set(rest[1].split("|")), tags, "a tag that no part leaves to another one, or that none runs")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -6,6 +6,7 @@ What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`)
 ## Unreleased
 
 ### Added
+- **Small covers ahead of time:** after a library scan the missing small copies are made quietly, so the first look at a big library does not wait for them.
 - **Keep the series when matching anew:** every hit of a correction has a tick *Keep series: …, volume …* (ticked when the hit names no series), and the own-details form shows the series and volume the book had. *Match anew* for several books no longer takes a sure hit that would drop the series – it waits for you. A book that is only converted stays in its series.
 - **Moving folders goes on in the background:** moving many books shows how far it is, the window can be closed, it goes on after a restart, and books that could not be moved are named at the end.
 - **Folder preview:** books that cannot move come first and say why, and one switch ticks or unticks all the others.
@@ -14,6 +15,8 @@ What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`)
 - **One ASIN on two different books is reported** under *Match*: "True Crime Neuseeland" and "True Crime Neuseeland 2" cannot both be the same title at Audible.
 
 ### Changed
+- **Statistics sizes:** the page takes them from the library index instead of measuring every folder; while the first scan is still counting it says so and fills them in. A size now counts the book's audio files.
+- **The import of settings checks what saving checks:** the public address, debug logging and the rule "Admins need a second factor" behave the same. A field this server cannot take is named after the import; everything else comes in.
 - **Book details without the shop:** when Audible no longer carries a book of your library, the details say so (instead of “could not be loaded just now”) and show description, narrators, year, publisher and length from the files – also when the shop is only unreachable.
 - **A file that cannot be read now stops the book:** it is named at the job instead of being left out quietly (an
   empty 0-byte file counts too). Files that hold nothing but tags, or have no sound and are tiny, are still skipped.
@@ -30,6 +33,37 @@ What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`)
 - **The list of audiobook jobs is small:** it was sent whole with every change and every percent of a conversion – about 2 MB with 200 finished jobs, on a phone too. It now holds what is open and the 25 finished last (*Show more* brings the others), without the hits and files only an opened job shows; a running conversion sends just its numbers. In a test with 200 finished books that is 27 KB instead of 1.7 MB. All longer answers of the server are sent compressed as well. What is open now stands above what is finished.
 
 ### Fixed
+- **A download recognised by the lengths of its tracks no longer stops the whole server** – and again after every restart.
+- **The last copy of a book stays:** a restart while a corrected book is being filed, two converted copies that name each
+  other as the one to keep, a share that drops while tags are written, and corrections begun under 1.4.0 no longer cost a
+  book. A book that is put back waits until another one is filed at its place.
+- **"Try again" after a book could not be put back** asks what it is instead of filing it as "Unbekannt/Unbenannt".
+- **"Wrong release" on a book taken back from the library** no longer deletes a new download of the same name; the request
+  searches on, and the new download gets a job of its own.
+- **Deleting a request really stops its import** and removes the download, as the question says.
+- **"Replace" finds a book whose folder was moved meanwhile,** and a filing that fails no longer takes the old book out of
+  the list until the next scan.
+- **"Fine as it is" stays with the book it was said about,** also when another book is filed at its old place.
+- **Year, genre and publisher of the files are kept** when a book is entered by hand or filed by its tags.
+- **The task "Folders" also finds a Windows short name on the author's folder.**
+- **Sorted by author** also where the first folder is no author ("Div"), volume 99 comes before 100, and "Ö" stands
+  beside "O".
+- **While the library is away, moving and deleting say so** instead of calling the books gone.
+- **Finished and cancelled jobs keep their cover.**
+- **A job that locks itself or runs into a bug fails with a word in the log** instead of standing still and taking the
+  server along.
+- **A storage hiccup no longer empties the library:** a missing or unreadable library folder changes nothing, books in folders that cannot be read stay as they were (with the date they were added), and a library of ten or more books of which hardly any is left is taken for "not mounted". The settings say so; if it really is meant to be like that, press "Scan now" twice. A book that is ready meanwhile waits until the library is back, instead of being filed into the empty mount point.
+- **Statistics with a media server that does not answer:** waited for once instead of once per account, left alone for a moment afterwards, and the last known history is shown with its date. Family members are told about their own server too.
+- **Plex listening time:** a track length that could not be read is asked for again instead of counting as nothing for good.
+- **Statistics:** deleted accounts are no longer counted as accounts; another period or account no longer shows the old numbers under its heading, and a late error of the previous one no longer appears.
+- **A provider that cannot be reached changes nothing:** if reading the user information fails, signing in says so; nobody loses their admin rights and no account is created under a stand-in name.
+- **Guesses at passwords, codes and invitation links are counted one by one,** also when they arrive at the same moment; a family signing in at once is not blocked. A wrong code under *Account* counts like a wrong password.
+- **An empty field is no failed sign-in:** it is marked, and nothing is counted.
+- **"Stay signed in" no longer ends after 30 days** although Hörwerk is used daily.
+- **Live updates end with the session:** after signing out, a new password, disabling an account or changing its role.
+- **Upload:** names with `? : * " < > |` are accepted (those characters are replaced), a folder ending in `.part` is no longer lost, and a refused file says why.
+- **The log page no longer shows lines twice** with debug logging on.
+- **Accounts created by single sign-on can switch their second factor off again** (with a current code).
 - **Leaving a page while it is still loading no longer causes a script error.**
 - **A match chosen by hand stays chosen:** the book no longer returns to the *Match* tile right after filing because of a missing ASIN, another length, year or narrator – also when a restart came in between.
 - **"Fine as it is" goes along:** matching a book anew no longer forgets it. A book deleted or replaced as a duplicate takes these decisions with it, so another book at the same place does not inherit them.

@@ -77,11 +77,29 @@ must never reach a release.
    control that saves at once puts back the stored value when saving fails and shows the error; every text the
    server writes down goes through `t("…")` (so the page can show it in the other language later); outgoing
    requests go through `http::Call`, whose errors are already in words.
-5. **Run the checks CI runs:** `cargo fmt --check`, `cargo clippy --release --all-targets --locked -- -D warnings`,
+5. **Run the checks CI runs:** `scripts/check.sh` before every push (format, Clippy, types, texts, lint – about a
+   minute), and the tests of what was changed. Altogether CI runs `cargo fmt --check`, `cargo clippy --release --all-targets --locked -- -D warnings`,
    `cargo test`, the contract tests, `python3 tests/test_i18n.py`, `npm run check`, `npm run build`,
    `npx playwright test`. The click-through tests run without internet (a dead proxy in `playwright.config.ts`)
-   and the contract tests without shop lookups, so they never depend on a catalog answering; `HW_LIVE=1 python3 -m
-   unittest test_contract.Internet` (in `contract/`) asks the real shops, and CI does so weekly.
+   and so do the contract tests (`OFFLINE` in `contract/harness.py`), so they never depend on a catalog answering;
+   `HW_LIVE=1 python3 -m unittest test_contract.Internet test_search_live` (in `contract/`) asks the real shops, and CI
+   does so weekly.
+
+### What went wrong before, as rules
+
+- **Nothing that may wait runs on the async workers.** Handlers already run on the blocking pool (`web/mod.rs`); whatever
+  they start for a disk, a lock or another server goes through `web::blocking`.
+- **A lock within an expression lives until the end of the statement.** `slot.say(&slot.lock().name)` locks the job twice
+  and stood the server still. Take the value first. The order is files, list of jobs, one job; `Slot::lock` and
+  `no_job_locked` (`pipeline.rs`) turn a violation into an error a test can see.
+- **Never write back what was read before a network call.** Decisions were undone that way: read, change and write in
+  one step under the database lock (`Requests::update`, `update_prefs`).
+- **An error is not an empty answer.** "Could not be read" and "is not there" lead to different things: a failed look at a
+  folder, a file, a shop or a media server keeps what is known and says so.
+- **The only copy of a book is never deleted by a clean-up.** Files go aside first, are deleted last, and every step can be
+  repeated after a restart ([JOBS.md](JOBS.md)).
+- **A test cleans up after itself or stays in the browser** (`page.route`): the click-through files share one server and
+  run in the order of their names. New tests go into a file of their own per topic, in `contract/` and in `e2e/`.
 
 ## README screenshots
 

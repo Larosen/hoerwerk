@@ -6,6 +6,7 @@ interface LogEntry { id: number; time: number; level: "debug" | "info" | "warn" 
 const logs = {
   entries: [] as LogEntry[],
   last: 0,
+  asked: 0,                                      // counts the fresh starts: answers from before one are dropped
   level: "info",
   window: 60,                                    // minutes shown (0 = everything the server still has)
   timer: undefined as number | undefined,
@@ -33,17 +34,20 @@ function fmtLogTime(ts: number): string {
 
 async function loadLogs(reset = false): Promise<void> {
   if (reset) {
-    logs.entries = []; logs.last = 0;
+    logs.entries = []; logs.last = 0; logs.asked++;
     // another level: the lines of the one before must not stand under it while the new ones are on their way
     $("#logView").replaceChildren(el("div", { class: "muted log-empty" }, t("Lade …")));
   }
+  const asked = logs.asked;
   try {
     const res = await api<{ entries: LogEntry[]; last: number }>("GET",
-      `/api/logs?after=${logs.last}&level=${encodeURIComponent(logs.level)}`, undefined, { key: "logs" });     // an older answer is dropped
-    logs.entries = logs.entries.concat(res.entries).slice(-3000);
+      `/api/logs?after=${logs.last}&level=${encodeURIComponent(logs.level)}`);
+    if (asked !== logs.asked) return;            // the page started over meanwhile (another level)
+    const fresh = res.entries.filter((e) => e.id > logs.last);   // two requests may have asked for the same
+    logs.entries = logs.entries.concat(fresh).slice(-3000);
     logs.last = res.last;
-    if (reset || res.entries.length) renderLogs();
-  } catch (e) { if (!isSuperseded(e)) $("#logView").textContent = errMsg(e); }
+    if (reset || fresh.length) renderLogs();
+  } catch (e) { if (asked === logs.asked) $("#logView").textContent = errMsg(e); }
 }
 
 function renderLogs(): void {

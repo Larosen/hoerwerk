@@ -33,12 +33,13 @@ pub async fn mine(app: Arc<App>, req: Req, _: Params) -> Reply {
 
 /// Sign in to Audiobookshelf once – wrong passwords count on the same brake as Hörwerk's login.
 pub async fn link_abs(app: Arc<App>, req: Req, _: Params) -> Reply {
-    if app.accounts.blocked(&req.ip) {
+    let (a, ip, name) = (app.clone(), req.ip.clone(), req.user_name());
+    let Ok(attempt) = blocking(move || a.accounts.attempt(&ip, &name)).await else {
         return error(
             429,
             t("Zu viele Fehlversuche – bitte in 15 Minuten erneut versuchen", &[]),
         );
-    }
+    };
     let (a, uid, user, pw) = (
         app.clone(),
         req.user_id(),
@@ -57,7 +58,7 @@ pub async fn link_abs(app: Arc<App>, req: Req, _: Params) -> Reply {
         }
         Err((from_abs, e)) => {
             if from_abs && (e.contains("falsch") || e.contains("wrong")) {
-                app.accounts.fail(&req.ip, &req.user_name());
+                attempt.failed();
                 crate::authlog::event(
                     "login_failed",
                     &[("user", &req.user_name()), ("ip", &req.ip), ("reason", "bad_abs_login")],

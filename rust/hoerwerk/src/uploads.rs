@@ -161,7 +161,23 @@ pub fn check_content(name: &str, head: &[u8], size: u64) -> Res<()> {
 
 fn valid_part(p: &str) -> bool {
     let n = p.chars().count();
-    (1..=200).contains(&n) && !p.chars().any(|c| (c as u32) < 0x20 || "/\\:*?\"<>|".contains(c))
+    (1..=200).contains(&n) && !p.chars().any(|c| (c as u32) < 0x20)
+}
+
+/// A name as it is stored: what a Windows share cannot hold (a ripper writes a title such as "Wer war das?" as it
+/// is) is replaced as in the library's folder names. A name made of nothing else is "-".
+fn stored_name(part: &str, is_file: bool) -> String {
+    if !part.contains(['?', ':', '*', '"', '<', '>', '|']) {
+        return part.to_string();
+    }
+    let (stem, ext) = match part.rfind('.') {
+        Some(i) if is_file => part.split_at(i),
+        _ => (part, ""),
+    };
+    let stem = crate::filing::sanitize(stem);
+    // "_…" and "….": the inbox passes over such names
+    let stem = stem.trim_start_matches(['_', '.', ' ']);
+    format!("{}{ext}", if stem.is_empty() { "-" } else { stem })
 }
 
 /// Path parts of an uploaded file, or an error for anything that could escape or hide.
@@ -183,7 +199,13 @@ pub fn clean_path(rel: &str) -> Res<Vec<String>> {
             ));
         }
     }
-    let name = &parts[parts.len() - 1];
+    let last = parts.len() - 1;
+    let parts: Vec<String> = parts
+        .iter()
+        .enumerate()
+        .map(|(i, p)| stored_name(p, i == last))
+        .collect();
+    let name = &parts[last];
     let ext = ext_of(name);
     let allowed =
         AUDIO_EXTS.contains(&ext.as_str()) || IMAGE_EXTS.contains(&ext.as_str()) || TEXT_EXTS.contains(&ext.as_str());
@@ -212,6 +234,9 @@ struct Session {
     reserved: u64,
     active: usize,
     paths: HashSet<String>,
+    /// stored folder or file (lower case, with its folders) → the name the browser gave: two different names that
+    /// are stored alike must not end up in one
+    names: HashMap<String, String>,
     state: &'static str,
 }
 
@@ -283,6 +308,7 @@ impl Uploads {
                     reserved: 0,
                     active: 0,
                     paths: HashSet::new(),
+                    names: HashMap::new(),
                     state: "open",
                 },
             );
@@ -315,9 +341,10 @@ impl Uploads {
     }
 
     /// One file of the upload, streamed from the request body.
-    pub async fn put(&self, uid: &str, rel: &str, body: Body, length: u64, owner: &str) -> Res<Value> {
+    pub async fn put(&self, uid: &str, rel: &str, body: &mut Body, length: u64, owner: &str) -> Res<Value> {
         self.check_session(uid, owner)?;
-        let parts = clean_path(rel)?;
+        let mut parts = clean_path(rel)?;
+        self.keep_apart(uid, rel, &mut parts);
         if length == 0 || length > MAX_FILE {
             return err(t(
                 "Datei zu groß oder leer: {name}",
@@ -358,6 +385,33 @@ impl Uploads {
             let _ = std::fs::remove_dir_all(self.dir(uid)); // cancelled meanwhile: the last writer tidies up
         }
         result
+    }
+
+    /// Give a part of `parts` a number where another name of this upload already took what it is stored as.
+    fn keep_apart(&self, uid: &str, rel: &str, parts: &mut [String]) {
+        let norm = rel.replace('\\', "/");
+        let given = norm.split('/').filter(|p| !p.is_empty() && *p != ".");
+        let mut all = self.lock();
+        let Some(s) = all.get_mut(uid) else { return };
+        let (last, mut folder) = (parts.len() - 1, String::new());
+        for (i, (part, given)) in parts.iter_mut().zip(given).enumerate() {
+            let given = given.to_lowercase();
+            let (stem, ext) = match part.rfind('.') {
+                Some(dot) if i == last => part.split_at(dot),
+                _ => (part.as_str(), ""),
+            };
+            let (stem, ext) = (stem.to_string(), ext.to_string());
+            let mut n = 2;
+            let key = loop {
+                let key = format!("{folder}/{}", part.to_lowercase());
+                if s.names.entry(key.clone()).or_insert_with(|| given.clone()) == &given {
+                    break key;
+                }
+                *part = format!("{stem} ({n}){ext}");
+                n += 1;
+            };
+            folder = key;
+        }
     }
 
     /// Book a file's size and path before writing – all limits checked in one locked step.
@@ -411,7 +465,7 @@ impl Uploads {
         Ok(())
     }
 
-    async fn write(&self, uid: &str, parts: &[String], target: &Path, mut body: Body, length: u64) -> Res<Value> {
+    async fn write(&self, uid: &str, parts: &[String], target: &Path, body: &mut Body, length: u64) -> Res<Value> {
         let name = &parts[parts.len() - 1];
         {
             // folders are made only while the upload is still open – checked under the lock, so a cancel in
@@ -429,7 +483,7 @@ impl Uploads {
         let mut b = [0u8; 4];
         rand::rng().fill_bytes(&mut b);
         let tmp = PathBuf::from(format!("{}.{}.part", target.display(), hex::encode(b)));
-        let done = self.stream(&tmp, name, &mut body, length).await.and_then(|_| {
+        let done = self.stream(&tmp, name, body, length).await.and_then(|_| {
             let s = self.lock();
             if !s.get(uid).is_some_and(|x| x.state == "open") {
                 return err(t("Upload abgebrochen", &[]));
@@ -542,10 +596,11 @@ impl Uploads {
         names.sort();
         let mut moved = Vec::new();
         for name in names {
-            if name.ends_with(".part") || name == FINISHING {
+            let from = src.join(&name);
+            // ".part": a file of the upload that never got complete – a folder of that name is somebody's book
+            if (name.ends_with(".part") && !from.is_dir()) || name == FINISHING {
                 continue;
             }
-            let from = src.join(&name);
             let mut dest = self.inbox.join(&name);
             let mut n = 2;
             while std::fs::symlink_metadata(&dest).is_ok() {
@@ -675,6 +730,12 @@ mod tests {
         // like Python: a leading "/" is no way out – the path stays inside the upload
         assert_eq!(clean_path("/etc/x.mp3").unwrap(), ["etc", "x.mp3"]);
         assert!(clean_path("A/chapters.txt").is_ok() && clean_path("a\\b\\cover.jpg").is_ok());
+        assert_eq!(
+            clean_path("Die Eule ???/CD: 1/Wo?.mp3").unwrap(),
+            ["Die Eule", "CD - 1", "Wo.mp3"]
+        );
+        assert_eq!(clean_path("?../_?x/??.mp3").err().map(|_| ()), Some(())); // "_…" stays refused
+        assert_eq!(clean_path("?../??.mp3").unwrap(), ["-", "-.mp3"]);
         assert!(check_content("a.mp3", b"ID3\x04rest", 10).is_ok());
         assert!(
             check_content("a.mp3", b"MZ\x90\x00", 10)

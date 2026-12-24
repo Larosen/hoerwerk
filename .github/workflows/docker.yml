@@ -47,7 +47,8 @@ jobs:
             rust/target
           key: cargo-build-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock', 'rust/rust-toolchain.toml') }}
           restore-keys: cargo-build-${{ runner.os }}-
-      - run: cargo build --release --locked -p hoerwerk -p hw-run -p hw-tags
+      # lock-order: a wait that could last for ever fails the test that comes by it (the image is built without)
+      - run: cargo build --release --locked -p hoerwerk -p hw-run -p hw-tags --features hoerwerk/lock-order
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
           name: programs
@@ -83,7 +84,7 @@ jobs:
           restore-keys: cargo-check-${{ runner.os }}-
       - run: cargo fmt --check
       - run: cargo clippy --release --all-targets --locked -- -D warnings
-      - run: cargo test --release --locked
+      - run: cargo test --release --locked --features hoerwerk/lock-order
       - name: Licenses, advisories and sources of every crate
         run: |
           # the cached binary counts only in the pinned version
@@ -198,10 +199,23 @@ jobs:
           HW_LIVE: "1"
         run: python -m unittest test_contract.Internet test_search_live -v
 
-  frontend:
+  # The click-through tests in three parts at the same time – in a row they take a quarter of an hour. A new file under
+  # e2e/ lands in the first part by itself; the tags are explained in e2e/sweep.spec.ts.
+  clicks:
     needs: build
+    name: clicks (${{ matrix.part }})
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: functions
+            args: --grep-invert "@pages|@refusals"
+          - part: pages
+            args: app library sweep --grep-invert @refusals
+          - part: refusals
+            args: sweep --grep @refusals
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
@@ -218,37 +232,44 @@ jobs:
       - run: '"$GITHUB_WORKSPACE/.github/scripts/apt-install.sh" ffmpeg'
       - run: npm ci --ignore-scripts   # no install scripts of packages run (worms like Shai-Hulud spread through them)
       - name: Known vulnerabilities in the npm packages (build and test tools – nothing of it ships)
+        if: matrix.part == 'functions'
         run: npm audit --audit-level=high
       - name: TypeScript (strict, no implicit any)
+        if: matrix.part == 'functions'
         run: npm run check
       - run: npm run build
       - run: npx playwright install --with-deps chromium webkit
       - name: Click-through tests (real server, real ffmpeg; the phone flows also in real WebKit = Safari's engine)
-        run: npx playwright test
+        run: npx playwright test ${{ matrix.args }}
         env:
           PW_WEBKIT: "1"
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
-          name: playwright-report
+          name: playwright-report-${{ matrix.part }}
           path: |
             playwright-report
             test-results
           retention-days: 7
 
-  # The image as shipped (own ffmpeg, compiled UI) – started with the Unraid template's rights
-  # and clicked through with the same tests.
-  image-test:
+  # One result for the three parts, under the name the rules of the repository ask for. It runs in any case: a job that is
+  # skipped would count as passed there.
+  frontend:
+    needs: clicks
+    if: always()
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 5
+    steps:
+      - run: test "${{ needs.clicks.result }}" = success
+
+  # The image as shipped (own ffmpeg, compiled UI): built and scanned once …
+  image-ci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
           persist-credentials: false   # no token left in .git/config for build scripts and packages to read
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7
-        with:
-          node-version: "26"
-          cache: npm
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4
       - name: Today (refreshes the cached apt layer once a day)
         id: day
@@ -268,6 +289,43 @@ jobs:
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD/.trivyignore:/.trivyignore:ro" \
             "$TRIVY" image --scanners vuln --severity CRITICAL,HIGH --ignore-unfixed --ignorefile /.trivyignore \
             --exit-code 1 --no-progress hoerwerk:ci
+      - run: set -o pipefail; docker save hoerwerk:ci | zstd -T0 -3 -o "$RUNNER_TEMP/image.tar.zst"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: image-ci
+          path: ${{ runner.temp }}/image.tar.zst
+          retention-days: 1
+          compression-level: 0
+
+  # … then started with the Unraid template's rights and clicked through with the same tests.
+  image-clicks:
+    needs: image-ci
+    name: image-clicks (${{ matrix.part }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: functions
+            args: --grep-invert "@pages|@refusals"
+          - part: pages
+            args: app library sweep --grep-invert @refusals
+          - part: refusals
+            args: sweep --grep @refusals
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false   # no token left in .git/config for build scripts and packages to read
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with:
+          name: image-ci
+          path: image-ci
+      - run: set -o pipefail; zstd -dc image-ci/image.tar.zst | docker load
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7
+        with:
+          node-version: "26"
+          cache: npm
       - run: '"$GITHUB_WORKSPACE/.github/scripts/apt-install.sh" ffmpeg'
       - run: npm ci --ignore-scripts   # no install scripts of packages run (worms like Shai-Hulud spread through them)
       - run: npx playwright install --with-deps chromium
@@ -288,11 +346,19 @@ jobs:
           docker exec br sh -c 'test -s /licenses/LICENSE && grep -q "LESSER GENERAL PUBLIC" /licenses/FFmpeg-COPYING.LGPLv2.1 \
             && grep -q "^| rustls | " /licenses/THIRD-PARTY-LICENSES.md'
       - name: Click-through tests against the container
-        run: npx playwright test
+        run: npx playwright test ${{ matrix.args }}
         env:
           E2E_URL: http://127.0.0.1:8095
       - if: failure()
         run: docker logs br || echo "(der Container wurde nicht gestartet)"
+
+  image-test:
+    needs: image-clicks
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - run: test "${{ needs.image-clicks.result }}" = success
 
   # The image on a native arm64 runner (Raspberry Pi, Apple-silicon NAS): builds, the ffmpeg jail works there
   # (seccomp for aarch64) and the server answers. Publishing arm64 comes after this has been green.

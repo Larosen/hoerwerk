@@ -128,6 +128,27 @@ const SETTLED_KEY: &str = "library_settled";
 /// what an admin or an uploaded cover settled stays.
 const AUTO_SETTLED_FOR: f64 = 14.0 * 86400.0;
 
+impl Settled {
+    fn to_json(&self) -> Value {
+        json!({"c": self.codes, "w": self.why, "t": self.at, "k": self.chapters, "p": self.folder})
+    }
+
+    fn from_json(v: &Value) -> Self {
+        Settled {
+            chapters: v["k"] == true,
+            folder: v["p"] == true,
+            codes: v["c"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect(),
+            why: v["w"].as_str().unwrap_or("admin").to_string(),
+            at: v["t"].as_f64().unwrap_or(0.0),
+        }
+    }
+}
+
 /// A decision about a book: which findings are settled, by whom ("admin", "cover", "auto") and when.
 #[derive(Clone)]
 struct Settled {
@@ -172,7 +193,8 @@ impl Item {
             || self.count != entry["files"].as_u64().unwrap_or(0)
             || self.files.iter().any(|f| {
                 let name = f.split_once('|').map_or(f.as_str(), |(copy, _)| copy);
-                std::fs::symlink_metadata(folder.join(name)).is_err()
+                // gone – not merely unreadable for a moment (a share that hiccups must not cost the findings)
+                std::fs::symlink_metadata(folder.join(name)).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
             })
     }
 
@@ -240,21 +262,7 @@ impl Health {
         let mut settled = HashMap::new();
         if let Some(map) = db.get(SETTLED_KEY).as_ref().and_then(Value::as_object) {
             for (path, v) in map {
-                settled.insert(
-                    path.clone(),
-                    Settled {
-                        chapters: v["k"] == true,
-                        folder: v["p"] == true,
-                        codes: v["c"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(|x| x.as_str().map(str::to_string))
-                            .collect(),
-                        why: v["w"].as_str().unwrap_or("admin").to_string(),
-                        at: v["t"].as_f64().unwrap_or(0.0),
-                    },
-                );
+                settled.insert(path.clone(), Settled::from_json(v));
             }
         }
         Health {
@@ -383,12 +391,7 @@ impl Health {
         let map: serde_json::Map<String, Value> = self
             .lock_settled()
             .iter()
-            .map(|(p, s)| {
-                (
-                    p.clone(),
-                    json!({"c": s.codes, "w": s.why, "t": s.at, "k": s.chapters, "p": s.folder}),
-                )
-            })
+            .map(|(p, s)| (p.clone(), s.to_json()))
             .collect();
         let _ = db.put(SETTLED_KEY, &Value::Object(map));
     }
@@ -571,30 +574,48 @@ impl Health {
     /// except about the folder, which was the old one. What is decided about `new` already stays. What the tool
     /// settled by itself was about the old match and is looked at again.
     pub fn carry_over(&self, db: &Db, old: &str, new: &str) {
-        if old == new {
+        if old != new {
+            let decided = self.take_settled(db, old);
+            self.give_settled(db, new, &decided, true);
+        }
+    }
+
+    /// What was decided about the book at `rel`, taken away from there – the book leaves the library for a correction.
+    pub fn take_settled(&self, db: &Db, rel: &str) -> Value {
+        let Some(was) = self.lock_settled().remove(rel) else {
+            return Value::Null;
+        };
+        self.save_settled(db);
+        was.to_json()
+    }
+
+    /// … and given to the book at `rel`, on top of what is decided there. `moved`: it is another place than before.
+    pub fn give_settled(&self, db: &Db, rel: &str, decided: &Value, moved: bool) {
+        if decided.is_null() {
             return;
+        }
+        let mut from = Settled::from_json(decided);
+        if moved {
+            from.folder = false;
+            if from.why == "auto" && !from.chapters {
+                return; // the tool's own "nothing to add" is left behind
+            }
         }
         {
             let mut all = self.lock_settled();
-            let Some(mut from) = all.remove(old) else {
-                return;
-            };
-            from.folder = false;
-            // the tool's own "nothing to add" is left behind
-            if from.why != "auto" || from.chapters {
-                if let Some(to) = all.get_mut(new) {
-                    for c in from.codes {
-                        if !to.codes.contains(&c) {
-                            to.codes.push(c);
-                        }
+            if let Some(to) = all.get_mut(rel) {
+                for c in from.codes {
+                    if !to.codes.contains(&c) {
+                        to.codes.push(c);
                     }
-                    to.chapters |= from.chapters;
-                    if to.why == "auto" {
-                        to.why = from.why;
-                    }
-                } else {
-                    all.insert(new.to_string(), from);
                 }
+                to.chapters |= from.chapters;
+                to.folder |= from.folder;
+                if to.why == "auto" {
+                    to.why = from.why;
+                }
+            } else {
+                all.insert(rel.to_string(), from);
             }
         }
         self.save_settled(db);
@@ -786,11 +807,9 @@ impl Health {
             .into_iter()
             .filter(|e| {
                 let p = e["path"].as_str().unwrap_or("");
-                !p.is_empty()
-                    && self
-                        .lock()
-                        .get(p)
-                        .is_none_or(|i| i.outdated(e, &app.cfg.library.join(p)))
+                // (looked at without the lock: a share that hangs would hold up the library page)
+                let known = self.lock().get(p).cloned();
+                !p.is_empty() && known.is_none_or(|i| i.outdated(e, &app.cfg.library.join(p)))
             })
             .collect();
         todo.sort_by(|a, b| a["path"].as_str().cmp(&b["path"].as_str()));
@@ -1088,6 +1107,30 @@ mod tests {
         assert_eq!(item.effective(&HashMap::new(), &[]).1, ["no_asin", "no_cover"]);
         item.other = true; // found at the national library or Apple Music: not an Audible book
         assert_eq!(item.effective(&HashMap::new(), &[]).1, ["no_cover"]);
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_examined_is_not_a_changed_book() {
+        let dir = std::env::temp_dir().join(format!("hw-outdated-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // the folder has turned into a link to itself: every look inside is an error, not "not found"
+        let folder = dir.join("Buch");
+        std::os::unix::fs::symlink("Buch", &folder).unwrap();
+        let mut item = Item {
+            mtime: 1.0,
+            count: 1,
+            score: 90,
+            issues: Vec::new(),
+            asin: String::new(),
+            duration: 0.0,
+            other: false,
+            files: vec!["rest.txt".into()],
+        };
+        let entry = serde_json::json!({"mtime": 1.0, "files": 1});
+        assert!(!item.outdated(&entry, &folder));
+        item.files = vec!["weg.txt".into()];
+        assert!(item.outdated(&entry, &dir));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

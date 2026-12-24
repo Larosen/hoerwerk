@@ -6,6 +6,9 @@ import { devices, expect, test, type Browser, type Page } from "@playwright/test
 // visible field and button named and every picture loaded – and every settings form has to keep what was typed, say
 // what went wrong and claim nothing when an action of the settings fails. It runs on whatever the other files left behind (a library,
 // accounts, requests), so it asserts nothing about the data itself.
+//
+// CI runs the click-through tests in three parts at the same time (.github/workflows/docker.yml): @pages after the files
+// that leave a library behind, @refusals alone, and everything else.
 
 declare function recorded(text: string): string;    // core.ts, in the page
 
@@ -164,7 +167,7 @@ async function ensureFamily(page: Page): Promise<void> {
   familyMade = true;
 }
 
-test("Rundgang: jede Seite als Admin – breit, schmal und am Handy – ohne Fehler, Überbreite oder Lücken", async ({ browser }) => {
+test("Rundgang: jede Seite als Admin – breit, schmal und am Handy – ohne Fehler, Überbreite oder Lücken", { tag: "@pages" }, async ({ browser }) => {
   test.setTimeout(300_000);
   const found: string[] = [];
   for (const [label, options] of [["wide", WIDE], ["1024", SMALL_DESKTOP], ["phone", PHONE]] as const) {
@@ -178,7 +181,7 @@ test("Rundgang: jede Seite als Admin – breit, schmal und am Handy – ohne Feh
   expect(found).toEqual([]);
 });
 
-test("Rundgang: jede Seite als Familienkonto, breit und am Handy", async ({ browser }) => {
+test("Rundgang: jede Seite als Familienkonto, breit und am Handy", { tag: "@pages" }, async ({ browser }) => {
   test.setTimeout(180_000);
   const found: string[] = [];
   const admin = await signIn(browser, ADMIN, WIDE);
@@ -200,7 +203,7 @@ test("Rundgang: jede Seite als Familienkonto, breit und am Handy", async ({ brow
   expect(found).toEqual([]);
 });
 
-test("Rundgang auf Englisch: kein deutscher Rest, keine Lücken", async ({ browser }) => {
+test("Rundgang auf Englisch: kein deutscher Rest, keine Lücken", { tag: "@pages" }, async ({ browser }) => {
   test.setTimeout(300_000);
   const found: string[] = [];
   const admin = await signIn(browser, ADMIN, WIDE);
@@ -231,7 +234,7 @@ test("Rundgang auf Englisch: kein deutscher Rest, keine Lücken", async ({ brows
   expect(found).toEqual([]);
 });
 
-test("Menü an den Umbruchstellen: alle Punkte untereinander, linksbündig und 40 px hoch", async ({ browser }) => {
+test("Menü an den Umbruchstellen: alle Punkte untereinander, linksbündig und 40 px hoch", { tag: "@pages" }, async ({ browser }) => {
   // a smaller window, a split screen, a tablet held upright: the sidebar starts at 780 px
   for (const width of [780, 834, 900]) {
     for (const who of [ADMIN, FAMILY]) {
@@ -252,7 +255,7 @@ test("Menü an den Umbruchstellen: alle Punkte untereinander, linksbündig und 4
   }
 });
 
-test("Rundgang im Dunkeln: jede Seite ohne Fehler", async ({ browser }) => {
+test("Rundgang im Dunkeln: jede Seite ohne Fehler", { tag: "@pages" }, async ({ browser }) => {
   test.setTimeout(180_000);
   const { ctx, page, problems, quiet } = await signIn(browser, ADMIN, { ...WIDE, colorScheme: "dark" });
   const found = await sweep(page, ADMIN_PAGES, { problems, quiet }, "admin dark");
@@ -268,7 +271,7 @@ function another(type: string, value: string): string {
   return `${value}x`.slice(0, 60);
 }
 
-test("Speichern schlägt fehl: jede Aktion der Einstellungen behält die Eingabe, sagt es und meldet keinen Erfolg", async ({ browser }) => {
+test("Speichern schlägt fehl: jede Aktion der Einstellungen behält die Eingabe, sagt es und meldet keinen Erfolg", { tag: "@refusals" }, async ({ browser }) => {
   test.setTimeout(600_000);
   const { ctx, page, problems, quiet } = await signIn(browser, ADMIN, WIDE);
   const MESSAGE = "Prüffehler: der Server hat nicht gespeichert";
@@ -344,7 +347,7 @@ test("Speichern schlägt fehl: jede Aktion der Einstellungen behält die Eingabe
   expect(problems.filter((p) => !p.includes("500") && !p.includes(MESSAGE))).toEqual([]);
 });
 
-test("Sofort gespeicherte Schalter: schlägt das Speichern fehl, zeigen sie wieder den alten Stand und sagen es", async ({ browser }) => {
+test("Sofort gespeicherte Schalter: schlägt das Speichern fehl, zeigen sie wieder den alten Stand und sagen es", { tag: "@refusals" }, async ({ browser }) => {
   test.setTimeout(600_000);
   const { ctx, page, problems, quiet } = await signIn(browser, ADMIN, WIDE);
   const MESSAGE = "Prüffehler: der Server hat nicht gespeichert";
@@ -423,7 +426,7 @@ test("Sofort gespeicherte Schalter: schlägt das Speichern fehl, zeigen sie wied
   expect(problems.filter((p) => !p.includes("500") && !p.includes(MESSAGE))).toEqual([]);
 });
 
-test("Lesezeichen: jede Seite führt über die Anmeldung genau dorthin zurück", async ({ browser }) => {
+test("Lesezeichen: jede Seite führt über die Anmeldung genau dorthin zurück", { tag: "@pages" }, async ({ browser }) => {
   test.setTimeout(300_000);
   const admin = await signIn(browser, ADMIN, WIDE);
   const users = await (await admin.page.request.get("/api/users")).json() as { users: { id: number }[] };
@@ -446,7 +449,7 @@ test("Lesezeichen: jede Seite führt über die Anmeldung genau dorthin zurück",
   expect(found).toEqual([]);
 });
 
-test("Server scheitert beim Laden: keine Seite lädt ewig, behauptet Falsches oder schweigt", async ({ browser }) => {
+test("Server scheitert beim Laden: keine Seite lädt ewig, behauptet Falsches oder schweigt", { tag: "@refusals" }, async ({ browser }) => {
   test.setTimeout(300_000);
   const { ctx, page, problems, quiet } = await signIn(browser, ADMIN, WIDE);
   const MESSAGE = "Prüffehler: der Server konnte nicht liefern";
@@ -500,7 +503,7 @@ test("Server scheitert beim Laden: keine Seite lädt ewig, behauptet Falsches od
   expect(problems.filter((p) => !p.includes("500") && !p.includes(MESSAGE))).toEqual([]);
 });
 
-test("Rundgang durch die Vorschau „Ordner verschieben“: breit und am Handy, deutsch und englisch", async ({ browser }) => {
+test("Rundgang durch die Vorschau „Ordner verschieben“: breit und am Handy, deutsch und englisch", { tag: "@pages" }, async ({ browser }) => {
   const long = "Ein sehr langer Autorenname, Und Noch Ein Name - Übersetzer/Eine lange Reihe mit vielen Wörtern/01 - Ein Titel, der nicht enden will";
   const items = [
     { path: long, target: "Ein sehr langer Autorenname/Ein Titel", title: "Ein Titel", reasons: ["translator"], conflict: null },
