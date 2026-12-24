@@ -1102,11 +1102,14 @@ for (const btn of document.querySelectorAll<HTMLElement>("dialog [data-close]"))
 // It does what the window's own "Abbrechen"/"Schließen" does (e.g. stops a running upload).
 for (const d of document.querySelectorAll<HTMLDialogElement>("dialog")) {
   const x = el("button", { type: "button", class: "dialog-x", title: t("Schließen"), "aria-label": t("Schließen") }, icon("x"));
-  x.addEventListener("click", () => {
-    const own = d.querySelector<HTMLButtonElement>("#uploadCancel, [data-close], button[value=cancel]");
-    if (own) own.click(); else d.close("cancel");
-  });
+  x.addEventListener("click", () => dismiss(d));
   d.prepend(x);
+}
+
+/** Close a window the way its own "Abbrechen"/"Schließen" does. */
+function dismiss(d: HTMLDialogElement): void {
+  const own = d.querySelector<HTMLButtonElement>("#uploadCancel, [data-close], button[value=cancel]");
+  if (own) own.click(); else d.close("cancel");
 }
 
 // ------------------------------------------------------------------------- //
@@ -1155,15 +1158,16 @@ function attachPasswordRules(input: HTMLInputElement, name: () => string = () =>
 // on iOS, where overflow: hidden alone does not), and taken back to the same spot when the last one closes.
 const scrollLock = { on: false, y: 0 };
 
-function popupOpen(): boolean {
-  if (document.querySelector("dialog[open]:modal")) return true;
+/** What lies over the page: the book sheet and the open dialogs. */
+function openPopups(): HTMLElement[] {
   // the book details are a sheet with a scrim only on narrow screens; on wide ones a column beside the page
   const scrim = document.getElementById("detailScrim");
-  return !!scrim && !scrim.hidden && getComputedStyle(scrim).display !== "none";
+  const sheet = scrim && !scrim.hidden && getComputedStyle(scrim).display !== "none" ? [$("#bookDetail")] : [];
+  return [...sheet, ...document.querySelectorAll<HTMLElement>("dialog[open]:modal")];
 }
 
 function syncScrollLock(): void {
-  const want = popupOpen();
+  const want = openPopups().length > 0;
   if (want === scrollLock.on) return;
   scrollLock.on = want;
   const b = document.body.style;

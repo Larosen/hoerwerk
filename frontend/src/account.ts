@@ -368,7 +368,8 @@ async function logout(): Promise<void> {
 async function beginTotpSetup(box: HTMLElement, proof?: { password?: string; code: string }): Promise<void> {
   try {
     const s = await api<{ secret: string; uri: string }>("POST", "/api/auth/totp/setup", proof);
-    const code = el("input", { inputmode: "numeric", placeholder: t("Code aus der App"), maxlength: "7", autocomplete: "one-time-code", class: "code" });
+    const code = el("input", { inputmode: "numeric", placeholder: t("6 Ziffern"), "aria-label": t("Code aus der App"), maxlength: "7",
+      autocomplete: "one-time-code", class: "code" });
     box.replaceChildren(
       el("p", { class: "small" }, t("In der Authenticator-App ein Konto hinzufügen – auf dem Handy über den Link, sonst den Schlüssel abtippen:")),
       el("p", {}, el("a", { href: s.uri }, t("In der App öffnen")), " · ", el("code", { class: "secret" }, s.secret.replace(/(.{4})/g, "$1 ").trim())),
@@ -635,7 +636,7 @@ function deleteUser(u: UserInfo): Promise<void> {
       try {
         const res = await api<{ requests: number; books: number }>("DELETE", `/api/users/${u.id}?${q}`);
         toast(res.requests || res.books
-          ? t("Konto {name} gelöscht – mit {requests} Anfragen und {books} Hörbüchern", { name: u.name, requests: res.requests, books: res.books })
+          ? t("Konto {name} gelöscht – Anfragen: {requests}, Hörbücher: {books}", { name: u.name, requests: res.requests, books: res.books })
           : t("Konto {name} gelöscht", { name: u.name }));
         done();
         loadUsers();

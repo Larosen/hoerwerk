@@ -71,7 +71,7 @@ test("Import: was dieser Server nicht übernehmen kann, bleibt auf dem Schirm, b
   await page.locator("#importFile").setInputFiles({ name: "umzug.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(file)) });
   const dialog = page.locator("#confirmDialog[open]");
   await dialog.locator("button[value=ok]").click();                              // "Importieren"
-  await expect(dialog.locator("#confirmText")).toContainText("Übernommen: 1 Einstellungen, 0 Indexer. Nicht übernommen: Zuerst für das eigene Konto");
+  await expect(dialog.locator("#confirmText")).toContainText("Übernommen – Einstellungen: 1, Indexer: 0. Nicht übernommen: Zuerst für das eigene Konto");
   const reloaded = page.waitForEvent("load");
   await dialog.locator("button[value=ok]").click();
   await reloaded;
