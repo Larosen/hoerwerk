@@ -2,8 +2,6 @@
 //! Admins see every account and the totals; everyone else their own numbers and the family's totals.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
 use serde_json::{Value, json};
 
@@ -22,10 +20,7 @@ pub fn period_days(period: &str) -> Option<Option<i64>> {
     }
 }
 
-#[derive(Default)]
-pub struct Stats {
-    sizes: Mutex<HashMap<PathBuf, (crate::media::Stamp, u64)>>,
-}
+pub struct Stats;
 
 #[derive(Clone)]
 struct Acc {
@@ -35,6 +30,8 @@ struct Acc {
     n: BTreeMap<&'static str, i64>,
     wait: Vec<f64>,
     last: Option<f64>,
+    /// a size is still being counted: "bytes" is not all
+    pending: bool,
     genres: Vec<(String, i64)>,
 }
 
@@ -62,6 +59,7 @@ impl Acc {
             n: COUNTERS.iter().map(|k| (*k, 0)).collect(),
             wait: Vec::new(),
             last: None,
+            pending: false,
             genres: Vec::new(),
         }
     }
@@ -91,6 +89,7 @@ impl Acc {
             out.insert(k.to_string(), json!(self.n[k]));
         }
         out.insert("last".into(), json!(self.last));
+        out.insert("bytes_pending".into(), json!(self.pending));
         out.insert(
             "wait_median".into(),
             if self.wait.is_empty() {
@@ -166,47 +165,23 @@ fn months(ts: f64) -> Vec<String> {
 }
 
 impl Stats {
-    fn folder(&self, app: &App, req_path: &str, book: &Value) -> Option<PathBuf> {
-        let root = &app.library.root;
-        if root.as_os_str().is_empty() {
-            return None;
+    /// Bytes of a requested book, as the library index knows them (filing and the scan note them: the page does
+    /// not go to the disk). None: not counted yet; 0: not in the library.
+    pub fn size(&self, app: &App, req_path: &str, book: &Value) -> Option<u64> {
+        let filed = std::path::Path::new(req_path);
+        let filed = [&app.library.root, &app.cfg.library]
+            .into_iter()
+            .find_map(|root| filed.strip_prefix(root).ok())
+            .and_then(|rel| app.library.entry(&rel.display().to_string()));
+        let entry = filed.or_else(|| {
+            let found = app.library.find(book);
+            let path = found.first()?["path"].as_str().filter(|p| *p != ".")?;
+            app.library.entry(path)
+        });
+        match entry {
+            Some(e) => e["bytes"].as_u64(),
+            None => Some(0),
         }
-        let mut candidates: Vec<PathBuf> = Vec::new();
-        if !req_path.is_empty() {
-            candidates.push(PathBuf::from(req_path));
-        }
-        if let Some(e) = app.library.find(book).first()
-            && let Some(p) = e["path"].as_str().filter(|p| !p.is_empty())
-        {
-            candidates.push(root.join(p));
-        }
-        candidates.into_iter().find_map(|p| {
-            let real = std::fs::canonicalize(&p).ok()?;
-            (real.starts_with(root) && real != *root && real.is_dir()).then_some(real)
-        })
-    }
-
-    /// Bytes of a book folder (cached per folder and change).
-    pub fn size(&self, app: &App, req_path: &str, book: &Value) -> u64 {
-        let Some(folder) = self.folder(app, req_path, book) else {
-            return 0;
-        };
-        // by the folder's stamp: a reworked book keeps its date, not its status-change time
-        let Some(mtime) = crate::media::stamp(&folder) else {
-            return 0;
-        };
-        if let Some((m, s)) = self.sizes.lock().unwrap_or_else(|p| p.into_inner()).get(&folder)
-            && *m == mtime
-        {
-            return *s;
-        }
-        let total = dir_size(&folder);
-        let mut c = self.sizes.lock().unwrap_or_else(|p| p.into_inner());
-        if c.len() > 5000 {
-            c.clear();
-        }
-        c.insert(folder, (mtime, total));
-        total
     }
 
     pub fn summary(&self, app: &App, period: &str) -> Option<Value> {
@@ -274,10 +249,11 @@ impl Stats {
                 }
             }
             if row.status == "available" {
-                let size = self.size(app, row.data["path"].as_str().unwrap_or(""), &row.book) as i64;
+                let size = self.size(app, row.data["path"].as_str().unwrap_or(""), &row.book);
                 let wait = (row.updated - row.created).max(0.0);
                 for s in [users.get_mut(&uid).expect("present"), &mut total] {
-                    s.add("bytes", size);
+                    s.add("bytes", size.unwrap_or(0) as i64);
+                    s.pending |= size.is_none();
                     s.wait.push(wait);
                 }
             }
@@ -432,7 +408,7 @@ impl Stats {
             .collect();
         Some(
             json!({"scope": "own", "period": s["period"], "since": s["since"], "me": me, "total": s["total"],
-                    "accounts": s["users"].as_array().map_or(0, |u| u.iter().filter(|x| x["listener"].is_null()).count()),
+                    "accounts": app.accounts.list(&app.db).len(),
                     "listen": s["listen"], "listen_months": s["listen_months"], "listen_genres": s["listen_genres"], "months": months,
                     "library_books": s["library_books"]}),
         )
@@ -459,7 +435,7 @@ impl Stats {
                    "series": b["series"], "series_position": b["series_position"], "cover_url": b["cover_url"],
                    "language": b["language"], "runtime_min": b["runtime_min"].as_f64().map(|f| f as i64).unwrap_or(0),
                    "status": r.status, "created": r.created, "updated": r.updated, "group": r.data["group"]["title"],
-                   "bytes": if r.status == "available" { self.size(app, r.data["path"].as_str().unwrap_or(""), b) } else { 0 }})
+                   "bytes": if r.status == "available" { self.size(app, r.data["path"].as_str().unwrap_or(""), b) } else { Some(0) }})
         })
         .collect();
         let months = user
@@ -511,23 +487,4 @@ fn count(s: &mut Acc, row: &Row, minutes: i64) {
     {
         s.genre(crate::audible::canonical_genre(g));
     }
-}
-
-fn dir_size(folder: &Path) -> u64 {
-    let mut total = 0;
-    let mut stack = vec![folder.to_path_buf()];
-    while let Some(d) = stack.pop() {
-        let Ok(rd) = std::fs::read_dir(&d) else { continue };
-        for e in rd.flatten() {
-            let Ok(ft) = e.file_type() else { continue };
-            if ft.is_dir() {
-                stack.push(e.path());
-            } else if ft.is_symlink() && e.path().is_dir() {
-                // os.walk lists a linked folder as a folder and does not follow it
-            } else if let Ok(m) = std::fs::symlink_metadata(e.path()) {
-                total += m.len();
-            }
-        }
-    }
-    total
 }

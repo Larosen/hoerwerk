@@ -5,7 +5,9 @@
 use std::collections::HashSet;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use axum::http::StatusCode;
 use bytes::Bytes;
@@ -63,17 +65,32 @@ pub struct Ask {
     pub if_none_match: String,
 }
 
+/// Where a book's picture may come from, best first (true: inside an audio file).
+fn sources(folder: &Path) -> impl Iterator<Item = (PathBuf, bool)> + '_ {
+    let files = COVER_FILES
+        .iter()
+        .map(|n| (folder.join(n), false))
+        .filter(|(p, _)| media::is_regular(p));
+    let audio = std::iter::once_with(|| media::collect_audio(folder).into_iter().next())
+        .flatten()
+        .map(|f| (folder.join(f), true));
+    files.chain(audio)
+}
+
+/// The picture inside `file`, or the file itself – as far as it is one that may be sent.
+fn original(file: &Path, embedded: bool) -> Option<Vec<u8>> {
+    let data = if embedded {
+        media::embedded_cover(file)
+    } else {
+        std::fs::read(file).ok()
+    };
+    data.filter(|d| d.len() as u64 <= MAX_COVER && media::image_type(d).is_some())
+}
+
 /// The book's picture: a cover file of its folder, else the one inside its first audio file (as always). Blocks.
 pub fn picture(app: &App, ask: &Ask) -> Reply {
     let cache = cache_control(app, ask);
-    let files = COVER_FILES
-        .iter()
-        .map(|n| (ask.folder.join(n), false))
-        .filter(|(p, _)| media::is_regular(p));
-    let audio = std::iter::once_with(|| media::collect_audio(&ask.folder).into_iter().next())
-        .flatten()
-        .map(|f| (ask.folder.join(f), true));
-    for (file, embedded) in files.chain(audio) {
+    for (file, embedded) in sources(&ask.folder) {
         let Some(stamp) = media::stamp(&file) else { continue };
         if !embedded && stamp.1 > MAX_COVER {
             continue;
@@ -97,14 +114,7 @@ pub fn picture(app: &App, ask: &Ask) -> Reply {
                 headers(cache, Some(&etag)),
             );
         }
-        let original = || {
-            let data = if embedded {
-                media::embedded_cover(&file)
-            } else {
-                std::fs::read(&file).ok()
-            };
-            data.filter(|d| d.len() as u64 <= MAX_COVER && media::image_type(d).is_some())
-        };
+        let original = || original(&file, embedded);
         let found = match ask.width {
             None => original().map(|d| (d, true)),
             Some(w) => made(&app.cfg.config_dir.join("thumbs"), &key, w, original),
@@ -122,6 +132,70 @@ pub fn picture(app: &App, ask: &Ask) -> Reply {
         return Reply::Raw(StatusCode::OK, ctype, Bytes::from(data), h);
     }
     error(404, t("Kein Cover", &[]))
+}
+
+/// Between two copies made ahead.
+const BREATHER: Duration = Duration::from_millis(100);
+
+/// The list-size copies that are still missing are made after a scan, so that the first look at a big library does
+/// not wait for them: one at a time, never while books are processed or somebody's cover is being made.
+pub fn warm(app: &Arc<App>) {
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    if RUNNING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    let started = std::thread::Builder::new().name("thumbs".into()).spawn(move || {
+        let mut books = app.library.paths();
+        books.sort();
+        for rel in books {
+            if app.stopping() {
+                break;
+            }
+            // the loose files of the library's own folder have no cover address; no picture: nothing to do
+            if rel != "." && app.library.entry(&rel).is_some_and(|e| e["cover"] == true) {
+                warm_one(&app, &rel);
+            }
+        }
+        RUNNING.store(false, Ordering::SeqCst);
+    });
+    if started.is_err() {
+        RUNNING.store(false, Ordering::SeqCst);
+    }
+}
+
+fn warm_one(app: &App, rel: &str) {
+    // pictures that could not be made small are not tried again after every scan
+    static TRIED: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+    let Ok(folder) = std::fs::canonicalize(app.library.root.join(rel)) else {
+        return;
+    };
+    let dir = app.cfg.config_dir.join("thumbs");
+    for (file, embedded) in sources(&folder) {
+        let Some(stamp) = media::stamp(&file) else { continue };
+        if !embedded && stamp.1 > MAX_COVER {
+            continue;
+        }
+        let key = key(rel, &file, stamp, Some(LIST_WIDTH));
+        if dir.join(&key).is_file() || locked(&TRIED).get_or_insert_with(HashSet::new).contains(&key) {
+            return;
+        }
+        while app.pipeline.busy() || *locked(&AT_WORK) > 0 {
+            if app.stopping() {
+                return;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        let found = made(&dir, &key, LIST_WIDTH, || original(&file, embedded));
+        std::thread::sleep(BREATHER);
+        if let Some((_, small)) = found {
+            if !small {
+                crate::text::debug("Cover", &format!("{}: nicht verkleinert", file.display()));
+                locked(&TRIED).get_or_insert_with(HashSet::new).insert(key);
+            }
+            return;
+        }
+    }
 }
 
 /// For good only when the address names the picture that is there now – judged by what the server knows, never by

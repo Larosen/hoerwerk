@@ -104,6 +104,10 @@ A correction that ends with "unchanged" settles `asin_shared` for the book.
 **Start:** no job is worked on before the library has been read completely once (duplicate check).
 If it cannot be read, Hörwerk waits and tries again every minute.
 
+**The library is away** (many books are known, none of a sample of them is there, and hardly anything else): a job about
+to be filed stays `queued[finish]` with the message "waiting until the library can be reached" and goes on with the
+first look at the inbox after it is back. It can be cancelled meanwhile.
+
 ## Guarantees (tested)
 
 - A job never runs in two workers at once, even if it is queued several times.

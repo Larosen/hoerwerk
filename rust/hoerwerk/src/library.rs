@@ -56,11 +56,119 @@ static VOLUME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^\s*(\d{1,3})(?:[.,]\d+)?\s*[-–.]").expect("valid regex"));
 static LEADING_NUMBER: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s*(\d{1,3})").expect("valid regex"));
 
+/// From this many books on, a library that a scan finds empty – or with a tenth of them at most – is not taken for
+/// that: far more likely the share is not mounted. Who really emptied it starts the scan twice by hand.
+const MANY_BOOKS: usize = 10;
+/// How long the first of those two counts.
+const EMPTY_CONFIRM: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+const DOUBLE_CLICK: std::time::Duration = std::time::Duration::from_millis(800);
+
+/// Why a scan changed nothing.
+#[derive(Clone)]
+enum Trouble {
+    Unreachable(String),
+    /// (books still found, books known before)
+    Empty(usize, usize),
+    Store(String),
+}
+
+impl Trouble {
+    /// In words, in the language of whoever reads it.
+    fn text(&self) -> String {
+        use crate::text::t;
+        match self {
+            Trouble::Unreachable(e) => t(
+                "Der Bibliotheksordner ist nicht lesbar ({error}) – ist der Speicher eingebunden? Nichts wurde geändert.",
+                &[("error", e)],
+            ),
+            Trouble::Empty(left, n) if *left > 0 => t(
+                "In der Bibliothek liegen plötzlich nur noch {left} von {n} Hörbüchern – ist der Speicher eingebunden? Nichts wurde geändert. Soll es so sein: zweimal „Jetzt einlesen“ anklicken.",
+                &[("left", &left.to_string()), ("n", &n.to_string())],
+            ),
+            Trouble::Empty(_, n) => t(
+                "Die Bibliothek ist plötzlich leer (vorher {n} Hörbücher) – ist der Speicher eingebunden? Nichts wurde geändert. Soll sie wirklich leer sein: zweimal „Jetzt einlesen“ anklicken.",
+                &[("n", &n.to_string())],
+            ),
+            Trouble::Store(e) => e.clone(),
+        }
+    }
+}
+
+/// What a walk of the library found, and what it could not look at.
+#[derive(Default)]
+struct Walk {
+    books: BTreeMap<String, Vec<String>>,
+    /// folders that could not be listed: what the index holds at and below them stays as it was
+    blind: BTreeSet<String>,
+    /// books of which a file could not be examined: their entry stays as it was
+    doubtful: BTreeSet<String>,
+}
+
+impl Walk {
+    fn keeps(&self, rel: &str) -> bool {
+        self.doubtful.contains(rel)
+            || self.blind.iter().any(|b| {
+                rel.strip_prefix(b.as_str())
+                    .is_some_and(|r| r.is_empty() || r.starts_with('/'))
+            })
+    }
+}
+
+/// Looked at before each folder is listed and each file is examined: the tests stand in for a share that fails here.
+type Probe<'a> = &'a dyn Fn(&Path) -> std::io::Result<()>;
+
+/// One folder's entries with their types; any error on the way counts for the whole folder (half a listing would
+/// look like books deleted).
+fn list_folder(folder: &Path, probe: Probe) -> std::io::Result<Vec<(std::fs::DirEntry, std::fs::FileType)>> {
+    probe(folder)?;
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(folder)? {
+        let e = e?;
+        match e.file_type() {
+            Ok(t) => out.push((e, t)),
+            Err(x) if x.kind() == std::io::ErrorKind::NotFound => {}
+            Err(x) => return Err(x),
+        }
+    }
+    Ok(out)
+}
+
+/// Which folder is really there: another one after the walk means the share went away underneath it.
+fn folder_id(folder: &Path) -> std::io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let m = std::fs::metadata(folder)?;
+    if !m.is_dir() {
+        return Err(std::io::ErrorKind::NotADirectory.into());
+    }
+    Ok((m.dev(), m.ino()))
+}
+
+fn examine(path: &Path, probe: Probe) -> std::io::Result<std::fs::Metadata> {
+    probe(path)?;
+    std::fs::metadata(path)
+}
+
+/// Whether the file's content can be read: its tags are about to be taken from it.
+fn readable(path: &Path, probe: Probe) -> bool {
+    use std::io::Read;
+    probe(path)
+        .and_then(|()| std::fs::File::open(path))
+        .and_then(|mut f| f.read(&mut [0u8; 1]))
+        .is_ok()
+}
+
 #[derive(Default)]
 struct State {
     entries: HashMap<String, Value>,
     last_scan: Option<f64>,
     scanning: bool,
+    /// why the last scan changed nothing
+    trouble: Option<Trouble>,
+    /// folders the last scan could not read
+    unreadable: usize,
+    /// a scan started by hand found the library empty: a second one means it
+    empty_seen: Option<std::time::Instant>,
     /// changes by add()/remove() while a scan walks the disk (path -> entry, None = removed): applied on top of the
     /// scan's older picture at the end instead of being overwritten
     during: Option<HashMap<String, Option<Value>>>,
@@ -215,22 +323,27 @@ fn has_cover_file(folder: &Path) -> bool {
 /// More books than this with the same key are no copies of each other but the same wrong tags (see `duplicates`).
 const MAX_COPIES: usize = 50;
 
-fn path_key(p: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut cur = String::new();
-    let mut digits = false;
-    for c in p.chars() {
-        if c.is_ascii_digit() != digits {
-            out.push(std::mem::take(&mut cur).to_lowercase());
-            digits = c.is_ascii_digit();
+/// A name in the order of a list: "Folge 99" before "Folge 100", "Özlem" beside "Olga".
+fn name_key(name: &str) -> Vec<crate::words::Part> {
+    crate::words::natural_key(&crate::discover::fold(name))
+}
+
+/// The place of a book in the order by author: its folders part by part (author, series, volume). Where the first one
+/// is no author (a heap like "Div", a Windows short name, a book right in the library's folder), the tags say who.
+fn shelf_key(e: &Value) -> Vec<Vec<crate::words::Part>> {
+    let path = s(e, "path");
+    let mut key: Vec<_> = path.split('/').map(name_key).collect();
+    let first = path.split('/').next().unwrap_or("");
+    let loose = !path.contains('/');
+    if (loose || is_catch_all(first) || crate::folders::is_short_name(first))
+        && let Some(author) = strs(&e["authors"]).iter().find(|a| !is_catch_all(a))
+    {
+        if !loose {
+            key.remove(0);
         }
-        cur.push(c);
+        key.insert(0, name_key(author));
     }
-    out.push(cur.to_lowercase());
-    if digits {
-        out.push(String::new());
-    }
-    out
+    key
 }
 
 impl LibraryIndex {
@@ -308,7 +421,14 @@ impl LibraryIndex {
             return;
         }
         let mtime = self.held_date(rel).unwrap_or(mtime);
-        let e = entry(&folder, rel, &audio, mtime);
+        let mut e = entry(&folder, rel, &audio, mtime);
+        e["bytes"] = json!(
+            audio
+                .iter()
+                .filter_map(|f| std::fs::metadata(folder.join(f)).ok())
+                .map(|m| m.len())
+                .sum::<u64>()
+        );
         {
             let mut st = self.lock();
             st.entries.insert(rel.to_string(), e.clone());
@@ -546,7 +666,16 @@ impl LibraryIndex {
     // -- scanning ------------------------------------------------------------------------------------
     /// Walk the library; unchanged folders come from the cache. Blocking – run it off the async threads.
     pub fn scan(&self) -> Result<usize, String> {
-        if self.root.as_os_str().is_empty() || !self.root.is_dir() {
+        self.scan_with(false, &|_| Ok(()))
+    }
+
+    /// A scan somebody asked for ("Jetzt einlesen"): the second one takes an emptied library over.
+    pub fn scan_by_hand(&self) -> Result<usize, String> {
+        self.scan_with(true, &|_| Ok(()))
+    }
+
+    fn scan_with(&self, by_hand: bool, probe: Probe) -> Result<usize, String> {
+        if self.root.as_os_str().is_empty() {
             return Ok(0);
         }
         {
@@ -554,40 +683,70 @@ impl LibraryIndex {
             if st.scanning {
                 return Ok(st.entries.len());
             }
+            // not there and nothing known: a library that is yet to be made
+            if st.entries.is_empty()
+                && std::fs::metadata(&self.root).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+            {
+                return Ok(0);
+            }
             st.scanning = true;
             st.during = Some(HashMap::new());
         }
         self.changed();
         let started = std::time::Instant::now();
-        let result = self.walk_and_store();
+        let result = self.walk_and_store(by_hand, probe);
         crate::text::debug(
             "Bibliothek",
             &format!(
                 "Einlesen fertig nach {:.1} s: {:?}",
                 started.elapsed().as_secs_f64(),
-                result
+                result.as_ref().map_err(Trouble::text)
             ),
         );
         {
             let mut st = self.lock();
             st.scanning = false;
             st.during = None;
+            st.trouble = result.as_ref().err().cloned();
         }
         self.changed();
-        result
+        result.map_err(|e| e.text())
     }
 
-    fn walk(&self) -> BTreeMap<String, Vec<String>> {
-        let mut books: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    fn walk(&self, probe: Probe) -> Result<Walk, Trouble> {
+        let gone = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
+        let root_id = folder_id(&self.root).map_err(|e| Trouble::Unreachable(e.to_string()))?;
+        let mut found = Walk::default();
         // depth first in sorted order, like os.walk with sorted dirs
         let mut stack = vec![self.root.clone()];
         while let Some(folder) = stack.pop() {
-            let Ok(rd) = std::fs::read_dir(&folder) else { continue };
+            let rel = rel_of(&self.root, &folder);
+            let base = folder
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let parent = rel.rsplit_once('/').map(|x| x.0.to_string());
+            let (book, sub) = match parent {
+                Some(p) if DISC.is_match(&base) => (p, base), // CD1 belongs to its parent
+                _ => (rel.clone(), String::new()),
+            };
+            let listed = match list_folder(&folder, probe) {
+                Ok(l) => l,
+                Err(e) if folder == self.root => return Err(Trouble::Unreachable(e.to_string())),
+                Err(e) if gone(&e) => continue, // removed while we walked
+                Err(e) => {
+                    crate::text::debug("Bibliothek", &format!("{}: {e}", folder.display()));
+                    if !sub.is_empty() {
+                        found.doubtful.insert(book); // a disc is missing from its book
+                    }
+                    found.blind.insert(rel);
+                    continue;
+                }
+            };
             let mut renaming = false;
             let (mut dirs, mut audio) = (Vec::new(), Vec::new());
-            for e in rd.flatten() {
+            for (e, ft) in listed {
                 let mut path = e.path();
-                let Ok(ft) = e.file_type() else { continue };
                 if e.file_name().to_str().is_none() {
                     // stored in an old code page: unreadable under the name every other step would use for it
                     let shown = crate::charset::name(&e.file_name());
@@ -611,9 +770,16 @@ impl LibraryIndex {
                 } else if !name.starts_with('.')
                     && AUDIO_EXTS.iter().any(|x| name.to_lowercase().ends_with(x))
                     && !media::is_leftover(&name)
-                    && path.is_file()
                 {
-                    audio.push(name);
+                    match examine(&path, probe) {
+                        Ok(m) if m.is_file() => audio.push(name),
+                        Ok(_) => {}
+                        Err(e) if gone(&e) => {}
+                        Err(e) => {
+                            crate::text::debug("Bibliothek", &format!("{}: {e}", path.display()));
+                            found.doubtful.insert(book.clone());
+                        }
+                    }
                 }
             }
             // tracks hidden by a rename that never ended: back to their names, then the folder is read again
@@ -629,42 +795,51 @@ impl LibraryIndex {
                 continue;
             }
             audio.sort();
-            let rel = rel_of(&self.root, &folder);
-            let base = folder
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            let parent = rel.rsplit_once('/').map(|x| x.0.to_string());
-            let (book, sub) = match parent {
-                Some(p) if DISC.is_match(&base) => (p, base), // CD1 belongs to its parent
-                _ => (rel, String::new()),
-            };
-            books.entry(book).or_default().extend(
+            found.books.entry(book).or_default().extend(
                 audio
                     .into_iter()
                     .map(|f| if sub.is_empty() { f } else { format!("{sub}/{f}") }),
             );
         }
-        books
+        if folder_id(&self.root).ok() != Some(root_id) || std::fs::read_dir(&self.root).is_err() {
+            return Err(Trouble::Unreachable(crate::text::t(
+                "während des Einlesens verschwunden",
+                &[],
+            )));
+        }
+        Ok(found)
     }
 
-    fn walk_and_store(&self) -> Result<usize, String> {
-        let books = self.walk();
+    fn walk_and_store(&self, by_hand: bool, probe: Probe) -> Result<usize, Trouble> {
+        let mut walk = self.walk(probe)?;
         let old: HashMap<String, Value> = self.lock().entries.clone();
         let mut found: HashMap<String, Value> = HashMap::new();
         let mut changed: Vec<Value> = Vec::new();
-        for (rel, mut audio) in books {
+        for (rel, mut audio) in std::mem::take(&mut walk.books) {
+            if walk.keeps(&rel) && old.contains_key(&rel) {
+                continue;
+            }
             let folder = if rel == "." {
                 self.root.clone()
             } else {
                 self.root.join(&rel)
             };
-            let Some(mtime) = audio
-                .iter()
-                .map(|f| media::mtime(&folder.join(f)))
-                .try_fold(f64::MIN, |m, x| x.map(|x| m.max(x)))
-            else {
-                continue;
+            // the newest date and the size of all (the statistics page asks the index, not the disk)
+            let seen = audio.iter().try_fold((f64::MIN, 0), |(newest, bytes), f| {
+                let m = examine(&folder.join(f), probe)?;
+                let t = m.modified()?.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+                std::io::Result::Ok((newest.max(t.as_secs_f64()), bytes + m.len()))
+            });
+            let (mtime, bytes) = match seen {
+                Ok(x) => x,
+                Err(e) => {
+                    if e.kind() != std::io::ErrorKind::NotFound {
+                        walk.doubtful.insert(rel);
+                    } else if let Some(o) = old.get(&rel).filter(|_| folder.is_dir()) {
+                        found.insert(rel, o.clone()); // a file renamed just now: the next scan sees it
+                    }
+                    continue;
+                }
             };
             let mtime = self.held_date(&rel).unwrap_or(mtime);
             audio.sort();
@@ -673,15 +848,61 @@ impl LibraryIndex {
                 && o["files"].as_u64() == Some(audio.len() as u64)
                 && o["v"].as_i64() == Some(ENTRY_VERSION)
             {
-                found.insert(rel, o.clone());
+                let mut o = o.clone();
+                if o["bytes"].as_u64() != Some(bytes) {
+                    o["bytes"] = json!(bytes);
+                    changed.push(o.clone());
+                }
+                found.insert(rel, o);
                 continue;
             }
-            let e = entry(&folder, &rel, &audio, mtime);
+            // tags that cannot be read now would be remembered as none
+            let unread = audio.iter().any(|f| !readable(&folder.join(f), probe));
+            if unread {
+                walk.doubtful.insert(rel.clone());
+                if old.contains_key(&rel) {
+                    continue;
+                }
+            }
+            let mut e = entry(&folder, &rel, &audio, mtime);
+            e["bytes"] = json!(bytes);
+            if unread {
+                e["v"] = json!(0); // a new book shows with what its folder says, and is read again next time
+            }
             changed.push(e.clone());
             found.insert(rel, e);
         }
+        for (rel, e) in &old {
+            if walk.keeps(rel) {
+                found.insert(rel.clone(), e.clone());
+            }
+        }
+        // a book with a disc that could not be listed is that one folder, not two
+        let unreadable = walk.blind.len()
+            + walk
+                .doubtful
+                .iter()
+                .filter(|b| {
+                    !walk
+                        .blind
+                        .iter()
+                        .any(|d| d.strip_prefix(b.as_str()).is_some_and(|r| r.starts_with('/')))
+                })
+                .count();
         let mut st = self.lock();
         let during = st.during.clone().unwrap_or_default();
+        let known = st.entries.keys().filter(|p| !during.contains_key(*p)).count();
+        // (a double click is one wish, not two)
+        let confirmed = by_hand
+            && st
+                .empty_seen
+                .is_some_and(|at| (DOUBLE_CLICK..=EMPTY_CONFIRM).contains(&at.elapsed()));
+        if known >= MANY_BOOKS && found.len() * 10 <= known && !confirmed {
+            if by_hand {
+                st.empty_seen = Some(std::time::Instant::now());
+            }
+            return Err(Trouble::Empty(found.len(), known));
+        }
         for (rel, e) in &during {
             match e {
                 None => {
@@ -698,8 +919,20 @@ impl LibraryIndex {
         self.note_added(&found);
         st.entries = found;
         st.last_scan = Some(now());
+        st.unreadable = unreadable;
+        st.empty_seen = None;
         self.store(&changed, &removed, st.last_scan)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| Trouble::Store(e.to_string()))?;
+        drop(st);
+        if unreadable > 0 {
+            crate::text::warn(
+                "Bibliothek",
+                &crate::text::t(
+                    "Nicht alles war lesbar ({n} Ordner) – die Hörbücher dort bleiben, wie sie waren.",
+                    &[("n", &unreadable.to_string())],
+                ),
+            );
+        }
         Ok(n)
     }
 
@@ -719,6 +952,7 @@ impl LibraryIndex {
             "v": ENTRY_VERSION, "names": names_of(&author_refs), "narrators": strs(&book["narrators"]),
             "cover": has_cover_file(folder) || media::read_book(dest_file)["_cover"].as_bool().unwrap_or(false),
             "cover_v": cover_version(folder),
+            "bytes": std::fs::metadata(dest_file).map(|m| m.len()).ok(),
         });
         {
             let mut st = self.lock();
@@ -805,6 +1039,29 @@ impl LibraryIndex {
         }
         self.went(rel);
         self.changed();
+    }
+
+    /// The library's folder is there, with books in it as far as one can tell.
+    pub fn reachable(&self) -> bool {
+        self.root.is_dir() && !self.looks_away()
+    }
+
+    /// The share seems not to be mounted: many books are known, none of a handful of them is there, and hardly anything
+    /// else is. Whatever is filed now would land beside the library, not in it.
+    pub fn looks_away(&self) -> bool {
+        let known = self.paths();
+        // (the index is in no order: a sample from everywhere)
+        if known.len() < MANY_BOOKS || known.iter().take(20).any(|p| self.root.join(p).exists()) {
+            return false;
+        }
+        let authors: BTreeSet<&str> = known.iter().filter_map(|p| p.split('/').next()).collect();
+        // (rearranged by another program is not away: then there are folders, only other ones)
+        std::fs::read_dir(&self.root).map_or(true, |rd| {
+            let there = rd
+                .flatten()
+                .filter(|e| !e.file_name().to_string_lossy().starts_with('.'));
+            there.count() * 10 <= authors.len()
+        })
     }
 
     /// The folder of a book also holds other books (a loose file beside book folders; the library's own folder with
@@ -1169,7 +1426,7 @@ impl LibraryIndex {
                     .is_some_and(|(_, found)| crate::health::in_group(found, issue))
             });
         }
-        entries.sort_by_cached_key(|e| path_key(s(e, "path")));
+        entries.sort_by_cached_key(shelf_key);
         // a "-" in front reverses the order ("-title" is Z→A, "-health" the best condition first)
         let (reverse, sort) = match sort.strip_prefix('-') {
             Some(base) => (true, base),
@@ -1214,7 +1471,7 @@ impl LibraryIndex {
             }),
             other => {
                 match other {
-                    "title" => entries.sort_by_cached_key(|e| crate::words::natural_key(s(e, "title"))),
+                    "title" => entries.sort_by_cached_key(|e| name_key(s(e, "title"))),
                     "new" => {
                         entries.sort_by(|a, b| mtime(b).partial_cmp(&mtime(a)).unwrap_or(std::cmp::Ordering::Equal))
                     }
@@ -1304,9 +1561,11 @@ impl LibraryIndex {
 
     pub fn stats(&self) -> Value {
         let st = self.lock();
+        let error = st.trouble.as_ref().map(Trouble::text);
         let n = st.entries.len();
         let m4b = st.entries.values().filter(|e| e["format"] == "m4b").count();
-        json!({"books": n, "m4b": m4b, "other": n - m4b, "last_scan": st.last_scan, "scanning": st.scanning})
+        json!({"books": n, "m4b": m4b, "other": n - m4b, "last_scan": st.last_scan, "scanning": st.scanning,
+               "error": error, "unreadable": st.unreadable})
     }
 }
 
@@ -1641,7 +1900,10 @@ mod tests {
         std::fs::write(book.join(".rn-1-7.mp3"), b"b").unwrap();
         let db = crate::db::Db::open(&dir.join("db.sqlite")).unwrap();
         let index = super::LibraryIndex::new(&dir.join("lib"), db);
-        assert_eq!(index.walk()["Buch"], ["01.mp3", "rn-1-7.mp3"]);
+        assert_eq!(
+            index.walk(&|_| Ok(())).ok().unwrap().books["Buch"],
+            ["01.mp3", "rn-1-7.mp3"]
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2103,5 +2365,138 @@ mod tests {
         let st = again.lock();
         assert_eq!(st.entries["A/B"], e);
         assert_eq!(st.last_scan, Some(2.0));
+    }
+
+    /// A library folder with one book per name, and its index.
+    fn shelf(name: &str, books: &[&str]) -> (std::path::PathBuf, super::LibraryIndex) {
+        let dir = std::env::temp_dir().join(format!("hw-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for b in books {
+            let file = dir.join("lib").join(b).join("01.mp3");
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, b"a").unwrap();
+        }
+        let db = crate::db::Db::open(&dir.join("db.sqlite")).unwrap();
+        let index = super::LibraryIndex::new(&dir.join("lib"), db);
+        (dir, index)
+    }
+
+    fn sorted(mut v: Vec<String>) -> Vec<String> {
+        v.sort();
+        v
+    }
+
+    /// A share that fails for everything whose path ends like this.
+    fn failing(end: &'static str) -> impl Fn(&std::path::Path) -> std::io::Result<()> {
+        move |p| match p.ends_with(end) {
+            true => Err(std::io::Error::other("share gone")),
+            false => Ok(()),
+        }
+    }
+
+    #[test]
+    fn the_order_by_author_and_by_title() {
+        let (dir, index) = shelf("order", &["A/Eins"]);
+        index.scan().unwrap();
+        let book = |path: &str, title: &str, author: &str| {
+            let file = dir.join("lib").join(path).join("b.m4b");
+            index.add(&file, &json!({"title": title, "authors": [author]}));
+        };
+        book("Div/Heft", "Heft", "Bea Autorin");
+        book("Cora/Reihe/99 - Neun", "Neun", "Cora");
+        book("Cora/Reihe/100 - Hundert", "Hundert", "Cora");
+        book("Özlem/Übermut", "Übermut", "Özlem");
+        book("Paul/Vier", "Vier", "Paul");
+        let extra = super::Extra {
+            health: &HashMap::new(),
+            ratings: &HashMap::new(),
+            folders: &Default::default(),
+            settled: &Default::default(),
+            chapters_settled: &Default::default(),
+            folders_settled: &Default::default(),
+            issue: "",
+            admin: true,
+        };
+        let order = |sort: &str| -> Vec<String> {
+            let found = index.books("", 0, 50, sort, &extra);
+            let books = found["books"].as_array().unwrap();
+            books.iter().map(|b| s(b, "path").to_string()).collect()
+        };
+        assert_eq!(
+            order("author"),
+            [
+                "A/Eins",
+                "Div/Heft",
+                "Cora/Reihe/99 - Neun",
+                "Cora/Reihe/100 - Hundert",
+                "Özlem/Übermut",
+                "Paul/Vier"
+            ]
+        );
+        assert_eq!(order("title")[4..], ["Özlem/Übermut", "Paul/Vier"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn what_a_scan_cannot_read_stays_as_it_was() {
+        let books = ["A/Eins", "A/Zwei", "B/Drei/CD1", "B/Drei/CD2", "C/Vier"];
+        let (dir, index) = shelf("blind", &books);
+        index.scan().unwrap();
+        let all = ["A/Eins", "A/Zwei", "B/Drei", "C/Vier"];
+        assert_eq!(sorted(index.paths()), all);
+        let added = index.added_of("A/Eins");
+        // a folder that cannot be listed, and one disc of a book
+        for (end, folders) in [("lib/A", 1), ("Drei/CD2", 1)] {
+            index.scan_with(false, &failing(end)).unwrap();
+            assert_eq!(sorted(index.paths()), all, "{end}");
+            assert_eq!(index.entry("B/Drei").unwrap()["files"], 2, "{end}");
+            assert_eq!(index.stats()["unreadable"], folders, "{end}");
+        }
+        assert_eq!(index.added_of("A/Eins"), added);
+        // really deleted: gone, also while something else cannot be read
+        std::fs::remove_dir_all(dir.join("lib/C")).unwrap();
+        index.scan_with(false, &failing("lib/A")).unwrap();
+        assert_eq!(sorted(index.paths()), ["A/Eins", "A/Zwei", "B/Drei"]);
+        index.scan().unwrap();
+        assert_eq!(index.stats()["unreadable"], 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_share_that_goes_away_during_the_walk_changes_nothing() {
+        let (dir, index) = shelf("midwalk", &["A/Eins", "B/Zwei"]);
+        index.scan().unwrap();
+        let (root, away) = (index.root.clone(), dir.join("away"));
+        let unmount = move |p: &std::path::Path| {
+            if p.ends_with("lib/A") {
+                std::fs::rename(&root, &away)?;
+                std::fs::create_dir(&root)?;
+            }
+            Ok(())
+        };
+        let e = index.scan_with(false, &unmount).unwrap_err();
+        assert!(e.contains("Nichts wurde geändert"), "{e}");
+        assert_eq!(sorted(index.paths()), ["A/Eins", "B/Zwei"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_library_suddenly_empty_needs_two_scans_by_hand() {
+        let names: Vec<String> = (0..super::MANY_BOOKS).map(|i| format!("A/Buch {i}")).collect();
+        let (dir, index) = shelf("empty", &names.iter().map(String::as_str).collect::<Vec<_>>());
+        index.scan().unwrap();
+        std::fs::remove_dir_all(dir.join("lib/A")).unwrap();
+        // automatic scans never take it over, and do not count as the first of the two
+        assert!(index.scan().is_err());
+        assert!(index.scan().is_err());
+        assert!(index.scan_by_hand().is_err());
+        assert!(index.scan_by_hand().is_err(), "a double click");
+        std::thread::sleep(super::DOUBLE_CLICK);
+        assert!(index.scan().is_err());
+        assert_eq!(index.paths().len(), super::MANY_BOOKS);
+        assert_eq!(index.scan_by_hand(), Ok(0));
+        assert!(index.paths().is_empty());
+        assert_eq!(index.stats()["error"], serde_json::Value::Null);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

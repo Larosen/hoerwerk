@@ -9,6 +9,8 @@ interface ListenSummary { seconds: number; books: number; finished: number; last
 interface UserStats {
   id: number | null; name: string; role: string; requests: number; books: number; available: number; open: number;
   declined: number; failed: number; series: number; minutes: number; minutes_available: number; bytes: number;
+  /** sizes of some books are still being counted: "bytes" is not all yet */
+  bytes_pending?: boolean;
   english: number; wait_median: number | null; last: number | null; top_genres: string[]; genres?: GenreShare[];
   listen?: (ListenSummary & { genres?: GenreShare[] }) | null;
   /** someone who listens in Audiobookshelf or Plex without a Hörwerk account */
@@ -31,7 +33,7 @@ interface StatsOwn {
 interface StatsRequest {
   id: number; title: string; authors: string[]; series: string | null; series_position: string | null;
   cover_url: string | null; language: string | null; runtime_min: number; status: RequestStatus;
-  created: number; updated: number; group: string | null; bytes: number;
+  created: number; updated: number; group: string | null; bytes: number | null;   // null: still being counted
 }
 interface StatsHeard {
   title: string; author: string; progress: number; finished: boolean; finished_at: number | null; last: number | null;
@@ -41,7 +43,8 @@ interface StatsAccount {
   period: string; since: number | null; user: UserStats; months: MonthRow[]; requests: StatsRequest[]; heard: StatsHeard[];
 }
 
-const stats = { seq: 0 };
+// shown: whose numbers are on the page ("account|period"); again: the next look while sizes are still counted
+const stats: { seq: number; shown: string; again: number | undefined; wait: number } = { seq: 0, shown: "", again: undefined, wait: 0 };
 
 function fmtHours(min: number): string {
   if (!min) return "–";
@@ -92,7 +95,7 @@ function moreFacts(u: UserStats, libraryBooks: number | null): void {
     [t("Anfragen"), u.requests ? String(u.requests) + (u.series ? ` (${t("davon Reihen")}: ${u.series})` : "") : "–"],
     [t("Abgelehnt"), String(u.declined || 0)],
     [t("Fehlgeschlagen"), String(u.failed || 0)],
-    [t("Speicher der angefragten Hörbücher"), u.bytes ? fmtSize(u.bytes) : "–"],
+    [t("Speicher der angefragten Hörbücher"), u.bytes_pending ? t("wird noch gezählt") : u.bytes ? fmtSize(u.bytes) : "–"],
     [t("Englisch"), u.books ? `${Math.round((u.english / u.books) * 100)} %` : "–"],
     [t("Häufigste Genres"), u.top_genres.join(", ") || "–"],
     [t("Zuletzt angefragt"), fmtDay(u.last)],
@@ -111,7 +114,7 @@ function setStatsHead(title: string, back: boolean): void {
 
 /** What is shown in which mode – every part starts hidden and the mode turns its parts on. */
 function resetStatsParts(): void {
-  for (const id of ["#statsTilesHead", "#statsTotalBox", "#statsAccounts", "#statsDetail", "#statsMore", "#statsListenBox", "#statsGenresBox", "#statsMerge"]) $(id).hidden = true;
+  for (const id of ["#statsTilesHead", "#statsTotalBox", "#statsAccounts", "#statsDetail", "#statsMore", "#statsListenBox", "#statsGenresBox", "#statsMerge", "#statsListenErrors"]) $(id).hidden = true;
 }
 
 /** Hours heard per month – the same bars as the requests chart, the month with the most in brass. */
@@ -161,6 +164,12 @@ function renderGenres(heard: GenreShare[] | undefined, asked: GenreShare[] | und
       el("i", { style: `background:${tone(i)}` }), `${g.name} ${Math.round((g.books / sum) * 100)} %`))));
 }
 
+/** A media server that could not be asked: its hours are old or missing, which is said, not left to guess. */
+function listenErrors(errors: string[] | undefined): void {
+  $("#statsListenErrors").hidden = !errors?.length;
+  $("#statsListenErrors").textContent = (errors || []).join(" · ");
+}
+
 // -- admins: every account -------------------------------------------------------
 /** One card per person: asked-for hours against heard hours, both on the same scale – who asks, who listens. */
 function personCard(u: UserStats, scale: number): HTMLElement {
@@ -197,9 +206,7 @@ function renderAll(s: StatsAll): void {
   $("#statsTiles").replaceChildren(...userTiles(s.total, heardBy ? s.listen : null,
     heardBy ? plural(heardBy, t("1 Hörer"), t("{n} Hörer", { n: heardBy })) : ""));
   $("#statsAccounts").hidden = false;
-  // a media server that could not be asked: its hours are missing from the numbers, which is said, not left to guess
-  $("#statsListenErrors").hidden = !s.listen_errors?.length;
-  $("#statsListenErrors").textContent = (s.listen_errors || []).join(" · ");
+  listenErrors(s.listen_errors);
   const scale = Math.max(1, ...s.users.map((u) => Math.max(u.minutes / 60, (u.listen?.seconds || 0) / 3600)));
   // whoever neither asked for nor heard anything in the period has no card
   const people = s.users.filter((u) => u.books || u.listen?.seconds || u.listen?.books).sort((a, b) =>
@@ -256,6 +263,7 @@ function renderOwn(s: StatsOwn): void {
   $("#statsTilesHead").hidden = false;
   $("#statsTilesHead").textContent = t("Du");
   $("#statsTiles").replaceChildren(...userTiles(s.me, s.me.listen, ""));
+  listenErrors(s.me.listen?.errors);
   $("#statsTotalBox").hidden = false;
   $("#statsTotalNote").textContent = plural(s.accounts, t("1 Konto"), t("{n} Konten", { n: s.accounts }));
   $("#statsTotalTiles").replaceChildren(...userTiles(s.total, s.listen?.linked ? s.listen : null, ""));
@@ -277,7 +285,7 @@ function requestItem(r: StatsRequest): HTMLElement {
     el("div", { class: "stats-item-side" },
       el("span", { class: `tag ${STATUS_TONE[r.status] || "soft"}` }, label),
       el("span", { class: "muted small" }, [fmtDay(r.created), r.runtime_min ? fmtHours(r.runtime_min) : "",
-        r.bytes ? fmtSize(r.bytes) : ""].filter(Boolean).join(" · "))));
+        r.bytes === null ? t("Größe wird noch gezählt") : r.bytes ? fmtSize(r.bytes) : ""].filter(Boolean).join(" · "))));
 }
 
 function heardItem(h: StatsHeard): HTMLElement {
@@ -298,6 +306,7 @@ function renderAccount(d: StatsAccount, own: boolean): void {
     resetStatsParts();
     setStatsHead(t("Statistik: {name}", { name: u.name }), true);
     $("#statsTiles").replaceChildren(...userTiles(u, u.listen, ""));
+    listenErrors(u.listen?.errors);
     moreFacts(u, null);
     renderMonthChart(d.months, t("Angefragte Hörbücher je Monat"), t("letzte 12 Monate, nur {name}", { name: u.name }));
   }
@@ -359,22 +368,38 @@ async function loadStats(): Promise<void> {
   const seq = ++stats.seq;                      // a slow answer for the last page must not overwrite this one
   const q = `period=${encodeURIComponent(period)}`;
   const tiles = $("#statsTiles");
-  if (!tiles.children.length) skeleton(tiles, 4, "line");
+  const key = `${section}|${period}`;
+  clearTimeout(stats.again);
+  if (key !== stats.shown) {          // another account or period: the old numbers go at once, a reload keeps them
+    stats.shown = key;
+    stats.wait = 0;
+    resetStatsParts();
+    setStatsHead(t("Statistik"), !!section);
+    skeleton(tiles, 4, "line");
+  } else if (!tiles.children.length) skeleton(tiles, 4, "line");
+  // sizes are counted by the library scan: look again, less often each time, until they are there
+  const countOn = (pending: boolean): void => {
+    if (!pending) { stats.wait = 0; return; }
+    stats.wait = Math.min(30_000, stats.wait ? stats.wait * 2 : 2000);
+    stats.again = setTimeout(() => { if (router.current?.view === "stats") void loadStats(); }, stats.wait);
+  };
+  const counting = (d: StatsAccount): boolean => !!d.user.bytes_pending || d.requests.some((r) => r.bytes === null);
   try {
     if (section) {
       const d = await api<StatsAccount>("GET", `/api/stats/accounts/${encodeURIComponent(section)}?${q}`);
-      if (seq === stats.seq) renderAccount(d, false);
+      if (seq === stats.seq) { renderAccount(d, false); countOn(counting(d)); }
       return;
     }
     const s = await api<StatsAll | StatsOwn>("GET", `/api/stats?${q}`);
     if (seq !== stats.seq) return;
-    if (s.scope === "all") { renderAll(s); return; }
+    if (s.scope === "all") { renderAll(s); countOn(!!s.total.bytes_pending); return; }
     renderOwn(s);
     if (typeof ME !== "undefined" && ME) {
       const d = await api<StatsAccount>("GET", `/api/stats/accounts/${ME.id}?${q}`);
-      if (seq === stats.seq) renderAccount(d, true);
+      if (seq === stats.seq) { renderAccount(d, true); countOn(counting(d)); }
     }
   } catch (e) {
+    if (seq !== stats.seq) return;    // the failure of a page left behind
     if (tiles.querySelector(":scope > .skeleton")) {
       const retry = el("button", { type: "button", class: "btn small" }, icon("refresh"), t("Erneut versuchen"));
       retry.addEventListener("click", () => { tiles.replaceChildren(); void loadStats(); });

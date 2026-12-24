@@ -696,7 +696,7 @@
       <legend>Als App installieren</legend>
       <div id="installBox"></div>
     </fieldset>
-    <fieldset>
+    <fieldset id="pwFieldset">
       <legend>Passwort ändern</legend>
       <div class="grid2">
         <label>Bisheriges Passwort <input id="pwOld" type="password" autocomplete="current-password" maxlength="256"></label>
@@ -760,6 +760,7 @@
     </div>
     <h3 class="stats-h" id="statsTilesHead" hidden></h3>
     <div id="statsTiles" class="stat-tiles"></div>
+    <p id="statsListenErrors" class="err small" role="status" hidden></p>
     <div id="statsTotalBox" hidden>
       <h3 class="stats-h">Alle zusammen <small class="muted" id="statsTotalNote"></small></h3>
       <div id="statsTotalTiles" class="stat-tiles"></div>
@@ -767,7 +768,6 @@
     <div id="statsAccounts" hidden>
       <h3 class="stats-h">Wer fragt an, wer hört</h3>
       <div class="people-legend muted small"><span class="key req"></span> angefragt (Spielzeit) <span class="key heard"></span> gehört</div>
-      <p id="statsListenErrors" class="err small" role="status" hidden></p>
       <ul id="statsPeople" class="people-list"></ul>
       <details id="statsMerge" class="stats-merge">
         <summary>Hörer zusammenführen</summary>
@@ -956,7 +956,7 @@
     </div>
     <label>Genres <small>Kommagetrennt</small><input name="genres" type="text"></label>
     <label>Beschreibung <textarea name="description" rows="4"></textarea></label>
-    <p class="muted small">Ohne Vorlage werden leere Felder aus den Tags der Dateien übernommen.</p>
+    <p class="muted small">Ohne Vorlage werden leere Felder aus den Tags der Dateien übernommen – nur eine Serie, die du löschst, bleibt weg.</p>
     <p id="manualError" class="err small" role="alert" hidden></p>
     <div class="dialog-actions">
       <button value="cancel" class="btn ghost" formnovalidate>Abbrechen</button>

@@ -125,6 +125,9 @@ A Hörwerk second factor is still asked for after the provider, unless the provi
 (`amr` contains `mfa`, `otp`, `hwk`, `swk`, `fpt`, `face` …). Sign-ins through the provider (and refusals, with the reason) are in `auth.log`
 like any other; changes to the setting are in the admin log. Admins can see under *Accounts* who is connected and
 undo it.
+An account made by such a sign-in has no password of its own: its second factor is switched off with a current
+code alone. If the provider's user information cannot be read, the sign-in fails and nothing changes (unless the ID
+token already carries everything the settings need).
 
 **Authelia** (4.39 or newer; issuer = Authelia's address, e.g. `https://auth.example.com`). Authelia puts most
 claims only into the userinfo endpoint – Hörwerk reads them there, no claims policy needed:

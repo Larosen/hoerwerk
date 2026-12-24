@@ -166,7 +166,7 @@ interface AudiobooksStatus {
   /** everything that is open and the newest finished ones; ``done`` counts all of those (the rest: /finished) */
   jobs: AudiobookJob[]; review: number; done?: number; queues?: { encode: QueueStat; io: QueueStat };
 }
-interface LibraryStats { books: number; m4b: number; other: number; last_scan: number | null; scanning: boolean; trickle?: { on: boolean; left: number } }
+interface LibraryStats { books: number; m4b: number; other: number; last_scan: number | null; scanning: boolean; error: string | null; unreadable: number; trickle?: { on: boolean; left: number } }
 interface UnconvertedBook {
   path: string; title: string; authors: string[]; series: string | null; series_position: string | null;
   files: number; format: string; job: { id: string; status: BookStatus } | null; cover?: boolean;

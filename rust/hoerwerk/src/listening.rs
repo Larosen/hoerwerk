@@ -8,9 +8,18 @@ use std::sync::Mutex;
 use serde_json::{Map, Value, json};
 
 use crate::app::App;
+use crate::mediaservers::MediaError;
 use crate::text::{self, now, t};
 
 const CACHE_SECONDS: f64 = 15.0 * 60.0;
+
+/// How long a history read is kept (the tests shorten it).
+fn cache_seconds() -> f64 {
+    std::env::var("LISTEN_CACHE_SECONDS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(CACHE_SECONDS)
+}
 
 fn key_of(kind: &str) -> Option<&'static str> {
     match kind {
@@ -52,6 +61,22 @@ fn date(ts: f64) -> String {
     format!("{:04}-{:02}-{:02}", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday)
 }
 
+/// A source that just failed is not asked again for this long: the page does not wait for it a second time.
+const RETRY_SECONDS: f64 = 90.0;
+
+/// "23.12.2026, 14:05"
+fn when(ts: f64) -> String {
+    let tm = text::local(ts);
+    format!(
+        "{:02}.{:02}.{}, {:02}:{:02}",
+        tm.tm_mday,
+        tm.tm_mon + 1,
+        tm.tm_year + 1900,
+        tm.tm_hour,
+        tm.tm_min
+    )
+}
+
 type Cache = HashMap<(String, i64, String), (f64, Value)>;
 
 /// The people who listen without a Hörwerk account: an Audiobookshelf account and/or a Plex profile, merged by an admin.
@@ -62,9 +87,32 @@ const TARGETS_SECONDS: f64 = 10.0 * 60.0;
 pub struct Listening {
     cache: Mutex<Cache>,
     targets: Mutex<Option<(f64, Value)>>,
+    /// what failed just now ("abs": the server did not answer; "abs:<id>": this account) -> (when, what it said)
+    failed: Mutex<HashMap<String, (f64, String)>>,
 }
 
 impl Listening {
+    fn down(&self, kind: &str, id: &str) -> Option<String> {
+        let mut f = self.failed.lock().unwrap_or_else(|p| p.into_inner());
+        f.retain(|_, (at, _)| *at > now() - RETRY_SECONDS);
+        f.get(kind)
+            .or_else(|| f.get(&format!("{kind}:{id}")))
+            .map(|x| x.1.clone())
+    }
+
+    /// A server that does not answer holds up every account; another error is about this one.
+    fn note_failure(&self, kind: &str, id: &str, e: &MediaError) {
+        let key = if e.timeout {
+            kind.to_string()
+        } else {
+            format!("{kind}:{id}")
+        };
+        self.failed
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(key, (now(), e.message.clone()));
+    }
+
     pub fn available(app: &App) -> Value {
         let (a, p) = (app.abs.public_config(), app.plex.public_config());
         json!({"abs": !s(&a, "url").is_empty() && a["token_set"] == true, "plex": !s(&p, "url").is_empty() && p["token_set"] == true})
@@ -112,6 +160,7 @@ impl Listening {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .retain(|k, _| k.1 != uid);
+        self.failed.lock().unwrap_or_else(|p| p.into_inner()).clear();
         Ok(Self::links(app, uid))
     }
 
@@ -126,11 +175,11 @@ impl Listening {
         self.set_link(app, uid, "abs", Some(&found)).map_err(|e| (false, e))
     }
 
-    fn abs_history(app: &App, abs_id: &str) -> Result<Value, String> {
-        let items = app.abs.library_items().map_err(|e| e.message)?;
-        let stats = app.abs.listening_stats(abs_id).map_err(|e| e.message)?;
+    fn abs_history(app: &App, abs_id: &str) -> Result<Value, MediaError> {
+        let items = app.abs.library_items()?;
+        let stats = app.abs.listening_stats(abs_id)?;
         let mut books = Vec::new();
-        for p in app.abs.progress(abs_id).map_err(|e| e.message)? {
+        for p in app.abs.progress(abs_id)? {
             let item = items.get(&text_of(&p["libraryItemId"])).cloned().unwrap_or(json!({}));
             if item.as_object().is_none_or(|o| o.is_empty()) && s(&p, "displayTitle").is_empty() {
                 continue;
@@ -157,10 +206,10 @@ impl Listening {
         Ok(json!({"books": books, "days": days}))
     }
 
-    fn plex_history(app: &App, plex_id: &str) -> Result<Value, String> {
-        let plays = app.plex.history(plex_id, 0.0, 2000).map_err(|e| e.message)?;
+    fn plex_history(app: &App, plex_id: &str) -> Result<Value, MediaError> {
+        let plays = app.plex.history(plex_id, 0.0, 2000)?;
         let keys: Vec<String> = plays.iter().map(|p| s(p, "key").to_string()).collect();
-        let lengths = app.plex.durations(&keys, 150);
+        let lengths = app.plex.durations(&keys, 150)?;
         let mut days: BTreeMap<String, f64> = BTreeMap::new();
         let mut order: Vec<String> = Vec::new();
         let mut books: HashMap<String, Value> = HashMap::new();
@@ -209,20 +258,28 @@ impl Listening {
             }
             let id = text_of(&link["id"]);
             let key = (kind.to_string(), uid, id.clone());
-            let hit = self
-                .cache
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .get(&key)
-                .filter(|(at, _)| *at > now() - CACHE_SECONDS)
-                .map(|x| x.1.clone());
+            let hit = self.cache.lock().unwrap_or_else(|p| p.into_inner()).get(&key).cloned();
             let part = match hit {
-                Some(v) => v,
-                None => {
-                    let fetched = if kind == "abs" {
-                        Self::abs_history(app, &id)
-                    } else {
-                        Self::plex_history(app, &id)
+                Some((at, v)) if at > now() - cache_seconds() => v,
+                stale => {
+                    let fetched = match self.down(kind, &id) {
+                        Some(e) => Err(e),
+                        None => if kind == "abs" {
+                            Self::abs_history(app, &id)
+                        } else {
+                            Self::plex_history(app, &id)
+                        }
+                        .map_err(|e| {
+                            self.note_failure(kind, &id, &e);
+                            crate::text::warn(
+                                "Hörverlauf",
+                                &t(
+                                    "Hörverlauf ({source}): {error}",
+                                    &[("source", kind), ("error", &e.message)],
+                                ),
+                            );
+                            e.message
+                        }),
                     };
                     match fetched {
                         Ok(v) => {
@@ -233,14 +290,20 @@ impl Listening {
                             c.insert(key, (now(), v.clone()));
                             v
                         }
-                        Err(e) => {
-                            crate::text::warn(
-                                "Hörverlauf",
-                                &t("Hörverlauf ({source}): {error}", &[("source", kind), ("error", &e)]),
-                            );
-                            errors.push(e);
-                            continue;
-                        }
+                        // what was known last, and from when
+                        Err(e) => match stale {
+                            Some((at, v)) => {
+                                errors.push(t(
+                                    "{error} – gezeigt wird der Stand vom {date}",
+                                    &[("error", &e), ("date", &when(at))],
+                                ));
+                                v
+                            }
+                            None => {
+                                errors.push(e);
+                                continue;
+                            }
+                        },
                     }
                 }
             };
@@ -252,7 +315,8 @@ impl Listening {
         // Plex knows no genres: take them from the same book in Audiobookshelf, when there is one
         if books.iter().any(|b| b["source"] == "plex")
             && Self::available(app)["abs"] == true
-            && let Ok(items) = app.abs.library_items()
+            && self.down("abs", "").is_none()
+            && let Ok(items) = app.abs.library_items().inspect_err(|e| self.note_failure("abs", "", e))
         {
             let by_title: HashMap<String, Value> = items
                 .values()
@@ -337,31 +401,25 @@ impl Listening {
         }
         let avail = Self::available(app);
         let mut errors = Vec::new();
-        let mut get = |on: bool, r: Result<Vec<Value>, crate::mediaservers::MediaError>| -> Value {
-            if !on {
+        let mut get = |kind: &str, ask: &dyn Fn() -> Result<Vec<Value>, MediaError>| -> Value {
+            if avail[kind] != true {
                 return json!([]);
             }
-            r.map(|v| json!(v)).unwrap_or_else(|e| {
-                errors.push(e.message);
+            // asked for anew (somebody is waiting for exactly this): tried, whatever just happened
+            let failed = match self.down(kind, "accounts").filter(|_| !fresh) {
+                Some(e) => Err(e),
+                None => ask().map_err(|e| {
+                    self.note_failure(kind, "accounts", &e);
+                    e.message
+                }),
+            };
+            failed.map(|v| json!(v)).unwrap_or_else(|e| {
+                errors.push(e);
                 json!([])
             })
         };
-        let abs = get(
-            avail["abs"] == true,
-            if avail["abs"] == true {
-                app.abs.users()
-            } else {
-                Ok(Vec::new())
-            },
-        );
-        let plex = get(
-            avail["plex"] == true,
-            if avail["plex"] == true {
-                app.plex.accounts()
-            } else {
-                Ok(Vec::new())
-            },
-        );
+        let abs = get("abs", &|| app.abs.users());
+        let plex = get("plex", &|| app.plex.accounts());
         let v = json!({"abs": abs, "plex": plex});
         if errors.is_empty() {
             *self.targets.lock().unwrap_or_else(|p| p.into_inner()) = Some((now(), v.clone()));
