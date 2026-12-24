@@ -47,7 +47,8 @@ jobs:
             rust/target
           key: cargo-build-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock', 'rust/rust-toolchain.toml') }}
           restore-keys: cargo-build-${{ runner.os }}-
-      - run: cargo build --release --locked -p hoerwerk -p hw-run -p hw-tags
+      # lock-order: a wait that could last for ever fails the test that comes by it (the image is built without)
+      - run: cargo build --release --locked -p hoerwerk -p hw-run -p hw-tags --features hoerwerk/lock-order
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
           name: programs
@@ -83,7 +84,7 @@ jobs:
           restore-keys: cargo-check-${{ runner.os }}-
       - run: cargo fmt --check
       - run: cargo clippy --release --all-targets --locked -- -D warnings
-      - run: cargo test --release --locked
+      - run: cargo test --release --locked --features hoerwerk/lock-order
       - name: Licenses, advisories and sources of every crate
         run: |
           # the cached binary counts only in the pinned version

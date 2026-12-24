@@ -463,11 +463,16 @@ impl Drop for Locked<'_> {
 }
 
 /// The order of the locks: the files, the list of the jobs, a single job. Whoever waits for one of the first two with a
-/// job locked can wait for ever – found by any test that comes by here.
+/// job locked can wait for ever – found by any test that comes by here (the released program does not ask: it can go well).
 #[track_caller]
 fn no_job_locked() {
-    debug_assert!(LOCKED.with_borrow(Vec::is_empty), "waits with a job locked");
+    if LOCK_ORDER {
+        assert!(LOCKED.with_borrow(Vec::is_empty), "waits with a job locked");
+    }
 }
+
+/// On in debug builds and in the programs the CI tests with.
+const LOCK_ORDER: bool = cfg!(any(debug_assertions, feature = "lock-order"));
 
 /// A job and what belongs to it at runtime only.
 pub struct Slot {
@@ -6461,10 +6466,11 @@ mod tests {
         assert!(!caught(&|| one.say(&two.lock().name.clone())));
         assert_eq!(one.lock().message, "zwei"); // free again
         let p = Pipeline::new(Path::new("/in"), Path::new("/lib"), Path::new("/work"));
-        assert!(caught(&|| {
+        let waits = caught(&|| {
             let _job = one.lock();
             let _files = p.file_guard();
-        }));
+        });
+        assert_eq!(waits, LOCK_ORDER);
         drop(p.file_guard());
     }
 
