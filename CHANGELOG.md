@@ -45,6 +45,7 @@ What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`)
 - **Upload:** names with `? : * " < > |` are accepted (those characters are replaced), a folder ending in `.part` is no longer lost, and a refused file says why.
 - **The log page no longer shows lines twice** with debug logging on.
 - **Accounts created by single sign-on can switch their second factor off again** (with a current code).
+- **Leaving a page while it is still loading no longer causes a script error.**
 - **A match chosen by hand stays chosen:** the book no longer returns to the *Match* tile right after filing because of a missing ASIN, another length, year or narrator – also when a restart came in between.
 - **"Fine as it is" goes along:** matching a book anew no longer forgets it. A book deleted or replaced as a duplicate takes these decisions with it, so another book at the same place does not inherit them.
 - **A library check started while one is running** is no longer dropped: it looks once more at what came in between.
