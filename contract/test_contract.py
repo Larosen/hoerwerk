@@ -2896,7 +2896,14 @@ class Lifecycle(unittest.TestCase):
     def test_renaming_many_books_goes_on_after_a_restart(self):
         """An update (docker stop, new image) in the middle of "rename the chapters of all these books": what was not
         done yet is done after the next start – without anyone asking again."""
-        s = Server()
+        s = Server(env={"FFMPEG_SANDBOX": "off"})
+        # while the file "slow" is there, looking at the chapters of a book takes a moment: the batch lasts for seconds,
+        # however fast the server is and however long signing in takes on a busy machine
+        slow, probe = os.path.join(s.dir, "slow"), os.path.join(s.dir, "ffprobe")
+        with open(probe, "w", encoding="utf-8") as fh:
+            fh.write(f'#!/bin/sh\ncase "$*" in *-show_chapters*) [ -f {slow} ] && sleep 0.5;; esac\nexec {shutil.which("ffprobe")} "$@"\n')
+        os.chmod(probe, 0o755)
+        s.env["FFPROBE"] = probe
         try:
             meta = os.path.join(s.dir, "kapitel.txt")
             with open(meta, "w", encoding="utf-8") as fh:
@@ -2914,11 +2921,13 @@ class Lifecycle(unittest.TestCase):
             todo = lambda: admin.get("/api/library/books?issue=chapters&limit=100")["total"]      # noqa: E731
             admin.wait(lambda: todo() == 20, 60, what="the check to find all books")
             paths = [b["path"] for b in admin.get("/api/library/books?issue=chapters&limit=100")["books"]]
+            open(slow, "w").close()
             admin.call("POST", "/api/library/chapters/batch", {"paths": paths})
             self.assertEqual(s.stop(signal.SIGTERM), 0, s.output())
             s.start()
             admin = Client(s, ADMIN["name"], ADMIN["password"])
             self.assertGreater(todo(), 0)                                       # stopped in the middle
+            os.remove(slow)
             admin.wait(lambda: todo() == 0, 60, what="the rest to be renamed after the restart")
             # done is done: another start begins nothing
             self.assertEqual(s.stop(signal.SIGTERM), 0, s.output())
