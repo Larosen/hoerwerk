@@ -166,7 +166,8 @@ function initDetail(): void {
   onLive("library", () => detail.cache.clear());       // a book came or went: ask again
   $("#detailScrim").addEventListener("click", closeDetail);
   document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && detail.current && !window.matchMedia(WIDE).matches) closeDetail();
+    // (Escape on a window above the sheet closes that window only)
+    if (e.key === "Escape" && detail.current && !window.matchMedia(WIDE).matches && !document.querySelector("dialog[open]")) closeDetail();
   });
   // the book belongs to the page it was opened on: another page (or the same page opened anew) closes it
   let shownOn = "";
