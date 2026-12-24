@@ -3,7 +3,13 @@
 What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`), a GitHub release and an image
 (`ghcr.io/larosen/hoerwerk:1.0.0`); `latest` is always the newest one.
 
-## Unreleased
+## 1.4.1 – 2026-12-24
+
+A thorough repair: no audiobook gets lost when something goes wrong halfway, the server keeps answering whatever a disk,
+a share or another service does, and what you decided about a book stays decided.
+
+**Before you update:** if you use Plex, choose its library under *Settings → Audiobookshelf & Plex* – without one, nothing
+from Plex counts as heard any more.
 
 ### Added
 - **Small covers ahead of time:** after a library scan the missing small copies are made quietly, so the first look at a big library does not wait for them.
@@ -26,6 +32,8 @@ What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`)
 - **Plex needs a chosen library:** without one, nothing Plex reports counts as heard any more (before, music and films counted as audiobooks). The account page, the statistics and the Plex settings say so. The statistics now also show which media server could not be asked.
 - **Monthly limit:** books that arrived keep counting when their request is deleted from the list.
 - **Family accounts** no longer receive server folder paths with their requests.
+- **A fixed image version stays what was released:** `:1.4.1` is only renewed with security updates. Until now such a
+  name moved on with every change made after the release.
 - **Clearer words and narrow screens:** “Select all 2” instead of “All (2)”; the dialog of “Match all …” is named like its button; the sort bar of the library is complete on a phone, the header no longer breaks into three lines beside the side bar, and the tick on a cover in the shelf view is smaller.
 - **Chapter preview:** when reading the files takes a while, it says so.
 - **Small covers in lists, shelf and detail view:** the server sends them at 300 or 600 px instead of in their original size (often several hundred KB each), keeps the small copies in `/config/thumbs`, and the browser keeps them until the cover changes. Until a picture is there, a coloured tile shows in its place.
@@ -34,12 +42,11 @@ What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`)
 - **The list of audiobook jobs is small:** it was sent whole with every change and every percent of a conversion – about 2 MB with 200 finished jobs, on a phone too. It now holds what is open and the 25 finished last (*Show more* brings the others), without the hits and files only an opened job shows; a running conversion sends just its numbers. In a test with 200 finished books that is 27 KB instead of 1.7 MB. All longer answers of the server are sent compressed as well. What is open now stands above what is finished.
 
 ### Fixed
-- **Back closes what is open:** the browser's or phone's “back” closes the book sheet or a dialog (a question above the sheet first) and stays on the page, instead of leaving it.
-- **Clearer tidy-up previews:** “Add details” and the chapter preview name books by their title instead of the folder name, and point to the menu's “Look for a better one” and “Match again”.
-- **Cancelled is not an error:** a cancelled job is not counted under “Errors”, says so once, and a book of the library is reported as unchanged; its card shows the title, the path below. “Back into the library” says that the book goes back.
-- **Upload with empty files:** they are named before anything is sent, and you decide whether to upload without them. A failed upload says that nothing was uploaded; “file is empty” and “file is too big” are separate messages.
-- **Small display faults:** the “loading failed” box spans the whole shelf instead of one cover column, long titles in the list end with an ellipsis, the second-factor code hint is no longer cut off, “Originals:” is translated, and one of something is written in the singular (“1 error”, “1 chapter”).
-- **Cancelled jobs can be taken off the list all at once,** and the ✕ of a question no longer covers its text.
+- **One slow page no longer holds up all the others:** putting together a list of a big library on a network share could stop the whole server for seconds – pages, covers and the answer to the proxy's health check. Whatever may wait for a disk now runs aside; everything else is answered meanwhile.
+- **The health check is always answered,** also under load.
+- **Many covers at once** wait for each other instead of taking the places of the rest of the page, and a request that finds no place waits a moment before it is turned away. When requests are turned away, the log says so.
+- **Signing in** has places of its own on the server, so neither side waits for the other when a lot is going on.
+- **The daily copy of the database** no longer makes pages wait.
 - **A download recognised by the lengths of its tracks no longer stops the whole server** – and again after every restart.
 - **The last copy of a book stays:** a restart while a corrected book is being filed, two converted copies that name each
   other as the one to keep, a share that drops while tags are written, and corrections begun under 1.4.0 no longer cost a
@@ -57,6 +64,12 @@ What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`)
   beside "O".
 - **While the library is away, moving and deleting say so** instead of calling the books gone.
 - **Finished and cancelled jobs keep their cover.**
+- **Back closes what is open:** the browser's or phone's “back” closes the book sheet or a dialog (a question above the sheet first) and stays on the page, instead of leaving it.
+- **Clearer tidy-up previews:** “Add details” and the chapter preview name books by their title instead of the folder name, and point to the menu's “Look for a better one” and “Match again”.
+- **Cancelled is not an error:** a cancelled job is not counted under “Errors”, says so once, and a book of the library is reported as unchanged; its card shows the title, the path below. “Back into the library” says that the book goes back.
+- **Upload with empty files:** they are named before anything is sent, and you decide whether to upload without them. A failed upload says that nothing was uploaded; “file is empty” and “file is too big” are separate messages.
+- **Small display faults:** the “loading failed” box spans the whole shelf instead of one cover column, long titles in the list end with an ellipsis, the second-factor code hint is no longer cut off, “Originals:” is translated, and one of something is written in the singular (“1 error”, “1 chapter”).
+- **Cancelled jobs can be taken off the list all at once,** and the ✕ of a question no longer covers its text.
 - **A job that locks itself or runs into a bug fails with a word in the log** instead of standing still and taking the
   server along.
 - **A storage hiccup no longer empties the library:** a missing or unreadable library folder changes nothing, books in folders that cannot be read stay as they were (with the date they were added), and a library of ten or more books of which hardly any is left is taken for "not mounted". The settings say so; if it really is meant to be like that, press "Scan now" twice. A book that is ready meanwhile waits until the library is back, instead of being filed into the empty mount point.
@@ -125,11 +138,6 @@ What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`)
 - **Password managers leave the key fields alone:** they no longer fill the login into keys and tokens of the settings, so no false "unsaved changes" question comes up.
 - **What is no address is refused:** a bare word as the address of a service is reported at its field and nothing is saved – before, it was stored and the token deleted.
 - **Indexer key field:** its placeholder is no longer cut off.
-- **One slow page no longer holds up all the others:** putting together a list of a big library on a network share could stop the whole server for seconds – pages, covers and the answer to the proxy's health check. Whatever may wait for a disk now runs aside; everything else is answered meanwhile.
-- **The health check is always answered,** also under load.
-- **Many covers at once** wait for each other instead of taking the places of the rest of the page, and a request that finds no place waits a moment before it is turned away. When requests are turned away, the log says so.
-- **Signing in** has places of its own on the server, so neither side waits for the other when a lot is going on.
-- **The daily copy of the database** no longer makes pages wait.
 - **"Hörwerk was updated" also appears for a new build with the same version number** (images of the main branch).
 - **The language no longer jumps back** when it is changed while the server works on something in the background.
 - **A part of a book is no sure hit:** "… Buch der Unruhe 1" was loaded by itself for the whole book (18 % shorter). A release that numbers the title of a book without a volume now waits for you ("Part 1? Please take a look"), and the list says when a release is from another year than the book.
@@ -158,7 +166,6 @@ What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`)
 - **The person window starts afresh:** the tick for automatic requests and the follow state of the person before no longer carry over.
 - **Statistics count declined requests only as declined** – not as audiobooks asked for, nor towards languages and genres.
 - **The system check no longer calls live updates broken** while the connection is still opening.
-- **The library's *Select all* mentions deleting only where it is offered.**
 - **English interface:** reasons the server noted earlier are translated on the review card, in "Already in the library: … (same author and title)" and on the cards under *Following*.
 - **On a phone** a long author name on a request card wraps left aligned, and long buttons on the card of a double wrap instead of running out of it.
 - **The main menu between 780 and 900 pixels:** the items were stretched over the whole width and unevenly high. They stand below each other again, as on wider screens.
