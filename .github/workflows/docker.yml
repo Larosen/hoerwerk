@@ -207,7 +207,7 @@ jobs:
     timeout-minutes: 25
     strategy:
       fail-fast: false
-      matrix: &parts
+      matrix:
         include:
           - part: functions
             args: --grep-invert "@pages|@refusals"
@@ -304,7 +304,14 @@ jobs:
     timeout-minutes: 25
     strategy:
       fail-fast: false
-      matrix: *parts
+      matrix:
+        include:
+          - part: functions
+            args: --grep-invert "@pages|@refusals"
+          - part: pages
+            args: app library sweep --grep-invert @refusals
+          - part: refusals
+            args: sweep --grep @refusals
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
