@@ -37,7 +37,7 @@ const router = {
 const layers = {
   open: [] as HTMLElement[],                                     // bottom to top
   depth: (history.state as HistoryState | null)?.layer ?? 0,     // the steps of this kind behind the current entry
-  moving: false,                                                 // a step back of our own is under way
+  moving: 0,                                                     // a step back of our own is under way (its timer)
   waiting: [] as (() => void)[],
 };
 
@@ -56,9 +56,18 @@ function syncLayers(): void {
 }
 
 function stepBack(steps: number): void {
-  layers.moving = true;
+  // (a browser that has no such step left says nothing at all: then on without it, the page must not wait for ever)
+  layers.moving = window.setTimeout(steppedBack, 1500);
   layers.depth -= steps;
   history.go(-steps);
+}
+
+function steppedBack(): void {
+  clearTimeout(layers.moving);
+  layers.moving = 0;
+  if (!layers.depth) history.scrollRestoration = "auto";
+  for (const then of layers.waiting.splice(0)) then();
+  syncLayers();
 }
 
 /** Run once the history matches what is on screen: a step back takes a moment, and what is pushed before would be lost. */
@@ -159,13 +168,7 @@ async function asked(ask: () => Promise<boolean>): Promise<boolean> {
 function historyMoved(): void {
   if (!router.ready) return;
   const state = history.state as HistoryState | null;
-  if (layers.moving) {                             // our own step back arrived
-    layers.moving = false;
-    if (!layers.depth) history.scrollRestoration = "auto";
-    for (const then of layers.waiting.splice(0)) then();
-    syncLayers();
-    return;
-  }
+  if (layers.moving) { steppedBack(); return; }    // our own step back arrived
   const then = router.undone;
   if (then) { router.undone = null; then(); return; }
   syncLayers();

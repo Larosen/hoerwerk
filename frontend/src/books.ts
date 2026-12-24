@@ -363,6 +363,14 @@ function renderBooks(): void {
       el("button", { type: "button", class: "btn small ghost", title: t("Nimmt alle Einträge aus der Liste – Dateien und Bibliothek bleiben unberührt"),
         onclick: () => { void clearTrouble(jobs); } }, icon("check"), t("Alle als erledigt abhaken"))));
   }
+  // stopped by hand and nothing left to do (a download still lies in the inbox: it is deleted or ignored there)
+  const stopped = books.filter === "all" ? jobs.filter((j) => j.status === "cancelled" && !j.taken && (j.origin !== "inbox" || !!j.duplicate)) : [];
+  if (stopped.length > 1) {
+    list.append(el("li", { class: "uc-bar" },
+      el("span", { class: "muted small" }, t("{n} abgebrochene Aufträge", { n: stopped.length })),
+      el("button", { type: "button", class: "btn small ghost", title: t("Nimmt alle Einträge aus der Liste – Dateien und Bibliothek bleiben unberührt"),
+        onclick: () => { void clearTrouble(stopped); } }, icon("check"), t("Aus der Liste nehmen"))));
+  }
   // waiting for a match: all of them searched again at once with the current rules (what is sure now goes on by itself)
   const unmatched = books.filter === "review" ? jobs.filter((j) => !j.match && !j.duplicate && !j.hints?.request_conflict) : [];
   if (unmatched.length > 1) {

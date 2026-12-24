@@ -205,3 +205,23 @@ test("Englisch: eine Eins steht in der Einzahl", async ({ page }) => {
     await expect(page.locator("#healthSummary")).toHaveText("1 error, 2 notes");
   } finally { await language("de"); }
 });
+
+test("Abgebrochene Aufträge: unter „Aufträge“ alle auf einmal aus der Liste, keiner zählt als Fehler", async ({ page }) => {
+  await signIn(page);
+  const removed: string[] = [];
+  await page.route("**/api/audiobooks/*", (r) => {
+    if (r.request().method() !== "DELETE") return r.fallback();
+    removed.push(new URL(r.request().url()).pathname.split("/").pop() || "");
+    return r.fulfill({ json: { ok: true } });
+  });
+  await jobs(page, [job({ id: "eins" }), job({ id: "zwei" }), job({ id: "eingang", origin: "inbox" }),
+    job({ id: "kaputt", status: "failed", error: "Kaputt" })]);
+  const filter = page.locator("#bookFilter");
+  await filter.getByRole("button", { name: /Aufträge/ }).click();
+  await expect(filter.getByRole("button", { name: /Fehler/ })).toHaveText(/Fehler\s*1/);
+  await expect(page.getByText("2 abgebrochene Aufträge")).toBeVisible();          // the one in the inbox is not among them
+  await page.getByRole("button", { name: "Aus der Liste nehmen" }).click();
+  await page.locator("#confirmOk").click();
+  await expect(page.getByText("2 Einträge abgehakt")).toBeVisible();
+  expect(removed.sort()).toEqual(["eins", "zwei"]);
+});

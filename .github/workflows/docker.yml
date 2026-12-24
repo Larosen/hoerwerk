@@ -118,10 +118,9 @@ jobs:
         run: pip-audit --strict -r requirements-dev.txt
       - name: Every text of the UI and the server translated (static/i18n/en.json)
         run: python -m unittest discover -s tests -v
-      # every contract/test_*.py – a new file is run without being named here
+      # every contract/test_*.py, four classes at a time – a new file is run without being named here
       - name: API contract, and the tag writer against contract/golden (atom for atom like 7.13)
-        working-directory: contract
-        run: python -m unittest discover -v
+        run: python contract/run.py
 
   # The conversion tests once more with our own ffmpeg 9 inside the mandatory Landlock jail, as in the image.
   jail:

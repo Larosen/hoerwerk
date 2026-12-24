@@ -144,3 +144,14 @@ test("Ungespeicherte Einstellungen: Zurück fragt, noch einmal Zurück heißt ne
   await page.goBack();
   await onPage(page, "/discover");
 });
+
+test("Meldet der Browser den Schritt zurück nicht, geht es trotzdem weiter", async ({ page }) => {
+  await open(page);
+  await openBook(page);
+  await expect(sheet(page)).toBeVisible();
+  await page.evaluate(() => { history.go = () => { /* no such step: no word */ }; });
+  await sheet(page).getByRole("button", { name: "Schließen" }).click();
+  await expect(sheet(page)).toBeHidden();
+  await page.evaluate(() => (window as unknown as { navigate(p: string): void }).navigate("/requests"));
+  await expect.poll(() => path(page), { timeout: 5000 }).toBe("/requests");
+});

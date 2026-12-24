@@ -15,6 +15,7 @@ What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`)
 - **One ASIN on two different books is reported** under *Match*: "True Crime Neuseeland" and "True Crime Neuseeland 2" cannot both be the same title at Audible.
 
 ### Changed
+- **“Select all” ticks right away:** no question before ticking; deleting still asks.
 - **Statistics sizes:** the page takes them from the library index instead of measuring every folder; while the first scan is still counting it says so and fills them in. A size now counts the book's audio files.
 - **The import of settings checks what saving checks:** the public address, debug logging and the rule "Admins need a second factor" behave the same. A field this server cannot take is named after the import; everything else comes in.
 - **Book details without the shop:** when Audible no longer carries a book of your library, the details say so (instead of “could not be loaded just now”) and show description, narrators, year, publisher and length from the files – also when the shop is only unreachable.
@@ -33,6 +34,12 @@ What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`)
 - **The list of audiobook jobs is small:** it was sent whole with every change and every percent of a conversion – about 2 MB with 200 finished jobs, on a phone too. It now holds what is open and the 25 finished last (*Show more* brings the others), without the hits and files only an opened job shows; a running conversion sends just its numbers. In a test with 200 finished books that is 27 KB instead of 1.7 MB. All longer answers of the server are sent compressed as well. What is open now stands above what is finished.
 
 ### Fixed
+- **Back closes what is open:** the browser's or phone's “back” closes the book sheet or a dialog (a question above the sheet first) and stays on the page, instead of leaving it.
+- **Clearer tidy-up previews:** “Add details” and the chapter preview name books by their title instead of the folder name, and point to the menu's “Look for a better one” and “Match again”.
+- **Cancelled is not an error:** a cancelled job is not counted under “Errors”, says so once, and a book of the library is reported as unchanged; its card shows the title, the path below. “Back into the library” says that the book goes back.
+- **Upload with empty files:** they are named before anything is sent, and you decide whether to upload without them. A failed upload says that nothing was uploaded; “file is empty” and “file is too big” are separate messages.
+- **Small display faults:** the “loading failed” box spans the whole shelf instead of one cover column, long titles in the list end with an ellipsis, the second-factor code hint is no longer cut off, “Originals:” is translated, and one of something is written in the singular (“1 error”, “1 chapter”).
+- **Cancelled jobs can be taken off the list all at once,** and the ✕ of a question no longer covers its text.
 - **A download recognised by the lengths of its tracks no longer stops the whole server** – and again after every restart.
 - **The last copy of a book stays:** a restart while a corrected book is being filed, two converted copies that name each
   other as the one to keep, a share that drops while tags are written, and corrections begun under 1.4.0 no longer cost a
