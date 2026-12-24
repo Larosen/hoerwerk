@@ -308,6 +308,7 @@ legend { font-weight: 620; font-size: 14px; padding: 0 10px 0 0; color: var(--te
 .load-error {
   display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); flex-wrap: wrap;
   padding: var(--space-3); border-radius: var(--radius-sm); background: var(--err-soft); color: var(--err); list-style: none;
+  grid-column: 1 / -1;                          /* a list laid out as a grid (shelf, cards): not one column of it */
 }
 [aria-busy="true"]:not(button):not(.btn) { cursor: progress; }
 
@@ -535,6 +536,8 @@ table.tracks input { width: 100%; }
 .lib-row .gen-author { display: none; }
 .lib-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .lib-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* the title is a button, which the line's ellipsis does not reach: it cuts its own (the shelf wraps instead) */
+.lib-rows:not(.regal) .lib-open { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 .lib-path { font-size: 11.5px; color: var(--faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lib-side { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex: none; }
 .lib-side .tag { margin: 0; }
@@ -765,6 +768,7 @@ tr.rejected td:first-child span:first-child { color: var(--muted); }
 
 /* Zweitfaktor, Protokoll */
 input.code { width: 120px; letter-spacing: .15em; font-variant-numeric: tabular-nums; }
+input.code::placeholder { letter-spacing: normal; }      /* a hint is words: spread out it would be cut off */
 code.secret { font-size: 13px; word-break: break-all; }
 .ok-text { color: var(--ok); display: flex; align-items: center; gap: 6px; margin: 0 0 8px; }
 .audit-box { margin-top: 12px; }
