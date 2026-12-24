@@ -196,7 +196,7 @@ jobs:
         working-directory: contract
         env:
           HW_LIVE: "1"
-        run: python -m unittest test_contract.Internet -v
+        run: python -m unittest test_contract.Internet test_search_live -v
 
   frontend:
     needs: build

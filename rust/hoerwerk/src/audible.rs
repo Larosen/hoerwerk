@@ -931,23 +931,29 @@ impl Client {
     }
 
     pub fn product(&self, asin: &str, region: &str) -> Result<Value> {
+        match self.product_or_gone(asin, region)? {
+            Some(p) => Ok(p),
+            None => err(t(
+                "ASIN {asin} im Audible-Shop ({region}) nicht gefunden",
+                &[("asin", asin), ("region", region)],
+            )),
+        }
+    }
+
+    /// The product, or None when the shop answers that it has no such book (an empty product or 404) – which is not
+    /// the same as not answering at all.
+    pub fn product_or_gone(&self, asin: &str, region: &str) -> Result<Option<Value>> {
         let params = [
             ("response_groups", RESPONSE_GROUPS.to_string()),
             ("image_sizes", "500,1024".into()),
         ];
-        let data = self.cached(&format!(
-            "{}/1.0/catalog/products/{asin}?{}",
-            api_host(region),
-            form(&params)
-        ))?;
+        let url = format!("{}/1.0/catalog/products/{asin}", api_host(region));
+        let data = match self.cached(&format!("{url}?{}", form(&params))) {
+            Err(e) if e.0 == t("HTTP {code} für {url}", &[("code", "404"), ("url", &url)]) => return Ok(None),
+            other => other?,
+        };
         let p = &data["product"];
-        if s(p, "title").is_empty() {
-            return err(t(
-                "ASIN {asin} im Audible-Shop ({region}) nicht gefunden",
-                &[("asin", asin), ("region", region)],
-            ));
-        }
-        Ok(normalize_product(p, region))
+        Ok((!s(p, "title").is_empty()).then(|| normalize_product(p, region)))
     }
 
     /// The released volumes of a series in order: {asin, title, books}. Box sets and other editions of the same
@@ -1212,7 +1218,9 @@ fn text_of(v: &Value) -> String {
 
 /// How well a candidate fits what we know about the files: 0..1 plus parts.
 pub fn score(book: &Value, hints: &Value) -> Value {
-    let query = s(hints, "query");
+    let query = Some(s(hints, "long_query"))
+        .filter(|q| !q.is_empty())
+        .unwrap_or(s(hints, "query"));
     let qtok = tokens(&format!("{query} {} {}", s(hints, "title"), s(hints, "author")));
     let title = s(book, "title");
     let variants = [
@@ -1241,6 +1249,22 @@ pub fn score(book: &Value, hints: &Value) -> Value {
         t_score = t_score.min(found + 0.3);
     }
     let authors = strs(&book["authors"]);
+    let dur = hints["duration"].as_f64().unwrap_or(0.0);
+    let rt = book["runtime_min"].as_f64().unwrap_or(0.0) * 60.0;
+    let d_score = (dur != 0.0 && rt != 0.0).then(|| {
+        let diff = (dur - rt).abs() / rt;
+        if diff <= 0.02 {
+            1.0
+        } else {
+            (1.0 - (diff - 0.02) / 0.18).max(0.0)
+        }
+    });
+    // the files carry a long subtitle the shop's title lacks: the very main title and the very length are that book
+    // (not for a main title of one word, a series name as in "Die Fälle: Der rote Hahn")
+    let short = tokens(s(hints, "short_title"));
+    if short.len() >= 2 && tokens(title) == short && d_score == Some(1.0) {
+        t_score = 1.0;
+    }
     let a_score = if !s(hints, "author").is_empty() {
         let ha = s(hints, "author");
         let r = authors.iter().map(|a| ratio(a, ha)).fold(0.0, f64::max);
@@ -1260,16 +1284,6 @@ pub fn score(book: &Value, hints: &Value) -> Value {
             .map(|n| ratio(n, s(hints, "narrator")))
             .fold(0.0, f64::max)
     };
-    let dur = hints["duration"].as_f64().unwrap_or(0.0);
-    let rt = book["runtime_min"].as_f64().unwrap_or(0.0) * 60.0;
-    let d_score = (dur != 0.0 && rt != 0.0).then(|| {
-        let diff = (dur - rt).abs() / rt;
-        if diff <= 0.02 {
-            1.0
-        } else {
-            (1.0 - (diff - 0.02) / 0.18).max(0.0)
-        }
-    });
     let mut total = match d_score {
         Some(d) => t_score * 0.55 + a_score * 0.25 + d * 0.20,
         // the files have a runtime, the candidate has none: unknown counts half – a library record without runtime
@@ -1408,6 +1422,108 @@ pub fn author_words(author: &str) -> Vec<String> {
     rx::findall(rx!(r"[\wäöüß]+"), &author.to_lowercase())
 }
 
+/// The first of a list of authors: what a shop search can do something with ("Anna Autorin, Bert Zweiter, …" finds
+/// nothing). "Storm, Theodor" is one person.
+pub fn first_author(names: &str) -> &str {
+    let person = names.split(';').map(str::trim).find(|p| !p.is_empty()).unwrap_or("");
+    match person
+        .split(',')
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()[..]
+    {
+        [last, _] if !last.contains(' ') => person,
+        [first, ..] => first,
+        [] => "",
+    }
+}
+
+/// A search text longer than this can't be read or edited in the review's search field (and finds nothing).
+const QUERY_MAX: usize = 60;
+
+/// The first words of a search text that fit the search field.
+pub fn short_query(text: &str) -> String {
+    let mut out = String::new();
+    for word in text.split_whitespace() {
+        if !out.is_empty() && out.chars().count() + 1 + word.chars().count() > QUERY_MAX {
+            break;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(word);
+    }
+    out
+}
+
+/// What a shop is searched with for a book known by its title and authors: the tidied title, the title without its
+/// subtitle ("" when it has none), the first author, and the short text of both for the search field.
+pub struct SearchText {
+    pub title: String,
+    pub short_title: String,
+    pub author: String,
+    pub query: String,
+}
+
+pub fn search_text(title: &str, authors: &str) -> SearchText {
+    let author = first_author(&unseparated(&strip_roles(authors))).to_string();
+    let tidy = tidy_title(title);
+    let or_tidy = |t: &str| {
+        Some(clean_query(t))
+            .filter(|c| !c.is_empty())
+            .unwrap_or_else(|| t.trim().to_string())
+    };
+    let title = or_tidy(&tidy);
+    // "Titel: Untertitel", "Titel - Untertitel", "Titel (Reihe 7)"; "Author - Titel" keeps the title
+    let bare = sub(rx!(r"\s*(?:\([^()]*\)|\[[^\[\]]*\])\s*$"), &tidy, "");
+    let split = rx::split(rx!(r":\s+|\s+[-–—|]\s+"), &bare);
+    let parts: Vec<&str> = split.iter().map(|p| p.trim()).filter(|p| !p.is_empty()).collect();
+    let main = match parts[..] {
+        [a, b, ..] if !tidy.starts_with(&format!("{a}:")) && ratio(a, &author) > 0.9 => Some(b),
+        [a, ..] => Some(a),
+        [] => None,
+    };
+    // what only numbers the volume or season is no subtitle: without it another book would be searched
+    let numbers = rx!(r"(?i)\b(?:staffel|season|teil|part|band|vol(?:ume)?|folge|buch|book)\.?\s*\d+");
+    let main = main.filter(|m| {
+        !tokens(&sub(numbers, m, " ")).is_empty()
+            && (is_match(numbers, m) || !is_match(numbers, &tidy.replacen(*m, "", 1)))
+    });
+    let short_title = main
+        .map(or_tidy)
+        .filter(|m| m.chars().count() >= 3 && *m != title)
+        .unwrap_or_default();
+    // a podcast is often its own author: named once
+    let with_author = |t: &str| {
+        let words = tokens(t);
+        if !words.is_empty() && !tokens(&author).is_empty() && tokens(&author).is_subset(&words) && words.len() > 2 {
+            clean_query(t)
+        } else {
+            clean_query(&format!("{t} {author}"))
+        }
+    };
+    let mut query = with_author(&title);
+    if query.chars().count() > QUERY_MAX && !short_title.is_empty() {
+        query = with_author(&short_title);
+    }
+    if query.chars().count() > QUERY_MAX {
+        // the author stays, the title is cut
+        let name = clean_query(&author);
+        let room = QUERY_MAX.saturating_sub(name.chars().count() + 1);
+        let mut head = short_query(if short_title.is_empty() { &title } else { &short_title });
+        while head.chars().count() > room && head.contains(' ') {
+            head.truncate(head.rfind(' ').unwrap_or(0));
+        }
+        query = short_query(&format!("{head} {name}"));
+    }
+    SearchText {
+        title,
+        short_title,
+        author,
+        query,
+    }
+}
+
 pub fn surname_of(author: &str) -> String {
     author_words(author)
         .into_iter()
@@ -1463,7 +1579,7 @@ const TAG_WORDS: [&str; 26] = [
 /// Searches built from what a folder is called – for when the full search finds nothing or only other books.
 pub fn content_queries(query: &str, author: &str, limit: usize) -> Vec<String> {
     let names: BTreeSet<String> = author_words(author).into_iter().collect();
-    let surname = surname_of(author);
+    let surname = surname_of(first_author(author));
     let words: Vec<String> = rx::split(rx!(r"[\s._]+"), query)
         .into_iter()
         .filter(|w| {
@@ -1540,7 +1656,32 @@ fn with_query(hints: &Value, q: &str) -> Value {
     h
 }
 
-/// Search strategy: ASIN -> title+author -> keywords -> shorter searches; results ranked.
+/// Searches one lookup may make (the shop is asked politely, see polite.rs).
+const MAX_SEARCHES: usize = 8;
+/// In the background (seconds between two requests and a daily share, see polite.rs), once there are hits and only
+/// wrong ones: the title without its subtitle, with and without the author.
+const MAX_SEARCHES_BACKGROUND: usize = 4;
+
+/// A hit that can be the files' book: its title fits (with or without the subtitle) or its length does – and nothing
+/// rules it out (another volume, language or a far other length).
+fn plausible(book: &Value, hints: &Value) -> bool {
+    let duration = hints["duration"].as_f64().unwrap_or(0.0);
+    if crate::releases::mismatch(s(hints, "folder"), book, duration).is_some() {
+        return false;
+    }
+    let m = score(book, hints);
+    let mut title = m["title"].as_f64().unwrap_or(0.0);
+    if !s(hints, "short_title").is_empty() {
+        let mut short = hints.clone();
+        short["title"] = hints["short_title"].clone();
+        title = title.max(score(book, &short)["title"].as_f64().unwrap_or(0.0));
+    }
+    // the length alone is chance: the title has to be at least roughly it
+    title >= 0.8 || (title >= 0.4 && m["duration"].as_f64().is_some_and(|d| d >= 0.9))
+}
+
+/// Search strategy: ASIN -> title+author -> keywords -> shorter searches while nothing is plausible (not for what a
+/// person typed, `literal`); all results ranked together.
 pub fn lookup(client: &Client, hints: &Value, region: &str, limit: usize) -> Result<Vec<Value>> {
     if let Some(asin) = hints["asin"].as_str().filter(|a| !a.is_empty())
         && let Ok(p) = client.product(asin, region)
@@ -1549,22 +1690,35 @@ pub fn lookup(client: &Client, hints: &Value, region: &str, limit: usize) -> Res
     }
     let mut order: Vec<String> = Vec::new();
     let mut results: HashMap<String, Value> = HashMap::new();
-    let add = |found: Vec<Value>, order: &mut Vec<String>, results: &mut HashMap<String, Value>| {
-        for b in found {
+    let mut searches = 0;
+    let mut plausible_found = false;
+    let background = crate::polite::current() == crate::polite::Class::Background;
+    let mut ask = |keywords: &str,
+                   title: &str,
+                   author: &str,
+                   order: &mut Vec<String>,
+                   results: &mut HashMap<String, Value>|
+     -> Result<bool> {
+        searches += 1;
+        for b in client.search_for_files(region, keywords, title, author, limit)? {
             let k = text_of(&b["asin"]);
             if let std::collections::hash_map::Entry::Vacant(e) = results.entry(k.clone()) {
                 order.push(k);
+                plausible_found |= plausible(&b, hints);
                 e.insert(b);
             }
         }
+        let max = if background && !results.is_empty() {
+            MAX_SEARCHES_BACKGROUND
+        } else {
+            MAX_SEARCHES
+        };
+        Ok(plausible_found || searches >= max)
     };
-    let (title, author) = (s(hints, "title"), s(hints, "author"));
+    let (title, author) = (s(hints, "title"), first_author(s(hints, "author")));
+    let mut done = false;
     if !title.is_empty() && !author.is_empty() {
-        add(
-            client.search_for_files(region, "", title, author, limit)?,
-            &mut order,
-            &mut results,
-        );
+        done = ask("", title, author, &mut order, &mut results)?;
     }
     let query = if s(hints, "query").is_empty() {
         [title, author]
@@ -1575,33 +1729,50 @@ pub fn lookup(client: &Client, hints: &Value, region: &str, limit: usize) -> Res
     } else {
         s(hints, "query").to_string()
     };
-    if !query.is_empty() && results.len() < 3 {
-        add(
-            client.search_for_files(region, &query, "", "", limit)?,
-            &mut order,
-            &mut results,
-        );
+    let asked_query = !query.is_empty() && results.len() < 3;
+    if asked_query {
+        done = ask(&query, "", "", &mut order, &mut results)?;
     }
-    if results.is_empty() {
-        for q in content_queries(&query, author, 8) {
-            add(
-                client.search_for_files(region, &q, "", "", limit)?,
-                &mut order,
-                &mut results,
-            );
-            if !results.is_empty() {
-                break;
+    if !done && hints["literal"] != true {
+        // (keywords, title, author), the closest to the files first
+        let mut steps: Vec<(String, String, String)> = Vec::new();
+        let mut step = |k: &str, t: &str, a: &str| steps.push((k.into(), t.into(), a.into()));
+        if !asked_query && !query.is_empty() {
+            step(&query, "", "");
+        }
+        let short = Some(s(hints, "short_title")).filter(|t| !t.is_empty());
+        if let Some(t) = short
+            && !author.is_empty()
+        {
+            step("", t, author);
+        }
+        if let Some(t) = short.or(Some(title).filter(|t| !t.is_empty() && !author.is_empty())) {
+            step("", t, "");
+        }
+        // a search text that was cut for the search field: its words are all used here
+        let long = Some(s(hints, "long_query")).filter(|q| !q.is_empty()).unwrap_or(&query);
+        for q in content_queries(long, s(hints, "author"), 8) {
+            step(&q, "", "");
+        }
+        for (k, t, a) in steps {
+            match ask(&k, &t, &a, &mut order, &mut results) {
+                Ok(false) => {}
+                // what was found stays when a further search is refused (throttled)
+                Err(e) if results.is_empty() => return Err(e),
+                _ => break,
             }
         }
     }
     let mut hints = hints.clone();
     if results.is_empty() && !s(&hints, "alt_query").is_empty() {
         let alt = s(&hints, "alt_query").to_string();
-        add(
-            client.search_for_files(region, &alt, "", "", limit)?,
-            &mut order,
-            &mut results,
-        );
+        for b in client.search_for_files(region, &alt, "", "", limit)? {
+            let k = text_of(&b["asin"]);
+            if let std::collections::hash_map::Entry::Vacant(e) = results.entry(k.clone()) {
+                order.push(k);
+                e.insert(b);
+            }
+        }
         hints["query"] = json!(alt);
     }
     let mut books: Vec<Value> = order.into_iter().filter_map(|k| results.remove(&k)).collect();
@@ -2282,7 +2453,7 @@ impl Providers {
     }
 
     fn apple(&self, hints: &Value, region: &str) -> Result<Vec<Value>> {
-        let ta = [s(hints, "title"), s(hints, "author")]
+        let ta = [s(hints, "title"), first_author(s(hints, "author"))]
             .into_iter()
             .filter(|x| !x.is_empty())
             .collect::<Vec<_>>()
@@ -2333,7 +2504,7 @@ impl Providers {
         if title_words.is_empty() {
             return Ok(Vec::new());
         }
-        let author_words: Vec<String> = author_words(s(hints, "author"))
+        let author_words: Vec<String> = author_words(first_author(s(hints, "author")))
             .into_iter()
             .filter(|w| w.chars().count() >= 3)
             .collect();
@@ -2413,7 +2584,7 @@ impl Providers {
         if title_words.is_empty() {
             return Ok(Vec::new());
         }
-        let surname = author_words(s(hints, "author")).into_iter().last();
+        let surname = author_words(first_author(s(hints, "author"))).into_iter().last();
         let mut queries = vec![title_words.join(" ")];
         if let Some(name) = surname {
             queries.insert(
@@ -2537,7 +2708,7 @@ impl Providers {
 
     /// Album hits (iTunes search, music) each with its tracks (one lookup per album).
     fn apple_albums_with_tracks(&self, hints: &Value, region: &str) -> Result<Vec<(Value, Tracks)>> {
-        let ta = [s(hints, "title"), s(hints, "author")]
+        let ta = [s(hints, "title"), first_author(s(hints, "author"))]
             .into_iter()
             .filter(|x| !x.is_empty())
             .collect::<Vec<_>>()
@@ -2605,7 +2776,7 @@ impl Providers {
         if !s(hints, "title").is_empty() {
             params.push(("title", s(hints, "title").into()));
             if !s(hints, "author").is_empty() {
-                params.push(("author", s(hints, "author").into()));
+                params.push(("author", first_author(s(hints, "author")).into()));
             }
         } else if !s(hints, "query").is_empty() {
             params.push(("q", s(hints, "query").into()));
@@ -3462,6 +3633,223 @@ mod tests {
             ],
         );
         assert_eq!(b["authors"], json!([]));
+    }
+
+    #[test]
+    fn the_first_of_the_authors() {
+        for (got, want) in [
+            ("Anna Autorin, Bert Zweiter, Cora Dritte", "Anna Autorin"),
+            ("Anna Autorin; Bert Zweiter", "Anna Autorin"),
+            ("Storm, Theodor", "Storm, Theodor"),
+            ("Storm, Theodor; Keller, Gottfried", "Storm, Theodor"),
+            ("Anna Autorin", "Anna Autorin"),
+            ("", ""),
+        ] {
+            assert_eq!(first_author(got), want, "{got}");
+        }
+    }
+
+    #[test]
+    fn the_text_a_shop_is_searched_with() {
+        let t = search_text("Die Insel: Wahre Fälle (Ungekürzt)", "Anna Autorin, Bert Zweiter");
+        assert_eq!(
+            (
+                t.title.as_str(),
+                t.short_title.as_str(),
+                t.author.as_str(),
+                t.query.as_str()
+            ),
+            (
+                "Die Insel Wahre Fälle",
+                "Die Insel",
+                "Anna Autorin",
+                "Die Insel Wahre Fälle Anna Autorin"
+            )
+        );
+        let t = search_text("Anna Autorin - Die Insel", "Anna Autorin");
+        assert_eq!(t.short_title, "Die Insel");
+        // a year as a title stays one, a translator is no author
+        assert_eq!(
+            search_text("1984", "Max Bild - Übersetzer, George Orwell").query,
+            "George Orwell"
+        );
+        assert_eq!(search_text("1984", "George Orwell").title, "1984");
+        let long = "Von den vielen Dingen die alle einen Namen haben und noch immer mehr davon bekommen";
+        let t = search_text(long, "Vera Vorlage, Uwe Umsetzer");
+        assert!(
+            t.query.chars().count() <= 60 && t.query.ends_with("Vera Vorlage"),
+            "{}",
+            t.query
+        );
+        assert!(t.short_title.is_empty());
+    }
+
+    #[test]
+    fn a_volume_or_a_series_note_is_no_subtitle() {
+        let t = search_text("Die Verwandlung (Große Klassiker der Weltliteratur 7)", "Franz Kafka");
+        assert_eq!(
+            (t.short_title.as_str(), t.query.as_str()),
+            ("Die Verwandlung", "Die Verwandlung Franz Kafka")
+        );
+        // a podcast is its own author: named once, the season stays
+        let t = search_text(
+            "Wahre Fälle. Der lange Podcast: Staffel 4",
+            "Wahre Fälle. Der lange Podcast",
+        );
+        assert_eq!(t.short_title, "");
+        assert_eq!(t.query, "Wahre Fälle. Der lange Podcast Staffel 4");
+        assert_eq!(search_text("Die Insel (Teil 2)", "Anna Autorin").short_title, "");
+        assert_eq!(search_text("Folge 3: Der rote Hahn", "Anna Autorin").short_title, "");
+    }
+
+    #[test]
+    fn the_book_without_the_subtitle_beats_the_next_volume() {
+        // the files carry a long subtitle, the shop's title is the short one and the length is the same
+        let hints = json!({"title": "Die Insel im Nebel Wahre Begebenheiten aus aller Welt", "short_title": "Die Insel im Nebel",
+            "author": "Anna Autorin", "query": "Die Insel im Nebel Anna Autorin", "duration": 20700.0});
+        let book = |title: &str, min: i64| json!({"title": title, "authors": ["Anna Autorin"], "runtime_min": min});
+        let ranked = rank(
+            &[
+                book("Die Insel im Nebel 2 - Wahre Begebenheiten", 354),
+                book("Die Insel im Nebel", 344),
+            ],
+            &hints,
+        );
+        assert_eq!(s(&ranked[0], "title"), "Die Insel im Nebel", "{ranked:?}");
+        assert!(best_match(&ranked, 0.8).is_some(), "{ranked:?}");
+        // another length, or a main title of one word (a series name): as before
+        assert!(
+            score(&book("Die Insel im Nebel", 200), &hints)["title"]
+                .as_f64()
+                .unwrap()
+                < 0.8
+        );
+        let series = json!({"title": "Die Fälle Der rote Hahn", "short_title": "Die Fälle", "duration": 4200.0});
+        assert!(score(&book("Die Fälle", 70), &series)["title"].as_f64().unwrap() < 0.8);
+    }
+
+    #[test]
+    fn a_book_the_shop_no_longer_has_is_not_an_unreachable_shop() {
+        let client = Client::new(Box::new(|url| {
+            if url.contains("B0GONE0001") {
+                Ok(json!({"product": {"asin": "B0GONE0001"}, "response_groups": ["always-returned"]}))
+            } else if url.contains("B0GONE0002") {
+                err(t(
+                    "HTTP {code} für {url}",
+                    &[("code", "404"), ("url", url.split('?').next().unwrap_or(url))],
+                ))
+            } else {
+                err("api.audible.de: HTTP Error 503".into())
+            }
+        }));
+        assert!(client.product_or_gone("B0GONE0001", "de").unwrap().is_none());
+        assert!(client.product_or_gone("B0GONE0002", "de").unwrap().is_none());
+        assert!(client.product_or_gone("B0THROTTL1", "de").is_err());
+    }
+
+    #[test]
+    fn in_the_background_other_books_are_followed_up_less() {
+        // the background asks every few seconds and has a daily share: short title with and without author, no more
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let log = calls.clone();
+        let client = Client::new(Box::new(move |url: &str| {
+            log.lock().unwrap().push(url.to_string());
+            Ok(
+                json!({"products": [{"asin": "B0OTHER001", "title": "Etwas ganz anderes", "authors": [{"name": "X Y"}]}]}),
+            )
+        }));
+        let hints = island(json!({"query": "Der Bote 3 Die sehr lange Reise nach Maerchen Anna Autorin"}));
+        crate::polite::as_class(crate::polite::Class::Background, || lookup(&client, &hints, "de", 10)).unwrap();
+        let asked = calls.lock().unwrap().clone();
+        assert_eq!(asked.len(), 4, "{asked:?}");
+    }
+
+    /// A shop of stand-ins: two other books for a search with the subtitle, the right one for the short one.
+    fn two_wrong_hits_for_the_long_search(calls: Arc<Mutex<Vec<String>>>) -> Client {
+        Client::new(Box::new(move |url: &str| {
+            calls.lock().unwrap().push(url.to_string());
+            let p = |asin: &str, title: &str, min: i64| {
+                json!({"asin": asin, "title": title, "language": "german", "runtime_length_min": min,
+                       "authors": [{"name": "Anna Autorin"}]})
+            };
+            let long = url.contains("Begebenheiten");
+            Ok(if long {
+                json!({"products": [p("B0WRONG001", "Wahre Abenteuer #3", 82), p("B0WRONG002", "Wahre Abenteuer #4", 82)]})
+            } else if url.contains("title=Die+Insel+im+Nebel&") || url.ends_with("title=Die+Insel+im+Nebel") {
+                json!({"products": [p("B0RIGHT001", "Die Insel im Nebel", 344)]})
+            } else {
+                json!({"products": []})
+            })
+        }))
+    }
+
+    fn island(extra: Value) -> Value {
+        let mut h = json!({"title": "Die Insel im Nebel Wahre Begebenheiten", "short_title": "Die Insel im Nebel",
+            "author": "Anna Autorin, Bert Zweiter", "query": "Die Insel im Nebel Wahre Begebenheiten Anna Autorin",
+            "duration": 20700.0});
+        for (k, v) in extra.as_object().unwrap() {
+            h[k] = v.clone();
+        }
+        h
+    }
+
+    #[test]
+    fn other_books_alone_do_not_end_the_search() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let client = two_wrong_hits_for_the_long_search(calls.clone());
+        let ranked = lookup(&client, &island(json!({})), "de", 10).unwrap();
+        assert_eq!(s(&ranked[0], "asin"), "B0RIGHT001", "{ranked:?}");
+        assert_eq!(
+            ranked.len(),
+            3,
+            "the results of all searches are ranked together: {ranked:?}"
+        );
+        let calls = calls.lock().unwrap();
+        assert!(calls.len() <= 4, "stops at the first plausible hit: {calls:?}");
+        assert!(
+            calls.iter().all(|u| !u.contains("Bert")),
+            "the first author only: {calls:?}"
+        );
+    }
+
+    #[test]
+    fn a_typed_search_is_taken_literally() {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let client = two_wrong_hits_for_the_long_search(calls.clone());
+        let typed = json!({"query": "Insel Begebenheiten Nebel", "title": "", "author": "", "literal": true});
+        let ranked = lookup(&client, &typed, "de", 10).unwrap();
+        assert_eq!(ranked.len(), 2);
+        assert_eq!(calls.lock().unwrap().len(), 1);
+        let calls2 = Arc::new(Mutex::new(Vec::new()));
+        let none = two_wrong_hits_for_the_long_search(calls2.clone());
+        assert!(
+            lookup(
+                &none,
+                &json!({"query": "Die Insel Teil 2 Anna", "literal": true}),
+                "de",
+                10
+            )
+            .unwrap()
+            .is_empty()
+        );
+        assert_eq!(calls2.lock().unwrap().len(), 1, "nothing is widened without a word");
+    }
+
+    #[test]
+    fn a_hopeless_book_costs_a_bounded_number_of_searches() {
+        let waiting = crate::polite::Class::Interactive;
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let log = calls.clone();
+        let client = Client::new(Box::new(move |url: &str| {
+            log.lock().unwrap().push(url.to_string());
+            Ok(
+                json!({"products": [{"asin": "B0OTHER001", "title": "Etwas ganz anderes", "authors": [{"name": "X Y"}]}]}),
+            )
+        }));
+        let hints = island(json!({"query": "Der Bote 3 Die sehr lange Reise nach Maerchen Anna Autorin"}));
+        crate::polite::as_class(waiting, || lookup(&client, &hints, "de", 10)).unwrap();
+        let asked = calls.lock().unwrap().clone();
+        assert!((5..=8).contains(&asked.len()), "{asked:?}");
     }
 
     #[test]

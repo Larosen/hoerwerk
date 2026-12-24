@@ -122,7 +122,7 @@ pub async fn books(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply
         }
     };
     let runtimes = app.ratings.runtimes();
-    let shared = app.library.asin_clashes();
+    let shared = app.health.clashes(&runtimes, app.library.asin_clashes());
     let moves = if issue == "folders" && req.is_admin() {
         let a = app.clone();
         tokio::task::spawn_blocking(move || a.plans.get(&a))
@@ -159,6 +159,7 @@ pub async fn books(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply
             let why = app.health.why(b["path"].as_str().unwrap_or(""), &runtimes, &shared);
             b["findings"] = why["findings"].clone();
             b["runtime"] = why["runtime"].clone();
+            b["clash"] = clash_books(&app, &why["clash"]);
             if let Some(m) = b["path"].as_str().and_then(|p| by_path.get(p)) {
                 b["findings"] = json!(m.reasons.iter().map(|r| format!("folder_{r}")).collect::<Vec<_>>());
             }
@@ -334,8 +335,12 @@ pub async fn tracks(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Repl
         .entry(&rel)
         .and_then(|e| e["title"].as_str().map(str::to_string))
         .unwrap_or_default();
+    let a = app.clone();
     let out = tokio::task::spawn_blocking(move || {
-        let mut out: Vec<Value> = media::collect_audio(&folder)
+        // the tracks "Convert" would take
+        let mut out: Vec<Value> = a
+            .library
+            .book_audio(&folder)
             .iter()
             .map(|f| {
                 let info = media::probe_cached(&folder.join(f));
@@ -651,6 +656,12 @@ pub async fn settle(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Repl
     json_reply(json!({"ok": true, "changed": changed}))
 }
 
+/// The books a finding names (their paths), as the page shows a library book – so it can open them.
+fn clash_books(app: &App, paths: &Value) -> Value {
+    let books = paths.as_array().into_iter().flatten().filter_map(Value::as_str);
+    books.filter_map(|p| app.library.entry(p)).collect()
+}
+
 /// `POST /api/library/enrich {path, apply}` – what the book lacks that Hörwerk is sure about (the edition is known by
 /// its ASIN, or title, author and length fit closely): without `apply` only the list, with it the gaps are filled
 /// (year, narrators, publisher, series, description, cover …; nothing that is there is changed). Admins.
@@ -674,9 +685,12 @@ pub async fn enrich(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Repl
         } else {
             // with why the book is on the tidy-up lists: "nothing to add" alone does not say why it is there
             crate::enrich::plan(&a, &r).map(|mut v| {
-                let why = a.health.why(&r, &a.ratings.runtimes(), &a.library.asin_clashes());
+                let runtimes = a.ratings.runtimes();
+                let shared = a.health.clashes(&runtimes, a.library.asin_clashes());
+                let why = a.health.why(&r, &runtimes, &shared);
                 v["findings"] = why["findings"].clone();
                 v["runtime"] = why["runtime"].clone();
+                v["clash"] = clash_books(&a, &why["clash"]);
                 v
             })
         }

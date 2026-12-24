@@ -357,7 +357,7 @@ pub async fn correct(app: Arc<App>, req: Req, _: Params) -> Reply {
         let (count, failed) = blocking(move || {
             let mut count = 0;
             for (rel, folder) in folders {
-                if !folder.is_dir() || crate::media::collect_audio(&folder).is_empty() {
+                if !folder.is_dir() || a.library.book_audio(&folder).is_empty() {
                     failed.push(json!({"path": rel, "error": t("In diesem Ordner liegt kein Hörbuch mehr", &[])}));
                     continue;
                 }
@@ -378,7 +378,7 @@ pub async fn correct(app: Arc<App>, req: Req, _: Params) -> Reply {
         Ok(f) => f,
         Err(r) => return r,
     };
-    if !folder.is_dir() || crate::media::collect_audio(&folder).is_empty() {
+    if !folder.is_dir() || app.library.book_audio(&folder).is_empty() {
         return error(404, t("In diesem Ordner liegt kein Hörbuch mehr", &[]));
     }
     // several at once: what is recognised for sure is taken right away (and left alone when it is filed so already)
@@ -408,6 +408,12 @@ pub async fn choose(app: Arc<App>, req: Req, p: Params) -> Reply {
     } else {
         r
     };
+    // "Reihe behalten" as ticked at the hit: the series the book had is kept, also over one the hit names
+    let keep_series = match req.get("keep_series") {
+        Value::Null => false,
+        Value::Bool(b) => *b,
+        _ => return error(400, t("Ungültige Daten", &[])),
+    };
     keep_cover(&app, &req, &p);
     let (a, id) = (app.clone(), p["job_id"].clone());
     let keep = req.get("keep") == &Value::Bool(true);
@@ -425,7 +431,7 @@ pub async fn choose(app: Arc<App>, req: Req, p: Params) -> Reply {
                 )));
             }
         }
-        a.pipeline.choose(&a, &id, &cand, &asin, &r)
+        a.pipeline.choose(&a, &id, &cand, &asin, &r, keep_series)
     })
     .await
     {
@@ -578,7 +584,7 @@ pub async fn convert(app: Arc<App>, req: Req, _: Params) -> Reply {
             else {
                 return error(400, t("chapter_names muss eine Liste von Texten sein", &[]));
             };
-            if list.len() != crate::media::collect_audio(&folder).len() {
+            if list.len() != app.library.book_audio(&folder).len() {
                 return error(409, t("Die Tracks haben sich geändert – bitte neu laden", &[]));
             }
             names = Some(

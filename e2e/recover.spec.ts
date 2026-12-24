@@ -358,3 +358,14 @@ test("Kapitel-Vorschau: dauert das Lesen, sagt die Seite es", async ({ page }) =
   await expect(hint).toBeVisible({ timeout: 6000 });
   await expect(hint).toBeHidden({ timeout: 15_000 });
 });
+
+test("Seite verlassen, während ihre Skripte noch laden: kein Fehler", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (e) => errors.push(String(e)));
+  await signIn(page);
+  await page.route("**/static/account.js", () => { /* still on its way */ });
+  await page.goto("/books", { waitUntil: "commit" });
+  await page.waitForFunction(() => "openListening" in window);          // the script before it has run
+  await page.goto("/login?x=1", { waitUntil: "commit" });
+  expect(errors).toEqual([]);
+});

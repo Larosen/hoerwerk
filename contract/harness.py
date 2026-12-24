@@ -25,6 +25,11 @@ from typing import Optional
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ADMIN = {"name": "admin", "password": "Vertrag-Admin-Kaffee-7"}
 OWN = {"X-Requested-With": "Hoerwerk"}
+# The tests stand on their own: whatever would go out to a real shop ends at once at a closed port, instead of depending on
+# how quickly Audible answers today. Only the live tests (HW_LIVE=1) ask the real ones; stand-ins on this machine always work.
+OFFLINE = {} if os.environ.get("HW_LIVE") else {
+    **{k: "http://127.0.0.1:9" for k in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy")},
+    "NO_PROXY": "127.0.0.1,localhost", "no_proxy": "127.0.0.1,localhost"}
 
 
 # inbox folder -> its server: deliver() uses it to press "scan now" (the scanner itself never looks sooner than every 10 s)
@@ -53,7 +58,7 @@ class Server:
             "LIBRARY_DIR": self.library, "AUTH_USER": ADMIN["name"], "AUTH_PASS": ADMIN["password"],
             # offline and deterministic: books are filed with their own tags, no shop lookups
             "MATCH_MODE": "off", "METADATA_FALLBACK": "false", "LIBRARY_AUTOFIX": "false", "SETTLE_SECONDS": "0", "SCAN_INTERVAL": "1",
-            "DUPLICATES": "ask", "APP_LANGUAGE": "de", "MEDIA_SCAN_DELAY_SECONDS": "1", **(env or {}),
+            "DUPLICATES": "ask", "APP_LANGUAGE": "de", "MEDIA_SCAN_DELAY_SECONDS": "1", **OFFLINE, **(env or {}),
         }
         self.proc: Optional[subprocess.Popen] = None
         self.log = os.path.join(self.dir, "server.log")

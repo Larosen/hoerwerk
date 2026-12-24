@@ -37,9 +37,10 @@ function settingsChanged(): boolean {
   return Object.keys(settingsBaseline).some((k) => now[k] !== settingsBaseline[k]);
 }
 
-/** Typed or ticked on a settings page and not saved yet (switches that save at once never count). */
+/** Typed or ticked on a settings page and not saved yet (switches that save at once never count). While the page's scripts
+ *  are still loading nothing can be, and the ones asked here may not be there yet. */
 function unsavedSettings(): boolean {
-  return IS_ADMIN && (settingsChanged() || !!notifyChanges() || sourcesChanged() || ssoChanged());
+  return IS_ADMIN && document.readyState !== "loading" && (settingsChanged() || !!notifyChanges() || sourcesChanged() || ssoChanged());
 }
 
 /** Back to what is stored. */
