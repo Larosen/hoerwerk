@@ -113,3 +113,7 @@ npm run build && (cd rust && cargo build --release) && node scripts/screenshots/
 ```
 
 It needs ffmpeg for the animation. Set `PW_CHROMIUM` to use another Chromium binary.
+
+`node scripts/screenshots/social.mjs` makes `docs/screenshots/social-preview.png` from them: the picture GitHub shows for
+links to the repository. GitHub has no API for it – after a change upload it under *Settings →
+General → Social preview*.
