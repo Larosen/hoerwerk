@@ -5,6 +5,7 @@ import { expect, test, type Page } from "@playwright/test";
 
 const ADMIN = { name: "admin", password: "E2E-Admin-Kaffee-1" };
 const NORA = { name: "Nora Limit", password: "Rote-Tasse-4711" };
+const DUNJA = { name: "Dunja Limit", password: "Rote-Tasse-4711" };   // "Du" also stands in names
 const OWN = { "X-Requested-With": "Hoerwerk" };
 
 async function signIn(page: Page, who = ADMIN): Promise<void> {
@@ -12,18 +13,20 @@ async function signIn(page: Page, who = ADMIN): Promise<void> {
 }
 
 type User = { id: number; name: string; quota: number | null };
-async function nora(page: Page): Promise<User | undefined> {
-  return ((await (await page.request.get("/api/users")).json()) as { users: User[] }).users.find((u) => u.name === NORA.name);
+async function nora(page: Page, name = NORA.name): Promise<User | undefined> {
+  return ((await (await page.request.get("/api/users")).json()) as { users: User[] }).users.find((u) => u.name === name);
 }
 
 test.beforeEach(async ({ page }) => {
   await signIn(page);
-  await page.request.post("/api/users", { headers: OWN, data: NORA });
+  for (const data of [NORA, DUNJA]) await page.request.post("/api/users", { headers: OWN, data });
 });
 test.afterEach(async ({ page }) => {
   await signIn(page);
-  const u = await nora(page);
-  if (u) await page.request.delete(`/api/users/${u.id}`, { headers: OWN });
+  for (const { name } of [NORA, DUNJA]) {
+    const u = await nora(page, name);
+    if (u) await page.request.delete(`/api/users/${u.id}`, { headers: OWN });
+  }
 });
 
 for (const width of [1280, 390]) {
@@ -37,7 +40,7 @@ for (const width of [1280, 390]) {
     for (const id of ["#inviteQuotaKind", "#newUserQuotaKind"])
       await expect(page.locator(`${id} option:checked`)).toHaveText("Standard (5)");
     // the admin has no limit, and none can be set
-    const admin = page.locator("#userRows tr").filter({ hasText: "Du" }).locator("select.quota-kind");
+    const admin = page.locator("#userRows tr").filter({ hasText: "· Du" }).locator("select.quota-kind");
     await expect(admin).toBeDisabled();
     await expect(admin.locator("option:checked")).toHaveText("Unbegrenzt");
 
