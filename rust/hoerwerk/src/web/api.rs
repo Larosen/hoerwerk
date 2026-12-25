@@ -1174,8 +1174,12 @@ async fn prefs_hidden(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Re
     json_reply(json!({"hidden": hidden_of(&p)}))
 }
 
+/// The monthly limit of everyone without one of their own.
+fn default_quota(app: &App) -> Value {
+    app.settings().get("request_quota").cloned().unwrap_or(json!(5))
+}
+
 async fn users_list(app: Arc<App>, _: Req, _: HashMap<String, String>) -> Reply {
-    let quota = app.settings().get("request_quota").cloned().unwrap_or(json!(5));
     let linked = super::sso::linked_ids(&app);
     let mut users = app.accounts.list(&app.db);
     for u in &mut users {
@@ -1183,7 +1187,7 @@ async fn users_list(app: Arc<App>, _: Req, _: HashMap<String, String>) -> Reply 
         u["sso"] = json!(link.is_some());
         u["sso_made"] = json!(link == Some(&true));
     }
-    json_reply(json!({"users": users, "default_quota": quota}))
+    json_reply(json!({"users": users, "default_quota": default_quota(&app)}))
 }
 
 async fn users_create(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {
@@ -1472,7 +1476,7 @@ async fn invites_list(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Re
         .into_iter()
         .map(|i| with_link(i, &base))
         .collect();
-    json_reply(json!({"invites": list, "public_url": base}))
+    json_reply(json!({"invites": list, "public_url": base, "default_quota": default_quota(&app)}))
 }
 
 async fn invites_create(app: Arc<App>, req: Req, _: HashMap<String, String>) -> Reply {

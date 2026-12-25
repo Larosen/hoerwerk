@@ -57,7 +57,7 @@ setup code from `docker logs hoerwerk`; it is created anew on every start until 
 `AUTH_USER`/`AUTH_PASS` set, they become the admin account automatically.
 
 * **Accounts** (*Settings → Accounts*, `/settings/users`, admins only): create family accounts (generate an initial password and pass it on), role,
-  rights (*see all requests*, *no approval*, *interactive search*), monthly quota, lock, reset password, delete.
+  rights (*see all requests*, *no approval*, *interactive search*), monthly quota (*Default*, *Unlimited* or a number), lock, reset password, delete.
   Deleting asks what happens to the account's requests: *keep* them (without a name), delete *all*, or only those of
   the *last N days* – for an account that suddenly floods Hörwerk with rubbish. Running downloads stop; optionally the
   audiobooks downloaded for those requests leave the library too (and Audiobookshelf drops their entries with its next

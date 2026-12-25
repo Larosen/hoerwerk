@@ -341,7 +341,7 @@ impl Requests {
     }
 
     pub fn quota(&self, app: &App, user: &Value) -> Value {
-        if is_admin(user) {
+        if is_admin(user) || user["quota"] == crate::accounts::UNLIMITED {
             return json!({"limit": null, "used": 0, "left": null});
         }
         let limit = user["quota"].as_i64().unwrap_or_else(|| {

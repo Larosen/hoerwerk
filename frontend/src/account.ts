@@ -522,10 +522,12 @@ function userRow(u: UserInfo): HTMLTableRowElement {
     box.addEventListener("change", () => saveUser(u.id, { perms: { [key]: box.checked } }));
     return el("td", { class: "c-check", "data-label": names[key] || key }, box);
   };
-  const quota = el("input", { type: "number", min: "0", max: "1000", class: "quota", placeholder: "–", "aria-label": t("Monatslimit") });
-  quota.value = u.quota === null ? "" : String(u.quota);
-  quota.disabled = u.role === "admin";
-  quota.addEventListener("change", () => saveUser(u.id, { quota: quota.value === "" ? null : Number(quota.value) }));
+  const quotaKind = el("select", { class: "quota-kind", "aria-label": t("Monatslimit") });
+  const quota = el("input", { type: "number", min: "0", max: "1000", class: "quota", id: `quota-${u.id}`, hidden: true });
+  setupQuota(quotaKind, quota, u.role === "admin" ? UNLIMITED : u.quota, () => {
+    if (!quotaProblem(quotaKind, quota)) void saveUser(u.id, { quota: quotaValue(quotaKind, quota) });
+  });
+  quotaKind.disabled = u.role === "admin";       // admins have no limit
   const off = el("input", { type: "checkbox", "aria-label": t("Gesperrt") });
   off.checked = u.disabled;
   off.addEventListener("change", () => saveUser(u.id, { disabled: off.checked }));
@@ -542,7 +544,7 @@ function userRow(u: UserInfo): HTMLTableRowElement {
       u.origin ? el("div", { class: "muted small" }, u.sso_made ? u.origin : t("Über Einladung „{note}“", { note: u.origin })) : null),
     el("td", { class: "c-field", "data-label": t("Rolle") }, role),
     ...PERM_KEYS.map(perm),
-    el("td", { class: "c-field", "data-label": t("Monatslimit") }, quota),
+    el("td", { class: "c-field", "data-label": t("Monatslimit") }, el("div", { class: "quota-pick" }, quotaKind, quota)),
     el("td", { class: "c-check", "data-label": t("Gesperrt") }, off),
     el("td", { class: "c-check", "data-label": "2FA" }, twoFa),
     el("td", { class: "c-field muted small", "data-label": t("Zuletzt da") }, (u.last_seen ?? u.last_login) ? fmtAgo(u.last_seen ?? u.last_login) : t("Noch nie")),
@@ -695,7 +697,8 @@ function inviteRow(inv: Invite): HTMLLIElement {
         inv.uses === 0 ? t("Noch niemand angemeldet") : inv.used_by.length ? "" : plural(inv.uses, t("1 angemeldet"), t("{n} angemeldet", { n: inv.uses })),
         inv.used_by.length ? t("angemeldet: {names}", { names: inv.used_by.map((u) => u.name).join(", ") }) : "",
       ].filter(Boolean).join(" · "))),
-    el("span", { class: "muted small" }, t("Startrechte: {rights}", { rights: inviteRights(inv) })),
+    el("span", { class: "muted small" }, [t("Startrechte: {rights}", { rights: inviteRights(inv) }),
+      t("Monatslimit: {limit}", { limit: quotaName(inv.quota) })].join(" · ")),
     active ? el("div", { class: "invite-link" }, input,
       el("button", { type: "button", class: "btn small primary", onclick: () => copyInvite(inv, input) }, t("Kopieren")), share) : null,
     el("div", { class: "row gap" },
@@ -721,7 +724,8 @@ function inviteRights(inv: Invite): string {
 
 async function loadInvites(): Promise<void> {
   await loadList($("#inviteList"), async () => {
-    const res = await api<{ invites: Invite[]; public_url: string }>("GET", "/api/invites");
+    const res = await api<{ invites: Invite[]; public_url: string; default_quota: number }>("GET", "/api/invites");
+    setDefaultQuota(res.default_quota);
     // links always point to the address from the internet – without it there are no links
     $("#invitePublic").hidden = !!res.public_url;
     $<HTMLButtonElement>("#inviteCreate").disabled = !res.public_url;
@@ -729,22 +733,57 @@ async function loadInvites(): Promise<void> {
   }, { count: 2, kind: "line" });
 }
 
-/** A monthly limit must be a whole number from 0 to 1000 (or empty = default); says so at the field. */
-function quotaProblem(input: HTMLInputElement): boolean {
+// -- monthly limit: the default (named with its number), none, or a number of one's own ---------
+const UNLIMITED = -1;
+let defaultQuota: number | null = null;          // from the settings, known once a list has loaded
+
+function quotaName(quota: number | null): string {
+  if (quota === UNLIMITED) return t("Unbegrenzt");
+  if (quota !== null) return String(quota);
+  return defaultQuota === null ? t("Standard") : t("Standard ({n})", { n: defaultQuota });
+}
+
+/** Fills the choice and shows the number only for a limit of one's own; ``changed`` runs once there is something to save. */
+function setupQuota(kind: HTMLSelectElement, input: HTMLInputElement, quota: number | null, changed?: () => void): void {
+  kind.replaceChildren(el("option", { value: "default" }, quotaName(null)), el("option", { value: "none" }, quotaName(UNLIMITED)),
+    el("option", { value: "own" }, t("Eigenes Limit")));
+  kind.value = quota === null ? "default" : quota === UNLIMITED ? "none" : "own";
+  input.value = kind.value === "own" ? String(quota) : "";
+  input.hidden = kind.value !== "own";
+  input.setAttribute("aria-label", t("Anfragen pro Monat"));
+  kind.addEventListener("change", () => {
+    clearFieldProblem(input);
+    input.hidden = kind.value !== "own";
+    if (input.hidden) changed?.(); else input.focus();
+  });
+  if (changed) input.addEventListener("change", changed);
+}
+
+function setDefaultQuota(n: number): void {
+  defaultQuota = n;
+  for (const id of ["#inviteQuotaKind", "#newUserQuotaKind"]) $(`${id} option[value=default]`).textContent = quotaName(null);
+}
+
+function quotaValue(kind: HTMLSelectElement, input: HTMLInputElement): number | null {
+  return kind.value === "default" ? null : kind.value === "none" ? UNLIMITED : Number(input.value);
+}
+
+/** A limit of one's own must be a whole number from 0 to 1000; says so at the field. */
+function quotaProblem(kind: HTMLSelectElement, input: HTMLInputElement): boolean {
   clearFieldProblem(input);
   const v = input.value.trim();
-  if (v === "" || (/^\d+$/.test(v) && Number(v) <= 1000)) return false;
+  if (kind.value !== "own" || (/^\d+$/.test(v) && Number(v) <= 1000)) return false;
   fieldProblem(input, t("Monatslimit: bitte eine ganze Zahl von 0 bis 1000 angeben"));
   return true;
 }
 
 async function createInvite(): Promise<void> {
-  if (quotaProblem($<HTMLInputElement>("#inviteQuota"))) return;
-  const quota = $<HTMLInputElement>("#inviteQuota").value;
+  const kind = $<HTMLSelectElement>("#inviteQuotaKind"), own = $<HTMLInputElement>("#inviteQuota");
+  if (quotaProblem(kind, own)) return;
   try {
     const inv = await api<Invite>("POST", "/api/invites", {
       note: $<HTMLInputElement>("#inviteNote").value, days: Number($<HTMLSelectElement>("#inviteDays").value),
-      uses: Number($<HTMLSelectElement>("#inviteUses").value), quota: quota === "" ? null : Number(quota),
+      uses: Number($<HTMLSelectElement>("#inviteUses").value), quota: quotaValue(kind, own),
       perms: Object.fromEntries([...document.querySelectorAll<HTMLInputElement>("#invitePerms input[data-perm]")]
         .map((box) => [box.dataset.perm || "", box.checked])),
     });
@@ -777,18 +816,18 @@ async function loadUsers(): Promise<void> {
   void loadInvites();
   await loadList($("#userRows"), async () => {
     const res = await api<{ users: UserInfo[]; default_quota: number }>("GET", "/api/users");
-    $("#defaultQuota").textContent = String(res.default_quota);
+    setDefaultQuota(res.default_quota);
     $("#userRows").replaceChildren(...res.users.map(userRow));
   }, { count: 3, kind: "line" });
 }
 
 async function createUser(): Promise<void> {
   const name = $<HTMLInputElement>("#newUserName"), pw = $<HTMLInputElement>("#newUserPw");
-  if (quotaProblem($<HTMLInputElement>("#newUserQuota"))) return;
-  const quota = $<HTMLInputElement>("#newUserQuota").value;
+  const kind = $<HTMLSelectElement>("#newUserQuotaKind"), own = $<HTMLInputElement>("#newUserQuota");
+  if (quotaProblem(kind, own)) return;
   try {
     await api("POST", "/api/users", { name: name.value, password: pw.value, role: $<HTMLSelectElement>("#newUserRole").value,
-      quota: quota === "" ? null : Number(quota) });
+      quota: quotaValue(kind, own) });
     toast(t("Konto „{name}“ angelegt", { name: name.value }));
     name.value = pw.value = "";
     loadUsers();
@@ -843,6 +882,8 @@ function initAccount(): void {
   $("#newUserPwGen").addEventListener("click", () => { $<HTMLInputElement>("#newUserPw").value = randomPassword(); });
   $("#newUserSave").addEventListener("click", createUser);
   $("#inviteCreate").addEventListener("click", createInvite);
+  setupQuota($<HTMLSelectElement>("#inviteQuotaKind"), $<HTMLInputElement>("#inviteQuota"), null);
+  setupQuota($<HTMLSelectElement>("#newUserQuotaKind"), $<HTMLInputElement>("#newUserQuota"), null);
   // how many people may sign up through one link: 1 … 20, 30, or as many as like
   $("#inviteUses").replaceChildren(
     ...[...Array.from({ length: 20 }, (_, i) => i + 1), 30].map((n) =>
