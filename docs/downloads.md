@@ -14,7 +14,7 @@ on (below) "Wished for" reads *Searching*, and *Downloading* and *Failed* can co
 
 * **Approval:** requests from family accounts wait until an admin approves them (notification "New book request", count on
   the tab). Admins and accounts with the right *no approval* start right away.
-* **Quota:** requests per calendar month (default 5, adjustable per account; declined ones don't count; what arrived still counts when its request
+* **Quota:** requests per calendar month (default 5, per account a limit of its own or none; declined ones don't count; what arrived still counts when its request
   is deleted from the list).
 * **Visibility:** everyone sees their own requests; with the right *see all requests* also everybody else's.
 * **Getting it automatically (only with downloads switched on):** Hörwerk searches all indexers and judges every release – right author,

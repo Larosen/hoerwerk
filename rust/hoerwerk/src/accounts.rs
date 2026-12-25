@@ -212,6 +212,9 @@ pub fn ip_bucket(ip: &str) -> String {
     }
 }
 
+/// The monthly limit of an account or invitation that has none (NULL is the default of the settings, 0 no request at all).
+pub const UNLIMITED: i64 = -1;
+
 fn quota(value: &Value) -> Result<Option<i64>, String> {
     match value {
         Value::Null => Ok(None),
@@ -223,7 +226,7 @@ fn quota(value: &Value) -> Result<Option<i64>, String> {
                 _ => None,
             }
             .ok_or_else(|| t("Ungültiges Monatslimit", &[]))?;
-            if (0..=1000).contains(&n) {
+            if n == UNLIMITED || (0..=1000).contains(&n) {
                 Ok(Some(n))
             } else {
                 Err(t("Ungültiges Monatslimit", &[]))

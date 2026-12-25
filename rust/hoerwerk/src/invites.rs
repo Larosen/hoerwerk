@@ -110,7 +110,7 @@ pub fn create(db: &Db, by: &str, body: &Value) -> Result<Value, String> {
         v => {
             let bad_quota = || t("Monatslimit: bitte eine ganze Zahl von 0 bis 1000 angeben", &[]);
             let q = int(v, 0).ok_or_else(bad_quota)?;
-            if !(0..=1000).contains(&q) {
+            if q != crate::accounts::UNLIMITED && !(0..=1000).contains(&q) {
                 return Err(bad_quota());
             }
             json!(q)

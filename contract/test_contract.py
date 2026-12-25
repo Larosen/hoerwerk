@@ -366,6 +366,27 @@ class Accounts(ContractTest):
             self.assertIn("Monatslimit", data["error"])
         self.assertNotIn("Quote", [u["name"] for u in self.admin.get("/api/users")["users"]])
 
+    def test_a_person_can_be_without_a_limit(self):
+        """-1 = no limit, for an account and for an invitation; empty stays the default, which both lists name."""
+        self.admin.call("PUT", "/api/settings", {"public_url": "https://hoerbuecher.example.de"})
+        self.addCleanup(self.admin.call, "PUT", "/api/settings", {"public_url": ""})
+        self.assertEqual(self.admin.get("/api/invites")["default_quota"], self.admin.get("/api/users")["default_quota"])
+        pw = "Kaffee Garten Hund Blume 8"
+        inv = self.admin.call("POST", "/api/invites", {"note": "Frei", "quota": -1})
+        self.assertEqual(inv["quota"], -1)
+        status, _, _ = self.server.request("POST", f'/api/invite/{inv["token"]}', {"name": "Frei", "password": pw}, headers=OWN)
+        self.assertEqual(status, 200)
+        uid = next(u["id"] for u in self.admin.get("/api/users")["users"] if u["name"] == "Frei")
+        self.addCleanup(self.admin.call, "DELETE", f"/api/users/{uid}")
+        guest = Client(self.server, "Frei", pw)
+        self.assertEqual(guest.get("/api/requests")["quota"], {"limit": None, "used": 0, "left": None})
+        guest.call("POST", "/api/requests", {"book": {"asin": "B0FREI0001", "title": "Ohne Limit", "authors": ["Wanda Warte"]}})
+        self.admin.call("PUT", f"/api/users/{uid}", {"quota": 1})
+        self.assertEqual(guest.get("/api/requests")["quota"], {"limit": 1, "used": 1, "left": 0})
+        self.admin.call("PUT", f"/api/users/{uid}", {"quota": -1})
+        guest.call("POST", "/api/requests", {"book": {"asin": "B0FREI0002", "title": "Noch eins", "authors": ["Wanda Warte"]}})
+        self.assertIsNone(guest.get("/api/requests")["quota"]["limit"])
+
     def test_invite_numbers_name_their_field(self):
         self.admin.call("PUT", "/api/settings", {"public_url": "https://hoerbuecher.example.de"})
         for body, word in (({"quota": 2.5}, "Monatslimit"), ({"quota": -5}, "Monatslimit"), ({"quota": 99999}, "Monatslimit"),

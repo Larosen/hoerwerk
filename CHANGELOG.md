@@ -3,6 +3,14 @@
 What changed in each version of Hörwerk. Every version is also a tag (`v1.0.0`), a GitHub release and an image
 (`ghcr.io/larosen/hoerwerk:1.0.0`); `latest` is always the newest one.
 
+## Unreleased
+
+### Added
+- **No monthly limit for one person:** *Unlimited* can be chosen for an account, an invitation and a new account – until now only admins had no limit.
+
+### Changed
+- **The monthly limit says what applies:** an account without a limit of its own shows *Default (5)* with the real number instead of an empty field that looked like "no limit". The choice is now *Default*, *Unlimited* or *Own limit*, and the list of invitations names the limit each one gives.
+
 ## 1.4.1 – 2026-12-24
 
 A thorough repair: no audiobook gets lost when something goes wrong halfway, the server keeps answering whatever a disk,

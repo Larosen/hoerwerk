@@ -75,17 +75,21 @@ test("Monatslimit: eine Kommazahl oder ein unsinniger Wert wird am Feld gemeldet
   await page.locator("#userRows tr").first().waitFor();
   await page.locator("#newUserName").fill("Kommazahl");
   await page.locator("#newUserPw").fill("Gruene Wiese hinter dem Haus 9");
+  await page.locator("#newUserQuotaKind").selectOption("own");
+  await page.locator("#newUserSave").click();                                  // an own limit without a number
+  await expect(page.locator("#newUserQuota")).toHaveAttribute("aria-invalid", "true");
   await page.locator("#newUserQuota").fill("1.7");
   await page.locator("#newUserSave").click();
   await expect(page.locator("#newUserQuota")).toHaveAttribute("aria-invalid", "true");
-  await expect(page.locator("#newUserQuota + .field-err")).toHaveText("Monatslimit: bitte eine ganze Zahl von 0 bis 1000 angeben");
+  await expect(page.locator("#newUserQuota-problem")).toHaveText("Monatslimit: bitte eine ganze Zahl von 0 bis 1000 angeben");
+  await page.locator("#inviteQuotaKind").selectOption("own");
   await page.locator("#inviteQuota").fill("-5");
   await page.locator("#inviteCreate").evaluate((b: HTMLButtonElement) => { b.disabled = false; });
   await page.locator("#inviteCreate").click();
   await expect(page.locator("#inviteQuota")).toHaveAttribute("aria-invalid", "true");
   await page.locator("#inviteQuota").fill("99999");
   await page.locator("#inviteCreate").click();
-  await expect(page.locator("#inviteQuota + .field-err")).toContainText("0 bis 1000");
+  await expect(page.locator("#inviteQuota-problem")).toContainText("0 bis 1000");
   expect(sent).toEqual([]);
 });
 
@@ -307,7 +311,7 @@ test("Englisch: „an audiobook“", async ({ page }) => {
 
 test("Konten: jede Aktion ist ohne seitliches Scrollen erreichbar – Karten, wo es eng ist, sonst die Tabelle", async ({ page }) => {
   await signIn(page);
-  await page.request.post("/api/users", { headers: OWN, data: { name: "Großmutter Annemarie", password: MIA.password } });
+  await page.request.post("/api/users", { headers: OWN, data: { name: "Großmutter Annemarie", password: MIA.password, quota: 1000 } });   // the widest: a limit of its own
   try {
     for (const language of ["de", "en"]) {
       await page.request.put("/api/settings", { headers: OWN, data: { language } });
@@ -320,7 +324,7 @@ test("Konten: jede Aktion ist ohne seitliches Scrollen erreichbar – Karten, wo
           const box = wrap.getBoundingClientRect();
           return {
             scrolls: wrap.scrollWidth - wrap.clientWidth,
-            cut: [...body.querySelectorAll<HTMLElement>("button, input, select")].filter((c) => {
+            cut: [...body.querySelectorAll<HTMLElement>("button, input:not([hidden]), select")].filter((c) => {
               const r = c.getBoundingClientRect();
               return !r.width || r.left < box.left - 1 || r.right > Math.min(box.right, window.innerWidth) + 1;
             }).map((c) => c.title || c.textContent || c.getAttribute("aria-label")),

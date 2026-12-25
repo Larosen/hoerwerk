@@ -522,7 +522,8 @@
     </form>
     <div class="dialog-body page-body" data-page="users">
     <p class="muted small">Admins dürfen alles. Nutzer sehen <b>Entdecken</b>, <b>Suchen</b> und ihre <b>Anfragen</b>, mit den
-      Rechten unten auch fremde Anfragen und die Release-Suche. Monatslimit: Anfragen pro Monat (leer = Standard <span id="defaultQuota"></span>, 0 = keine).</p>
+      Rechten unten auch fremde Anfragen und die Release-Suche. Monatslimit: Anfragen pro Monat (0 = keine).
+      Der Standard steht unter <a href="/settings/discover">Entdecken &amp; Anfragen</a>.</p>
     <div class="table-wrap accounts">
       <table class="users">
         <thead><tr><th>Name</th><th>Rolle</th><th title="Sieht die Anfragen aller Nutzer">Alle Anfragen sehen</th>
@@ -554,7 +555,8 @@
             <option value="30">30 Tage</option><option value="0">Unbegrenzt</option></select></label>
         <label>Wie viele Personen <small>Wie viele sich über den Link anmelden können</small>
           <select id="inviteUses"></select></label>
-        <label>Monatslimit <small>Anfragen pro Monat, leer = Standard</small><input id="inviteQuota" type="number" min="0" max="1000"></label>
+        <label>Monatslimit <small>Anfragen pro Monat</small>
+          <div class="input-row"><select id="inviteQuotaKind"></select><input id="inviteQuota" type="number" min="0" max="1000" hidden></div></label>
       </div>
       <div class="invite-perms" id="invitePerms">
         <span class="small">Rechte des neuen Kontos <small class="muted">(später unter Konten änderbar)</small></span>
@@ -574,7 +576,8 @@
         <label>Startpasswort <small>„Passwort erzeugen“ macht ein sicheres</small>
           <input id="newUserPw" type="text" maxlength="256" autocomplete="off" spellcheck="false"></label>
         <label>Rolle <select id="newUserRole"><option value="user">Nutzer</option><option value="admin">Admin</option></select></label>
-        <label>Monatslimit <small>Anfragen pro Monat, leer = Standard</small><input id="newUserQuota" type="number" min="0" max="1000"></label>
+        <label>Monatslimit <small>Anfragen pro Monat</small>
+          <div class="input-row"><select id="newUserQuotaKind"></select><input id="newUserQuota" type="number" min="0" max="1000" hidden></div></label>
       </div>
       <div class="row gap"><button type="button" class="btn" id="newUserPwGen">Passwort erzeugen</button>
         <button type="button" class="btn primary" id="newUserSave">Konto anlegen</button></div>
