@@ -6432,6 +6432,7 @@ mod tests {
                                      "authors": [{"name": "Klara Komik"}], "language": "german"}]})
             })
         }));
+        app.providers.fallbacks = vec![]; // the other catalogs are real ones: a slow one took longer than this test waits
         let app = Arc::new(app);
         let source = dir.join("in/Klara Komik - Abend 3");
         std::fs::create_dir_all(&source).unwrap();
